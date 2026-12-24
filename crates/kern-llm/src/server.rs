@@ -29,14 +29,20 @@ pub struct ServerOptions {
 /// Other backends ignore the variable.
 const KEEP_MODEL_ON_CARD: &str = "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM";
 
+/// A second slot for short questions on the side. It shares the context with the conversation, so it costs almost no
+/// memory, and waiting there must not erase the conversation. As variables, because older servers refuse unknown
+/// arguments.
+const SHARED_SLOTS: [(&str, &str); 2] = [("LLAMA_ARG_KV_UNIFIED", "1"), ("LLAMA_ARG_CACHE_IDLE_SLOTS", "0")];
+
 fn command(options: &ServerOptions, port: u16) -> Command {
     let mut command = Command::new(&options.binary);
     command
         .env(KEEP_MODEL_ON_CARD, "1")
+        .envs(SHARED_SLOTS)
         .arg("--model")
         .arg(&options.model)
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-        .args(["-c", &options.context.to_string(), "-np", "1", "--jinja"])
+        .args(["-c", &options.context.to_string(), "-np", "2", "--jinja"])
         .args(&options.args);
     command
 }

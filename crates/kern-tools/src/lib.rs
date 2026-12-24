@@ -16,7 +16,7 @@ pub use command::parse as command_words;
 pub use external::ExternalTool;
 pub use git::{RepositoryState, repository_state};
 pub use journal::{Journal, UndoReport};
-pub use policy::{is_safe, needs_person};
+pub use policy::{can_be_judged, is_safe, needs_person};
 pub use toolbox::{Access, Status, Summary, ToolResult, Toolbox};
 pub use verify::{Verification, detect_command};
 pub use workspace::Workspace;

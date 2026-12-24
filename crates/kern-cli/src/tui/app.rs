@@ -16,7 +16,7 @@ use super::art::Mood;
 use super::editor::Editor;
 use super::picker::{Item, Kind, Picker};
 use super::star::{Stage, facts};
-use super::worker::{Job, News, Rules};
+use super::worker::{Job, Level, News, Rules};
 use crate::config::data_folder;
 use crate::download::Problem;
 use crate::explain::{describe, explain};
@@ -164,6 +164,8 @@ pub struct Question {
     pub request: Approval,
     /// The command may use the network, install something or leave the project.
     pub risky: bool,
+    /// What the model thinks of it, when it was asked.
+    pub score: Option<u16>,
     reply: Sender<Decision>,
     since: Instant,
     /// The person is writing what to do instead.
@@ -286,8 +288,8 @@ impl App {
         matches!(self.work, Work::Busy { .. })
     }
 
-    pub fn auto(&self) -> bool {
-        self.rules.lock().unwrap().auto
+    pub fn level(&self) -> Level {
+        self.rules.lock().unwrap().level
     }
 
     pub fn notice(&self) -> Option<&str> {
@@ -784,10 +786,14 @@ impl App {
             }
             Action::Auto => {
                 let mut rules = self.rules.lock().unwrap();
-                rules.auto = !rules.auto;
-                let auto = rules.auto;
+                rules.level = rules.level.next();
+                let level = rules.level;
                 drop(rules);
-                self.tell(if auto { t().auto_on } else { t().auto_off });
+                self.tell(match level {
+                    Level::Ask => t().auto_off,
+                    Level::Edit => t().auto_on,
+                    Level::Score => t().score_on,
+                });
             }
             Action::Undo => {
                 self.start(t().undoing);
@@ -960,7 +966,7 @@ impl App {
                 self.star_since = Instant::now();
                 self.git = Some(state);
             }
-            News::Approve { request, reply } => {
+            News::Approve { request, score, reply } => {
                 if self.cancel.is_cancelled() {
                     return; // dropping `reply` answers no
                 }
@@ -970,12 +976,23 @@ impl App {
                 self.question = Some(Question {
                     request,
                     risky,
+                    score,
                     reply,
                     since: Instant::now(),
                     explaining: false,
                     scroll: 0,
                     hidden: 0,
                 });
+            }
+            News::Judging => self.doing(t().judging),
+            News::Scored(score) => {
+                self.doing(t().running_command);
+                if let Some(entry) = self.entries.last_mut()
+                    && let Block::Step { target, .. } = &mut entry.block
+                {
+                    *target += &format!(" · {}", (t().score)(score.into()));
+                    entry.lines = None;
+                }
             }
             News::Applied { diff: applied } => {
                 if let Some(entry) = self.entries.last_mut()
@@ -1241,7 +1258,7 @@ mod tests {
         press(&mut app, "mai");
         let (reply, answer) = mpsc::channel();
         let request = Approval::Write { path: "a.py".into(), diff: String::new(), new_file: false };
-        app.receive(News::Approve { request, reply });
+        app.receive(News::Approve { request, score: None, reply });
         press(&mut app, "y");
         assert!(answer.try_recv().is_err());
         thread::sleep(TYPING);

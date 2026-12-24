@@ -78,6 +78,11 @@ impl Backend for SharedModel {
         self.model.chat(request, cancel, on_text)
     }
 
+    /// Without waiting for a turn: only the task that has it asks.
+    fn yes_or_no(&self, messages: &[Message], cancel: &Cancel) -> Option<f64> {
+        self.model.yes_or_no(messages, cancel)
+    }
+
     fn count_prompt(&self, messages: &[Message], tools: &[Value]) -> Option<usize> {
         self.model.count_prompt(messages, tools)
     }

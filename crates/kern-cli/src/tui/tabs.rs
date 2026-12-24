@@ -28,6 +28,8 @@ pub struct Shared {
     pub data: PathBuf,
     pub model: Arc<dyn Backend>,
     pub settings: kern_core::Config,
+    /// Score from which a command runs without asking.
+    pub cut: u16,
     /// Tools from outside Kern.
     pub external: Vec<Arc<dyn ExternalTool>>,
     pub about: About,
@@ -112,7 +114,8 @@ impl Tabs {
         let (sender, news) = mpsc::channel();
         self.opened += 1;
         let place = Place { turns: self.turns.clone(), tab: self.opened, news: sender.clone() };
-        let gate = Arc::new(Gate::new(workspace.clone(), rules.clone(), place.clone()));
+        let gate =
+            Arc::new(Gate::new(workspace.clone(), rules.clone(), place.clone(), shared.model.clone(), shared.cut));
         let mut tools = Toolbox::new(workspace.root(), &shared.data, Access::Full, gate.clone())
             .map_err(|error| error.to_string())?;
         for tool in &shared.external {

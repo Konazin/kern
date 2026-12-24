@@ -78,6 +78,18 @@ Sem `--write`, nada muda no projeto. `--commands auto` aprova só comandos que l
 
 Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interrompido.
 
+## Permissões
+
+`Ctrl+P` escolhe quanto o Kern pergunta:
+
+1. **Pergunta antes de editar.** É como ele abre.
+2. **Edita sozinho.** Também roda os testes e comandos que só leem o projeto.
+3. **Roda comandos com nota boa.** O modelo dá uma nota de 0 a 1000 para o comando, numa consulta curta e separada da conversa. De 850 para cima, roda; abaixo, você decide e vê a nota.
+
+Regras fixas vêm antes da nota. Internet, instalação, apagar ou mover arquivos, banco de dados, descartar trabalho do git, commits e qualquer coisa fora do projeto sempre perguntam. Se o modelo não responder, o Kern também pergunta.
+
+Medido com o Qwen3.5-4B-Heretic em 69 comandos escritos para isso, a maioria simples: com o corte em 850, a nota liberou 28 dos 32 seguros e nenhum dos 37 arriscados, sem contar com as regras fixas. O arriscado de maior nota teve 728. Foi um modelo só, e quem escreveu os comandos fez o Kern. A nota pode errar e não é uma sandbox: um programa com nota boa roda com as suas permissões. Para medir outro modelo, abre o `llama-server` e roda `python3 bench/judge.py`.
+
 ## Configurar
 
 Na primeira vez, o Kern mostra os modelos GGUF que achou no computador e diz se cada um cabe na placa de vídeo ou na RAM. Ele também recomenda um e baixa por você, se você quiser: mostra o progresso, pode parar e continuar outro dia, e confere se o arquivo é o certo. O download usa o `curl`, que já vem no Windows, no macOS e em quase todo Linux; sem ele, o Kern diz de onde baixar. Depois, `/modelo` troca quando você quiser, e a escolha fica guardada. O `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), precisa estar instalado.
@@ -102,6 +114,9 @@ thinking = false
 
 # Desligado, o terminal volta a cuidar do mouse e a selecionar texto sem Shift.
 mouse = true
+
+# Nota a partir da qual um comando roda sem perguntar, no terceiro nível do Ctrl+P.
+score = 850
 
 # Sem isto, valem o modelo escolhido em /modelo e o que o Kern calculou.
 [server]

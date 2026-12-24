@@ -62,6 +62,7 @@ pub fn open(project: &Path, config: &Config) -> Result<ExitCode, String> {
         data,
         model: lazy.clone(),
         settings,
+        cut: config.cut(),
         external: Vec::new(),
         about,
         models: Some(models),
@@ -211,6 +212,10 @@ impl LazyModel {
 impl Backend for LazyModel {
     fn chat(&self, request: &Request, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error> {
         self.backend().chat(request, cancel, on_text)
+    }
+
+    fn yes_or_no(&self, messages: &[kern_llm::Message], cancel: &Cancel) -> Option<f64> {
+        self.backend().yes_or_no(messages, cancel)
     }
 
     fn count_prompt(&self, messages: &[kern_llm::Message], tools: &[serde_json::Value]) -> Option<usize> {

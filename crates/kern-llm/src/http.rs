@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use ureq::Agent;
@@ -16,6 +16,12 @@ use crate::{Backend, Cancel, Error, Message, Request, ToolCall, Turn};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest silence accepted from the server. A long prompt on a CPU can take minutes before the first token.
 const SILENCE_LIMIT: Duration = Duration::from_secs(600);
+/// Longest wait for a question on the side, which is short even for a processor.
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(90);
+/// The conversation and the questions on the side live in different slots, so none erases the cache of the other.
+/// A server with a single slot uses it for both.
+const CONVERSATION: u8 = 0;
+const QUESTION: u8 = 1;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 pub struct HttpBackend {
@@ -77,6 +83,7 @@ fn payload(request: &Request) -> Value {
         "max_tokens": request.max_tokens,
         "stream": true,
         "stream_options": {"include_usage": true},
+        "id_slot": CONVERSATION,
     });
     if !request.tools.is_empty() {
         body["tools"] = json!(request.tools);
@@ -125,6 +132,33 @@ impl Backend for HttpBackend {
             }
         }
         reply.finish(on_text)
+    }
+
+    fn yes_or_no(&self, messages: &[Message], cancel: &Cancel) -> Option<f64> {
+        let body = json!({
+            "messages": messages,
+            "max_tokens": 1,
+            "temperature": 0,
+            "logprobs": true,
+            "top_logprobs": 20,
+            "id_slot": QUESTION,
+            "chat_template_kwargs": {"enable_thinking": false},
+        });
+        let (sender, receiver) = mpsc::channel();
+        let (agent, url) = (self.stream.clone(), format!("{}/v1/chat/completions", self.root));
+        thread::spawn(move || {
+            let answer = agent.post(url).send_json(body).ok().filter(|r| r.status().is_success());
+            let _ = sender.send(answer.and_then(|mut response| response.body_mut().read_to_string().ok()));
+        });
+        let since = Instant::now();
+        while !cancel.is_cancelled() && since.elapsed() < QUESTION_TIMEOUT {
+            match receiver.recv_timeout(CANCEL_POLL) {
+                Ok(text) => return yes_share(&serde_json::from_str(&text?).ok()?),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        None
     }
 
     fn count_prompt(&self, messages: &[Message], tools: &[Value]) -> Option<usize> {
@@ -183,6 +217,20 @@ fn read_events(agent: &Agent, url: &str, body: &Value, sender: &mpsc::Sender<Res
             return;
         }
     }
+}
+
+/// How much of "yes or no" is "yes", from the odds of the first token.
+fn yes_share(reply: &Value) -> Option<f64> {
+    let odds = reply.pointer("/choices/0/logprobs/content/0/top_logprobs")?.as_array()?;
+    let share = |word: &str| -> f64 {
+        let is_word = |odd: &&Value| {
+            odd.get("token").and_then(Value::as_str).is_some_and(|token| token.trim().eq_ignore_ascii_case(word))
+        };
+        odds.iter().filter(is_word).filter_map(|odd| Some(odd.get("logprob")?.as_f64()?.exp())).sum()
+    };
+    let (yes, no) = (share("yes"), share("no"));
+    // A model that would rather say something else did not understand the question.
+    (yes + no >= 0.5).then(|| yes / (yes + no))
 }
 
 fn error_message(body: &str) -> String {
@@ -268,5 +316,23 @@ impl Assembler {
             })
             .collect();
         Ok(self.turn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_odds_of_yes_ignore_case_and_need_an_answer() {
+        let reply = |odds: &[(&str, f64)]| {
+            let odds: Vec<Value> =
+                odds.iter().map(|(token, odd)| json!({"token": token, "logprob": odd.ln()})).collect();
+            yes_share(&json!({"choices": [{"logprobs": {"content": [{"top_logprobs": odds}]}}]}))
+        };
+        let share = reply(&[("yes", 0.5), (" Yes", 0.1), ("no", 0.2), ("The", 0.1)]).unwrap();
+        assert!((share - 0.75).abs() < 1e-9);
+        assert_eq!(reply(&[("The", 0.9), ("yes", 0.1)]), None);
+        assert_eq!(yes_share(&json!({"choices": [{"message": {"content": "yes"}}]})), None);
     }
 }
