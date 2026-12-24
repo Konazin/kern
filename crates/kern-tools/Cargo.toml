@@ -1,0 +1,22 @@
+[package]
+name = "kern-tools"
+description = "What the agent can do in a project: files, git and commands, with permissions decided by code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kern-llm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+tempfile.workspace = true
+dunce = "1"
+ignore = "0.4"
+sha2 = "0.11"
+similar = "3"
+which = "8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+shlex = "2"

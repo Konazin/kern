@@ -1,0 +1,77 @@
+//! The project tools. Every decision about what may run is made here, by code, never by the model.
+
+mod command;
+mod external;
+mod files;
+mod git;
+mod journal;
+mod policy;
+mod process;
+mod schema;
+mod toolbox;
+mod verify;
+mod workspace;
+
+pub use command::parse as command_words;
+pub use external::ExternalTool;
+pub use git::{RepositoryState, repository_state};
+pub use journal::{Journal, UndoReport};
+pub use policy::{is_safe, needs_person};
+pub use toolbox::{Access, Status, Summary, ToolResult, Toolbox};
+pub use verify::{Verification, detect_command};
+pub use workspace::Workspace;
+
+/// Something the agent wants to do that needs a yes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Approval {
+    Write {
+        path: String,
+        diff: String,
+        new_file: bool,
+    },
+    Command {
+        command: String,
+    },
+    /// The project's own tests, run after an edit.
+    Verify {
+        command: String,
+    },
+    Commit {
+        message: String,
+        paths: Vec<String>,
+        summary: String,
+    },
+    /// A tool that came from outside Kern.
+    External {
+        source: String,
+        tool: String,
+        /// Formatted JSON.
+        arguments: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Yes,
+    /// What the person said instead reaches the model.
+    No {
+        reason: Option<String>,
+    },
+}
+
+impl From<bool> for Decision {
+    fn from(yes: bool) -> Self {
+        if yes { Self::Yes } else { Self::No { reason: None } }
+    }
+}
+
+/// Answers approval requests. The CLI, the TUI and the app each bring their own.
+pub trait Approver: Send + Sync {
+    fn approve(&self, request: &Approval) -> Decision;
+}
+
+impl<F: Fn(&Approval) -> bool + Send + Sync> Approver for F {
+    fn approve(&self, request: &Approval) -> Decision {
+        self(request).into()
+    }
+}

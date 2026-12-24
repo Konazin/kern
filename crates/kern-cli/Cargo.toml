@@ -1,0 +1,28 @@
+[package]
+name = "kern-cli"
+description = "Kern in the terminal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "kern"
+path = "src/main.rs"
+
+[dependencies]
+kern-core.workspace = true
+kern-llm.workspace = true
+kern-tools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+directories = "6"
+toml = "1"
+ratatui = "0.30"
+unicode-width = "0.2.3"
+unicode-segmentation = "1.14.0"
+sys-locale = "0.3.2"
+
+[dev-dependencies]
