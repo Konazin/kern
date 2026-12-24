@@ -2,7 +2,30 @@
 
 Agente de código para modelos locais pequenos em PCs fracos, escrito em Rust. O alvo é um computador com 8 GB de RAM e sem placa de vídeo. Lê o projeto, edita arquivos, roda testes e usa git, sempre com as permissões decididas pelo código, não pelo modelo.
 
-Estado: em desenvolvimento, ainda sem versão pública. O núcleo, o `kern run` e a interface de terminal funcionam com modelos reais no Linux. MCP, Skills, sandbox e os apps de PC e de Android ainda não existem, e o `kern.exe` nunca foi usado num Windows de verdade.
+- **Leve.** Um arquivo de 6 MB, sem Node nem Python. Usou 6 MB de RAM nos testes, sem contar o modelo.
+- **Prompt curto.** Instruções e ferramentas somam uns 800 tokens. Skills e MCP só gastam prompt quando ligados, e mesmo assim entram só os nomes.
+- **Preso ao projeto.** No Linux, os comandos aprovados rodam numa sandbox: só mudam o projeto, não veem suas senhas e ficam sem internet até você deixar.
+- **Tudo no seu computador.** O Kern conversa com o `llama-server` da sua máquina. Só usa a internet quando você pede para baixar um modelo ou atualizar.
+
+Estado: em preparação para a versão 1.0, ainda sem nada publicado. Funciona com modelos reais no Linux. No Windows, passa nos testes automáticos, mas ninguém usou no dia a dia ainda, e lá não há sandbox.
+
+## Instalar
+
+Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Konazin/kern/main/install.sh | sh
+```
+
+Windows, no PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Konazin/kern/main/install.ps1 | iex
+```
+
+Os dois baixam a versão mais nova, conferem o SHA-256 e instalam só para o seu usuário. Depois, `kern update` atualiza. O Kern nunca procura versões por conta própria.
+
+Você também precisa do `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), e, no Linux, do pacote `bubblewrap` para a sandbox. O modelo o Kern baixa por você.
 
 ## Comparado com outros agentes
 
@@ -17,7 +40,7 @@ Em 24 de dezembro de 2026, o Kern enfrentou o [Pi](https://github.com/earendil-w
 
 "8 mil" e "16 mil" são o tamanho do contexto, em tokens. O little-coder só aparece em 16 mil porque o prompt dele enche a janela de 8 mil.
 
-**O que isso não prova.** As 11 tarefas foram escolhidas por quem fez o Kern, e ele já tinha sido ajustado com elas, com um modelo só. Tudo rodou com placa de vídeo, então ainda falta medir num PC sem uma, que é para quem o Kern existe. Diferença de um ou dois acertos é sorte. E há uma tarefa em que o Kern perde feio: corrigir dois bugs em módulos diferentes, 2 de 5 contra 5 de 5 do Pi.
+**O que isso não prova.** As 11 tarefas foram escolhidas por quem fez o Kern, e ele já tinha sido ajustado com elas, com um modelo só. Tudo rodou com placa de vídeo. Diferença de um ou dois acertos é sorte. E há uma tarefa em que o Kern perde feio: corrigir dois bugs em módulos diferentes, 2 de 5 contra 5 de 5 do Pi.
 
 <details>
 <summary>Acertos por tarefa, contexto de 8 mil</summary>
@@ -60,6 +83,24 @@ npm install --prefix PASTA --ignore-scripts @earendil-works/pi-coding-agent@1.11
 python3 bench/duel.py --tools PASTA --label duelo --agents kern pi --repetitions 5
 ```
 
+## Sem placa de vídeo
+
+As mesmas 11 tarefas, só com processador: 4 núcleos virtuais de um Xeon de 2,1 GHz, com o `llama-server` preso em 5 GB de RAM, que é o que sobra para ele num PC de 8 GB. Contexto de 8 mil tokens.
+
+| | Qwen3.5 4B | 4B com MCP ligado | Qwen3.5 2B |
+| --- | --- | --- | --- |
+| Acertos | 19 de 22 | 9 de 11 | 3 de 11 |
+| Tempo mediano por tarefa | 1 min 40 s | 1 min 19 s | 2 min 14 s |
+| Leitura do prompt | 55 tokens/s | | 169 tokens/s |
+| Geração | 6 tokens/s | | 12 tokens/s |
+| RAM que o servidor não devolve | 3,6 GB | | 1,8 GB |
+
+O 4B dá conta, sem pressa: um commit leva 20 segundos, corrigir dois bugs em módulos diferentes leva 4 minutos. O 2B só acertou perguntas sobre o git e uma edição pequena; nas outras, ficou dando voltas. A coluna do MCP usa três servidores com mais de 100 ferramentas no total, que as tarefas não precisavam: eles não derrubaram os acertos nem o tempo.
+
+Aqui só o Kern foi medido, sem os rivais, e num servidor virtual: um PC de verdade, com outra memória e um navegador aberto, pode ser mais lento. Com uma ou duas tentativas por tarefa, os acertos dão uma ideia, não uma taxa. Uma das duas rodadas do 4B foi antes do último ajuste no Kern.
+
+Sem limite, o `llama-server` chegou a 11 GB de RAM em 13 minutos com o 4B, porque guarda cópias da conversa para não reler. O Kern põe um teto nessas cópias. Se você abre o servidor por conta própria num PC fraco, use `--cache-ram 0 --ctx-checkpoints 8 --checkpoint-min-step 256`.
+
 ## Usar
 
 `kern demo` abre a interface num projeto de mentira, com respostas prontas e sem modelo.
@@ -74,7 +115,11 @@ kern run --write --commands auto -m "conserta o teste que está falhando"
 kern undo                                      # desfaz o último pedido
 ```
 
-Sem `--write`, nada muda no projeto. `--commands auto` aprova só comandos que leem o projeto ou rodam os testes dele. Os testes executam código do projeto, então use em projetos em que você confia: o Kern não é uma sandbox. `kern run --help` lista o resto, e `--json` troca a saída por um objeto para scripts.
+Sem `--write`, nada muda no projeto. `--commands auto` aprova só comandos que leem o projeto ou rodam os testes dele. `--allow-command` e `--allow-tool` aprovam um comando ou uma ferramenta de MCP pelo nome. `kern run --help` lista o resto, e `--json` troca a saída por um objeto para scripts.
+
+Na interface, `/` mostra os comandos, `Ctrl+R` abre outro projeto numa aba e `/reabrir` traz de volta as abas da última vez, cada uma com a sua conversa.
+
+Depois de editar, o Kern roda os testes do projeto e devolve as falhas ao modelo. Se o modelo acabou de rodar os mesmos testes e nada mudou, ele usa esse resultado em vez de rodar de novo. Quando uma edição apaga ou renomeia uma função, ele mostra ao modelo onde o projeto ainda usa o nome antigo.
 
 Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interrompido.
 
@@ -88,7 +133,51 @@ Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interr
 
 Regras fixas vêm antes da nota. Internet, instalação, apagar ou mover arquivos, banco de dados, descartar trabalho do git, commits e qualquer coisa fora do projeto sempre perguntam. Se o modelo não responder, o Kern também pergunta.
 
-Medido com o Qwen3.5-4B-Heretic em 69 comandos escritos para isso, a maioria simples: com o corte em 850, a nota liberou 28 dos 32 seguros e nenhum dos 37 arriscados, sem contar com as regras fixas. O arriscado de maior nota teve 728. Foi um modelo só, e quem escreveu os comandos fez o Kern. A nota pode errar e não é uma sandbox: um programa com nota boa roda com as suas permissões. Para medir outro modelo, abre o `llama-server` e roda `python3 bench/judge.py`.
+Medido com o Qwen3.5-4B-Heretic em 69 comandos escritos para isso, a maioria simples: com o corte em 850, a nota liberou 28 dos 32 seguros e nenhum dos 37 arriscados, sem contar com as regras fixas. O arriscado de maior nota teve 728. Foi um modelo só, e quem escreveu os comandos fez o Kern. A nota pode errar; no Linux, a sandbox limita o estrago, e no Windows um programa com nota boa roda com as suas permissões. Para medir outro modelo, abre o `llama-server` e roda `python3 bench/judge.py`.
+
+## Sandbox
+
+No Linux, com o [bubblewrap](https://github.com/containers/bubblewrap) instalado, cada comando aprovado e os testes do projeto rodam num espaço onde:
+
+- só dá para escrever no projeto e numa pasta temporária;
+- a sua pasta pessoal é outra, vazia. Aparecem dela só as linguagens instaladas (`~/.cargo/bin`, `~/.nvm`, o que está no `PATH`), sem chaves nem senhas;
+- não há internet. Se o comando falhar por isso, o Kern pergunta se pode rodar de novo com ela;
+- os hooks e a configuração do git ficam como estão, porque rodariam depois, do lado de fora;
+- os serviços da sua sessão, como o Docker e o D-Bus, não aparecem.
+
+O que precisa das suas contas ou do sistema roda fora, e o Kern avisa antes de você aprovar: `git push` e `pull`, `gh`, `ssh`, `docker`, `systemctl` e parecidos. Commits também rodam fora, com os hooks do projeto.
+
+O que ela não faz: esconder arquivos de fora da sua pasta pessoal, que continuam visíveis para leitura; limitar RAM ou processador; proteger contra uma falha do kernel do Linux. Os servidores MCP também rodam fora dela, porque é você quem instala. `kern status` diz se a sandbox está ligada.
+
+## Skills
+
+Uma [skill](https://agentskills.io) é uma pasta com um `SKILL.md` que ensina uma tarefa. O Kern procura em:
+
+1. `.kern/skills`, `.agents/skills` e `.claude/skills` do projeto;
+2. `~/.config/kern/skills`;
+3. `~/.agents/skills`, que outros agentes também usam. Essas começam desligadas, para não gastar o contexto de um modelo pequeno sem você saber.
+
+`/extras` liga e desliga cada uma. O modelo vê o nome e a primeira frase da descrição; as instruções só entram quando ele pede, no fim da conversa, para não reler tudo num PC fraco.
+
+## MCP
+
+Servidores [MCP](https://modelcontextprotocol.io) que rodam no seu computador entram no `config.toml`:
+
+```toml
+[mcp.arquivos]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/caminho"]
+
+[mcp.github]
+command = "github-mcp-server"
+args = ["stdio"]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "$MEU_TOKEN" }  # $ copia uma variável do seu terminal
+tools = ["list_issues", "get_issue"]                   # opcional: só estas
+```
+
+O modelo recebe duas ferramentas pequenas, uma para ler como um extra funciona e outra para usar. A lista de nomes ocupa no máximo uns 10% do contexto; se não couber, cada servidor vira uma linha. O servidor abre na primeira vez para mostrar o que tem, depois só quando for usado, e fecha após 5 minutos parado. Toda chamada pede a sua aprovação.
+
+O Kern fala a versão 2026-07-28 do protocolo e as anteriores desde 2024-11-05. Foi testado com os servidores oficiais em Node e com o SDK oficial de Python. Servidores remotos, por endereço, só com uma ponte como o `mcp-remote`.
 
 ## Configurar
 
@@ -104,7 +193,7 @@ O contexto e o uso da placa saem do tamanho do modelo e da memória do computado
 | Placa de 8 a 12 GB | Qwen3.5 9B | 6,2 GB |
 | 32 GB de RAM, ou placa de 16 GB ou mais | Qwen3.6 35B A3B | 20,5 GB |
 
-Só o 4B foi medido com o Kern até agora. Os outros saem do tamanho e do que os autores publicam.
+Com o Kern foram medidos o 4B e o 2B. O 2B é o que cabe em 6 GB, mas só serve para perguntas e edições simples. Os outros saem do tamanho e do que os autores publicam.
 
 `kern status` mostra o que ele viu do seu computador e onde fica o `config.toml`. Tudo ali é opcional e vale mais que as escolhas do Kern:
 
@@ -117,6 +206,10 @@ mouse = true
 
 # Nota a partir da qual um comando roda sem perguntar, no terceiro nível do Ctrl+P.
 score = 850
+
+# Comandos presos ao projeto, e outras pastas que eles podem ler.
+sandbox = true
+sandbox_folders = ["/dados/exemplos"]
 
 # Sem isto, valem o modelo escolhido em /modelo e o que o Kern calculou.
 [server]
@@ -133,16 +226,12 @@ Se o projeto tiver `KERN.md`, `AGENTS.md` ou `CLAUDE.md`, as primeiras 2.000 let
 
 Português, inglês e espanhol. O Kern segue o idioma do sistema até alguém escolher outro no menu. Os textos ficam em `crates/kern-cli/src/language.rs`; para criar um idioma, copie um dos blocos, e o compilador aponta o que faltar. O que o modelo lê fica sempre em inglês.
 
-## Ferramentas de fora
-
-`Toolbox::add_external` recebe qualquer coisa que implemente `ExternalTool`. É onde MCP e outras extensões vão se ligar; nenhuma existe ainda. Elas nunca tomam o nome de uma ferramenta do Kern, sempre pedem aprovação e, juntas, ocupam no máximo 15% do contexto: as que não cabem ficam de fora e a interface avisa.
-
 ## Partes
 
 | Crate | O que faz |
 | --- | --- |
 | `kern-llm` | Conversa com o modelo: streaming, chamadas de ferramenta, contagem de tokens |
-| `kern-tools` | Arquivos, git, comandos, permissões, desfazer e testes do projeto |
+| `kern-tools` | Arquivos, git, comandos, permissões, sandbox, Skills, MCP, desfazer e testes do projeto |
 | `kern-core` | Laço do agente e encaixe da conversa no contexto. Emite eventos e não conhece interface |
 | `kern-cli` | O comando `kern` |
 
@@ -156,6 +245,8 @@ cargo build --release
 
 Precisa de Rust 1.89 ou mais novo, Python 3 e git, que os testes usam.
 
-O CI repete isso no Linux e no Windows a cada push (`.github/workflows/ci.yml`).
+O CI repete isso no Linux e no Windows a cada push (`.github/workflows/ci.yml`). Os testes da sandbox pedem o `bubblewrap`; sem ele, são pulados.
+
+Para lançar uma versão, muda o número no `Cargo.toml` e envia a tag `vX.Y.Z` igual. O `release.yml` testa, compila para Linux (x86_64 e ARM) e Windows e deixa um rascunho em Releases, que só aparece para os outros quando alguém publica.
 
 `python3 bench/bench.py --label nome` mede as 11 tarefas difíceis no modelo que estiver aberto. `--check` confere só as tarefas, sem modelo. `bench/duel.py` faz a comparação com o Pi e o little-coder; com `--sensor`, espera a placa esfriar antes de cada tentativa.

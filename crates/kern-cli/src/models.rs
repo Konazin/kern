@@ -202,12 +202,14 @@ impl Models {
     pub fn options(&self) -> Option<ServerOptions> {
         let path = self.chosen()?;
         let plan = ModelFile::read(&path).map(|model| self.machine().plan(&model));
-        let (context, args) = plan.map_or((WORKING_CONTEXT, Vec::new()), |plan| (plan.context, plan.args));
+        let (context, args, saved) =
+            plan.map_or((WORKING_CONTEXT, Vec::new(), 0), |plan| (plan.context, plan.args, plan.saved));
         Some(ServerOptions {
             binary: self.server.binary.clone(),
             model: path,
             context: self.server.context.unwrap_or(context),
             args: if self.server.args.is_empty() { args } else { self.server.args.clone() },
+            saved,
             log: self.data.join("llama-server.log"),
         })
     }

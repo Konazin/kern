@@ -102,14 +102,21 @@ impl Sandbox {
             options.flags(&["--share-net"]);
         }
         // `/run` has the doors to the rest of the session: D-Bus, Docker, the screen.
-        options.flags(&["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root"]);
+        options.flags(&["--dev", "/dev", "--proc", "/proc"]);
+        // Where one of these is a link, what matters is the folder that it leads to.
+        for hidden in ["/run", "/home", "/root"] {
+            if Path::new(hidden).symlink_metadata().is_ok_and(|kind| kind.is_dir()) {
+                options.flags(&["--tmpfs", hidden]);
+            }
+        }
         options.mount("--bind", self.temporary.path(), Path::new("/tmp"));
         options.mount("--bind", self.temporary.path(), Path::new("/var/tmp"));
         if internet {
             RESOLVERS.iter().for_each(|path| options.mount("--ro-bind-try", Path::new(path), Path::new(path)));
         }
 
-        let home = std::env::home_dir().filter(|home| home.is_absolute() && home.parent().is_some());
+        let home = std::env::home_dir().and_then(|home| dunce::canonicalize(home).ok());
+        let home = home.filter(|home| home.is_absolute() && home.parent().is_some());
         if let Some(home) = &home {
             options.mount("--bind", &self.home, home);
             let show = |options: &mut Options, how, path: PathBuf| {
@@ -135,9 +142,17 @@ impl Sandbox {
 
         options.mount("--bind", project, project);
         // A changed hook or config would run code later, outside.
-        for file in [".git/hooks", ".git/config"] {
-            let path = project.join(file);
-            options.mount("--ro-bind-try", &path, &path);
+        let git = project.join(".git");
+        if git.is_dir() {
+            let hooks = git.join("hooks");
+            // Only what exists can be protected.
+            let _ = std::fs::create_dir(&hooks);
+            // A mount of its own cannot be renamed, so nobody puts another folder in its place.
+            options.mount("--bind", &git, &git);
+            [hooks, git.join("config")].iter().for_each(|path| options.mount("--ro-bind-try", path, path));
+        } else {
+            // In a worktree it is a file that says where the repository is.
+            options.mount("--ro-bind-try", &git, &git);
         }
         for secret in home.iter().flat_map(|home| SECRETS.iter().map(|secret| home.join(secret))) {
             if secret.starts_with(project) && secret.is_dir() {

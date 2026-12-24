@@ -23,8 +23,16 @@ const ANSWER: usize = 12_000;
 /// Something that adds abilities, for the interfaces to list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Extra {
-    Skill { name: String, description: String },
-    Server { name: String, tools: usize },
+    Skill {
+        name: String,
+        description: String,
+        /// From a folder that other agents use too, so it may not have been meant for Kern.
+        shared: bool,
+    },
+    Server {
+        name: String,
+        tools: usize,
+    },
 }
 
 #[derive(Default)]
@@ -40,20 +48,30 @@ pub struct Extras {
 pub struct Sources {
     /// Where the person keeps skills. The places inside the project come before.
     pub skills: Vec<PathBuf>,
+    /// Where several agents look for them.
+    pub shared: Vec<PathBuf>,
     pub servers: Vec<(String, ServerConfig)>,
 }
 
 impl Sources {
-    fn skills(&self, project: &Path) -> Vec<Skill> {
-        let places: Vec<PathBuf> =
-            skills::IN_PROJECT.iter().map(|place| project.join(place)).chain(self.skills.iter().cloned()).collect();
-        skills::find(&places)
+    fn skills(&self, project: &Path) -> Vec<(Skill, Extra)> {
+        let own = skills::IN_PROJECT.iter().map(|place| project.join(place)).chain(self.skills.iter().cloned());
+        let places: Vec<PathBuf> = own.chain(self.shared.iter().cloned()).collect();
+        let shared: Vec<PathBuf> = self.shared.iter().filter_map(|place| dunce::canonicalize(place).ok()).collect();
+        let describe = |skill: Skill| {
+            let extra = Extra::Skill {
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                shared: shared.iter().any(|place| skill.folder.starts_with(place)),
+            };
+            (skill, extra)
+        };
+        skills::find(&places).into_iter().map(describe).collect()
     }
 
     /// Everything there is for this project, on or off.
     pub fn list(&self, project: &Path, data: &Path) -> Vec<Extra> {
-        let skills = self.skills(project).into_iter();
-        let skills = skills.map(|skill| Extra::Skill { name: skill.name, description: skill.description });
+        let skills = self.skills(project).into_iter().map(|(_, extra)| extra);
         let servers = self.servers.iter().map(|(name, config)| {
             let tools = Server::new(name, config, project, data).known_tools().map_or(0, |tools| tools.len());
             Extra::Server { name: name.clone(), tools }
@@ -62,8 +80,7 @@ impl Sources {
     }
 
     pub fn open(&self, project: &Path, data: &Path, on: &dyn Fn(&Extra) -> bool) -> Extras {
-        let mut skills = self.skills(project);
-        skills.retain(|skill| on(&Extra::Skill { name: skill.name.clone(), description: skill.description.clone() }));
+        let skills = self.skills(project).into_iter().filter(|(_, extra)| on(extra)).map(|(skill, _)| skill).collect();
         let mut extras = Extras { skills, ..Extras::default() };
         for (name, config) in &self.servers {
             if !on(&Extra::Server { name: name.clone(), tools: 0 }) {

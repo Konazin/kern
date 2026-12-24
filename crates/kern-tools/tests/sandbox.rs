@@ -64,6 +64,10 @@ fn a_command_changes_the_project_and_nothing_else() {
     for later in [".git/hooks/pre-commit", ".git/config"] {
         assert!(!setup.run(&format!("cp new.txt {later}")).text.contains("exit code 0"), "{later}");
     }
+    setup.run("mv .git old");
+    setup.run("mv .git/hooks .git/old");
+    assert!(setup.folder.path().join("app/.git/hooks").is_dir());
+    assert!(!setup.folder.path().join("app/old").exists());
 }
 
 #[test]

@@ -207,7 +207,7 @@ fn a_long_session_never_passes_the_window() {
     run.ask("escreve doze arquivos").unwrap();
     let seen = run.script.seen.lock().unwrap();
     for messages in seen.iter() {
-        assert!(messages.iter().any(|m| m.role == Role::User && m.content == "escreve doze arquivos"));
+        assert!(messages.iter().any(|m| m.role == Role::User && m.content.starts_with("escreve doze arquivos")));
     }
     assert!(
         run.events.iter().all(|e| !matches!(e, Event::Thinking { context_used, .. } if *context_used > 4096 - 1024))

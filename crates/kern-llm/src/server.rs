@@ -20,6 +20,8 @@ pub struct ServerOptions {
     pub context: usize,
     /// Extra arguments, such as `--device Vulkan0 -ngl 99`.
     pub args: Vec<String>,
+    /// Megabytes of system memory for conversations that left the slot. llama.cpp would take up to 8 GB.
+    pub saved: u64,
     /// Receives the server's own output, so a failed load can be explained.
     pub log: PathBuf,
 }
@@ -34,11 +36,19 @@ const KEEP_MODEL_ON_CARD: &str = "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM";
 /// arguments.
 const SHARED_SLOTS: [(&str, &str); 2] = [("LLAMA_ARG_KV_UNIFIED", "1"), ("LLAMA_ARG_CACHE_IDLE_SLOTS", "0")];
 
+/// Models such as Qwen3.5 cannot forget the last tokens, so llama.cpp keeps copies of earlier states to go back to: by
+/// default 32 for each slot, 50 MB each with a 4B, and a computer with 8 GB starts to swap. A few copies spread over the
+/// conversation are enough to edit the last messages and to open a new one without reading the instructions again.
+const FEW_COPIES: [(&str, &str); 2] =
+    [("LLAMA_ARG_CTX_CHECKPOINTS", "8"), ("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT", "256")];
+
 fn command(options: &ServerOptions, port: u16) -> Command {
     let mut command = Command::new(&options.binary);
     command
         .env(KEEP_MODEL_ON_CARD, "1")
         .envs(SHARED_SLOTS)
+        .envs(FEW_COPIES)
+        .env("LLAMA_ARG_CACHE_RAM", options.saved.to_string())
         .arg("--model")
         .arg(&options.model)
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
@@ -116,10 +126,27 @@ mod tests {
             model: "model.gguf".into(),
             context: 8192,
             args: vec!["-ngl".into(), "99".into()],
+            saved: 0,
             log: "server.log".into(),
         };
         let command = command(&options, 8099);
         assert!(command.get_envs().any(|(name, value)| name == KEEP_MODEL_ON_CARD && value == Some("1".as_ref())));
         assert_eq!(command.get_args().last(), Some("99".as_ref()));
+    }
+
+    #[test]
+    fn the_server_never_grows_without_a_limit() {
+        let options = ServerOptions {
+            binary: "llama-server".into(),
+            model: "model.gguf".into(),
+            context: 8192,
+            args: Vec::new(),
+            saved: 0,
+            log: "server.log".into(),
+        };
+        let command = command(&options, 8099);
+        for (limit, value) in [("LLAMA_ARG_CACHE_RAM", "0"), ("LLAMA_ARG_CTX_CHECKPOINTS", "8")] {
+            assert!(command.get_envs().any(|env| env == (limit.as_ref(), Some(value.as_ref()))), "{limit}");
+        }
     }
 }
