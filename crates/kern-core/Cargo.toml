@@ -4,6 +4,7 @@ description = "The agent loop: prompt, context budget, tool rounds and verificat
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 kern-llm.workspace = true

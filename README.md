@@ -250,3 +250,7 @@ O CI repete isso no Linux e no Windows a cada push (`.github/workflows/ci.yml`).
 Para lançar uma versão, muda o número no `Cargo.toml` e envia a tag `vX.Y.Z` igual. O `release.yml` testa, compila para Linux (x86_64 e ARM) e Windows e deixa um rascunho em Releases, que só aparece para os outros quando alguém publica.
 
 `python3 bench/bench.py --label nome` mede as 11 tarefas difíceis no modelo que estiver aberto. `--check` confere só as tarefas, sem modelo. `bench/duel.py` faz a comparação com o Pi e o little-coder; com `--sensor`, espera a placa esfriar antes de cada tentativa.
+
+## Licença
+
+[MIT](LICENSE).

@@ -4,6 +4,7 @@ description = "What the agent can do in a project: files, git and commands, with
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 kern-llm.workspace = true
