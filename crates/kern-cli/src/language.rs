@@ -229,6 +229,22 @@ pub struct Texts {
     pub no_models_in: With,
     pub choose_first: &'static str,
     pub no_server: &'static str,
+    pub getting_model: fn(&str, u64, &str, &str) -> String,
+    pub minutes_left: Count,
+    pub hours_left: Count,
+    pub resume_model: With,
+    pub already_here: fn(u64, &str) -> String,
+    pub stop_model: With,
+    pub stop_keeps: &'static str,
+    pub downloading_to: With,
+    pub download_stopped: &'static str,
+    pub model_arrived: With,
+    pub model_on_the_way: &'static str,
+    pub no_room: fn(&str, &str, &str) -> String,
+    pub download_taken: &'static str,
+    pub wrong_file: &'static str,
+    pub download_failed: With,
+    pub model_not_saved: With,
     pub gigabytes: fn(f64) -> String,
     pub ram: Count,
     pub no_card: &'static str,
@@ -443,6 +459,28 @@ pub static ENGLISH: Texts = Texts {
     no_models_in: |folder| format!("No models in {folder}"),
     choose_first: "Pick a model to start",
     no_server: "Kern uses llama-server, from llama.cpp, and did not find it. Get it at https://github.com/ggml-org/llama.cpp/releases",
+    getting_model: |name, percent, size, left| format!("↓ {name} · {percent}% of {size}{left}"),
+    minutes_left: |n| if n <= 1 { " · about 1 min left".into() } else { format!(" · about {n} min left") },
+    hours_left: |n| format!(" · about {n} h left"),
+    resume_model: |name| format!("↓ Go on downloading {name}"),
+    already_here: |percent, size| format!("{percent}% of {size}"),
+    stop_model: |name| format!("■ Stop downloading {name}"),
+    stop_keeps: "what came is kept",
+    downloading_to: |folder| format!("Downloading to {folder}. You can go on using Kern, and /model stops it"),
+    download_stopped: "Download stopped. /model goes on from where it was",
+    model_arrived: |name| format!("{name} is here. Use /model to change to it"),
+    model_on_the_way: "The model is still coming. Your message waits in the box",
+    no_room: |needed, free, folder| {
+        format!(
+            "Not enough room in {folder}: it needs {needed}, counting 1 GB to spare, and there is {free}. Make some room and try again in /model."
+        )
+    },
+    download_taken: "Another Kern is already downloading this model.",
+    wrong_file: "What came is not the expected file, so Kern deleted it. Try again in /model.",
+    download_failed: |detail| {
+        format!("The download stopped: {detail}\nWhat came is kept, and /model goes on from there.")
+    },
+    model_not_saved: |detail| format!("Could not save the model: {detail}"),
     gigabytes: |size| format!("{size:.1} GB"),
     ram: |n| format!("{n} GB of memory"),
     no_card: "no graphics card",
@@ -660,6 +698,28 @@ pub static PORTUGUESE: Texts = Texts {
     no_models_in: |folder| format!("Nenhum modelo em {folder}"),
     choose_first: "Escolhe um modelo para começar",
     no_server: "O Kern usa o llama-server, do llama.cpp, e não achou ele. Baixa em https://github.com/ggml-org/llama.cpp/releases",
+    getting_model: |name, percent, size, left| format!("↓ {name} · {percent}% de {size}{left}"),
+    minutes_left: |n| if n <= 1 { " · falta 1 min".into() } else { format!(" · faltam uns {n} min") },
+    hours_left: |n| format!(" · faltam umas {n} h"),
+    resume_model: |name| format!("↓ Continuar a baixar o {name}"),
+    already_here: |percent, size| format!("{percent}% de {size}"),
+    stop_model: |name| format!("■ Parar de baixar o {name}"),
+    stop_keeps: "o que já veio fica guardado",
+    downloading_to: |folder| format!("Baixando em {folder}. Pode continuar usando o Kern, e o /modelo para"),
+    download_stopped: "Parei de baixar. O /modelo continua de onde estava",
+    model_arrived: |name| format!("O {name} chegou. Troca para ele no /modelo"),
+    model_on_the_way: "O modelo ainda está vindo. Sua mensagem espera na caixa",
+    no_room: |needed, free, folder| {
+        format!(
+            "Falta espaço em {folder}: precisa de {needed}, já contando 1 GB de folga, e tem {free}. Libera espaço e tenta de novo no /modelo."
+        )
+    },
+    download_taken: "Outro Kern já está baixando esse modelo.",
+    wrong_file: "O que veio não é o arquivo esperado, então o Kern apagou. Tenta de novo no /modelo.",
+    download_failed: |detail| {
+        format!("O download parou: {detail}\nO que já veio fica guardado, e o /modelo continua dali.")
+    },
+    model_not_saved: |detail| format!("Não deu para guardar o modelo: {detail}"),
     gigabytes: |size| format!("{size:.1} GB").replace('.', ","),
     ram: |n| format!("{n} GB de RAM"),
     no_card: "sem placa de vídeo",
@@ -900,6 +960,28 @@ pub static SPANISH: Texts = Texts {
     no_models_in: |folder| format!("Ningún modelo en {folder}"),
     choose_first: "Elige un modelo para empezar",
     no_server: "Kern usa llama-server, de llama.cpp, y no lo encontró. Descárgalo en https://github.com/ggml-org/llama.cpp/releases",
+    getting_model: |name, percent, size, left| format!("↓ {name} · {percent}% de {size}{left}"),
+    minutes_left: |n| if n <= 1 { " · falta 1 min".into() } else { format!(" · faltan unos {n} min") },
+    hours_left: |n| format!(" · faltan unas {n} h"),
+    resume_model: |name| format!("↓ Seguir descargando {name}"),
+    already_here: |percent, size| format!("{percent}% de {size}"),
+    stop_model: |name| format!("■ Parar la descarga de {name}"),
+    stop_keeps: "lo que ya llegó se guarda",
+    downloading_to: |folder| format!("Descargando en {folder}. Puedes seguir usando Kern, y /modelo la para"),
+    download_stopped: "Descarga parada. /modelo sigue desde donde estaba",
+    model_arrived: |name| format!("{name} ya está aquí. Cambia a él en /modelo"),
+    model_on_the_way: "El modelo todavía está llegando. Tu mensaje espera en la caja",
+    no_room: |needed, free, folder| {
+        format!(
+            "Falta espacio en {folder}: necesita {needed}, contando 1 GB de margen, y hay {free}. Libera espacio y prueba otra vez en /modelo."
+        )
+    },
+    download_taken: "Otro Kern ya está descargando este modelo.",
+    wrong_file: "Lo que llegó no es el archivo esperado, así que Kern lo borró. Prueba otra vez en /modelo.",
+    download_failed: |detail| {
+        format!("La descarga se paró: {detail}\nLo que ya llegó se guarda, y /modelo sigue desde ahí.")
+    },
+    model_not_saved: |detail| format!("No se pudo guardar el modelo: {detail}"),
     gigabytes: |size| format!("{size:.1} GB").replace('.', ","),
     ram: |n| format!("{n} GB de RAM"),
     no_card: "sin tarjeta gráfica",

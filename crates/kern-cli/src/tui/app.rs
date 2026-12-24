@@ -18,6 +18,7 @@ use super::picker::{Item, Kind, Picker};
 use super::star::{Stage, facts};
 use super::worker::{Job, News, Rules};
 use crate::config::data_folder;
+use crate::download::Problem;
 use crate::explain::{describe, explain};
 use crate::language::{Language, t};
 use crate::models::{self, Models, Suggestion};
@@ -51,8 +52,9 @@ pub enum Action {
     /// The list of models.
     Models,
     UseModel(PathBuf),
-    /// How to get a model that is not here yet.
+    /// Downloads a model that is not here yet.
     GetModel(&'static Suggestion),
+    StopModel,
     FindModelFolder,
     ModelFolder(PathBuf),
     Projects,
@@ -111,6 +113,8 @@ pub enum Hit {
     CloseTab,
     NewTab,
     Star,
+    /// The model being downloaded.
+    Coming,
 }
 
 /// What only the owner of the tabs can do.
@@ -220,6 +224,8 @@ pub struct App {
     pub home_choice: usize,
     /// Message waiting for the current task to end.
     pub queued: Option<String>,
+    /// The model being downloaded, in one line.
+    pub coming: Option<String>,
     pub quit: bool,
     pub wish: Option<Wish>,
     /// Not known until git answers; `Some(None)` outside a repository.
@@ -255,6 +261,7 @@ impl App {
             sessions: store.list(),
             home_choice: 0,
             queued: None,
+            coming: None,
             quit: false,
             wish: None,
             git: None,
@@ -427,6 +434,7 @@ impl App {
             }
             Hit::Commands => self.open_commands(),
             Hit::Bottom => self.scroll = 0,
+            Hit::Coming => self.act(Action::Models),
             Hit::Tab(index) => self.wish = Some(Wish::Go(index)),
             Hit::CloseTab => self.act(Action::CloseTab),
             Hit::NewTab => self.act(Action::Projects),
@@ -704,6 +712,9 @@ impl App {
         } else if self.info.models.as_ref().is_some_and(|models| models.missing()) {
             // The message waits in the box while the person picks.
             self.editor.insert(&text);
+            if self.coming.is_some() {
+                return self.tell(t().model_on_the_way);
+            }
             self.act(Action::Models);
             self.tell(t().choose_first);
         } else {
@@ -815,12 +826,18 @@ impl App {
             Action::UseModel(path) => self.use_model(&path),
             Action::GetModel(model) => {
                 let Some(models) = &self.info.models else { return };
-                let folder = projects::shown(&models.home());
-                let mut text = (t().how_to_get)(model.file, &models::file_size(model.bytes), model.page, &folder);
-                if !models.machine().server {
-                    text += &format!("\n{}", t().no_server);
+                let folder = projects::shown(&models.home(model));
+                let server = models.machine().server;
+                models.download(model);
+                self.tell((t().downloading_to)(&folder));
+                if !server {
+                    self.add(Block::Note(t().no_server.into()));
                 }
-                self.add(Block::Note(text));
+            }
+            Action::StopModel => {
+                if let Some(models) = &self.info.models {
+                    models.stop_download();
+                }
             }
             Action::FindModelFolder => {
                 let mut picker = Picker::new(Kind::ModelFolder, Vec::new());
@@ -889,6 +906,21 @@ impl App {
         self.context = None;
         if !machine.server {
             self.add(Block::Note(t().no_server.into()));
+        }
+    }
+
+    /// The download of a model ended.
+    pub fn downloaded(&mut self, model: &Suggestion, result: Result<PathBuf, Problem>) {
+        let Some(models) = self.info.models.clone() else { return };
+        match result {
+            // Whoever had no model was waiting for this one.
+            Ok(path) if models.chosen().is_none() => self.use_model(&path),
+            Ok(_) => self.add(Block::Note((t().model_arrived)(model.name))),
+            Err(Problem::Stopped) => self.tell(t().download_stopped),
+            Err(problem) => {
+                let folder = projects::shown(&models.home(model));
+                self.add(Block::Error(models::explain(&problem, model, &folder)));
+            }
         }
     }
 
@@ -1150,12 +1182,21 @@ fn model_items(models: &Models) -> Vec<Item> {
         })
         .collect();
     let best = models::recommend(models.machine());
-    if !found.iter().any(|item| item.recommended) {
-        let get = Item {
-            label: (t().get_model)(best.name),
-            detail: format!("{} · {}{}", models::file_size(best.bytes), t().not_here, recommended(true)),
-            action: Action::GetModel(best),
+    let coming = models.downloading();
+    if coming.is_some() || !found.iter().any(|item| item.recommended) {
+        let size = models::file_size(best.bytes);
+        let (label, detail, action) = match (coming, models.already(best) * 100 / best.bytes) {
+            (Some((model, _)), _) => ((t().stop_model)(model.name), t().stop_keeps.into(), Action::StopModel),
+            (None, 0) => {
+                let detail = format!("{size} · {}{}", t().not_here, recommended(true));
+                ((t().get_model)(best.name), detail, Action::GetModel(best))
+            }
+            (None, percent) => {
+                let detail = format!("{}{}", (t().already_here)(percent, &size), recommended(true));
+                ((t().resume_model)(best.name), detail, Action::GetModel(best))
+            }
         };
+        let get = Item { label, detail, action };
         // Whoever already has one that fits can start with it.
         items.insert(found.iter().filter(|item| item.place < Place::Tight).count(), get);
     }

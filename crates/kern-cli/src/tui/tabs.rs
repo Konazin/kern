@@ -14,7 +14,7 @@ use super::app::{About, App, Info, Wish, Work};
 use super::turns::{Place, SharedModel, Turns};
 use super::worker::{self, Gate, News, Prepare, Rules};
 use crate::language::t;
-use crate::models::Models;
+use crate::models::{self, Models};
 use crate::projects;
 use crate::sessions::Store;
 
@@ -208,6 +208,17 @@ impl Tabs {
         if let Some(text) = said {
             self.app().tell(text);
         }
+        if let Some(shared) = self.shared.models.clone() {
+            let coming = models::coming(&shared);
+            if self.app().coming != coming {
+                self.app().coming = coming;
+                changed = true;
+            }
+            if let Some((model, result)) = shared.downloaded() {
+                self.app().downloaded(model, result);
+                changed = true;
+            }
+        }
         changed
     }
 
@@ -237,6 +248,9 @@ impl Tabs {
         let Self { shared, mut list, leaving, .. } = self;
         list.iter_mut().for_each(|tab| tab.app.stop());
         let workers: Vec<_> = list.into_iter().map(|tab| tab.worker).chain(leaving).collect();
+        if let Some(models) = &shared.models {
+            models.close();
+        }
         drop(shared);
         workers.into_iter().for_each(|worker| drop(worker.join()));
     }
