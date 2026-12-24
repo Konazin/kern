@@ -1,6 +1,7 @@
 mod approve;
 mod config;
 mod demo;
+mod download;
 mod explain;
 mod language;
 mod models;

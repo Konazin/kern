@@ -80,7 +80,7 @@ Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interr
 
 ## Configurar
 
-Na primeira vez, o Kern mostra os modelos GGUF que achou no computador e diz se cada um cabe na placa de vídeo ou na RAM. Ele também recomenda um para baixar. Depois, `/modelo` troca quando você quiser, e a escolha fica guardada. O `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), precisa estar instalado.
+Na primeira vez, o Kern mostra os modelos GGUF que achou no computador e diz se cada um cabe na placa de vídeo ou na RAM. Ele também recomenda um e baixa por você, se você quiser: mostra o progresso, pode parar e continuar outro dia, e confere se o arquivo é o certo. O download usa o `curl`, que já vem no Windows, no macOS e em quase todo Linux; sem ele, o Kern diz de onde baixar. Depois, `/modelo` troca quando você quiser, e a escolha fica guardada. O `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), precisa estar instalado.
 
 O contexto e o uso da placa saem do tamanho do modelo e da memória do computador. As recomendações seguem esta tabela, com 3 GB ou mais de RAM livres para o resto do sistema:
 

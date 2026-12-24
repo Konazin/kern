@@ -10,6 +10,7 @@ use directories::BaseDirs;
 use kern_llm::{HttpBackend, Machine, ModelFile, Place, ServerOptions};
 
 use crate::config::{Config, Server};
+use crate::download::{self, Download, Problem, Progress, Source};
 use crate::language::t;
 use crate::projects;
 
@@ -36,6 +37,9 @@ pub struct Suggestion {
     active: f32,
     pub file: &'static str,
     pub page: &'static str,
+    /// Exactly this version, whatever the page has now.
+    revision: &'static str,
+    sha256: &'static str,
 }
 
 /// From the smallest to the largest.
@@ -44,47 +48,63 @@ pub static SUGGESTIONS: [Suggestion; 4] = [
         name: "Qwen3.5 2B",
         family: "qwen3.5",
         size_label: "2b",
-        bytes: 1_280_000_000,
+        bytes: 1_280_835_840,
         cache: 32 * 1024,
         active: 2.0,
         file: "Qwen3.5-2B-Q4_K_M.gguf",
         page: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF",
+        revision: "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+        sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
     },
     Suggestion {
         name: "Qwen3.5 4B",
         family: "qwen3.5",
         size_label: "4b",
-        bytes: 3_010_000_000,
+        bytes: 3_013_027_808,
         cache: 32 * 1024,
         active: 4.0,
         file: "Qwen_Qwen3.5-4B-Q4_K_M.gguf",
         page: "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF",
+        revision: "4168f45a16a1290d65a4ec0fa312ae917a4c15d6",
+        sha256: "13c16f426047e2de38cd075bdade4a7bcbc8c774384876f677740cda65f8a983",
     },
     Suggestion {
         name: "Qwen3.5 9B",
         family: "qwen3.5",
         size_label: "9b",
-        bytes: 6_170_000_000,
+        bytes: 6_169_341_984,
         cache: 32 * 1024,
         active: 9.0,
         file: "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
         page: "https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF",
+        revision: "182be2fd6c7bc44887d88a91cb03ff009cc9f549",
+        sha256: "d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43",
     },
     Suggestion {
         name: "Qwen3.6 35B A3B",
         family: "qwen3.6",
         size_label: "35b",
-        bytes: 20_500_000_000,
+        bytes: 20_542_732_576,
         cache: 32 * 1024,
         active: 3.0,
         file: "Qwen3.6-35B-A3B-Q4_K_M.gguf",
         page: "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF",
+        revision: "52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a",
+        sha256: "f4ffe03c9139e6a905a5d346f77d9fabdd179367c3280dfd005d1e75ca5ed8c8",
     },
 ];
 
 impl Suggestion {
     fn place(&self, machine: &Machine) -> Place {
         machine.place(Machine::needed(self.bytes, self.cache, WORKING_CONTEXT))
+    }
+
+    fn source(&self) -> Source {
+        Source {
+            url: format!("{}/resolve/{}/{}", self.page, self.revision, self.file),
+            bytes: self.bytes,
+            sha256: self.sha256.into(),
+        }
     }
 
     /// Whether this file is the suggested model, or was made from it.
@@ -123,6 +143,8 @@ pub struct Models {
     fixed_url: bool,
     chosen: Mutex<Option<PathBuf>>,
     machine: Arc<OnceLock<Machine>>,
+    /// One at a time, shared by every tab.
+    download: Mutex<Option<(&'static Suggestion, Download)>>,
 }
 
 impl Models {
@@ -148,6 +170,7 @@ impl Models {
             fixed_url,
             chosen: Mutex::new(chosen),
             machine,
+            download: Mutex::default(),
         }
     }
 
@@ -237,10 +260,49 @@ impl Models {
         folders
     }
 
-    /// Where to put a new model: a folder that Kern already looks at.
-    pub fn home(&self) -> PathBuf {
-        let usual = || BaseDirs::new().map(|folders| folders.home_dir().join("models"));
-        self.told().into_iter().next().or_else(usual).unwrap_or_default()
+    /// Where a new model goes: a folder that Kern already looks at, the first one with part of it or with room.
+    pub fn home(&self, model: &Suggestion) -> PathBuf {
+        let mut folders = self.told();
+        folders.extend(BaseDirs::new().map(|folders| folders.home_dir().join("models")));
+        let file = |folder: &&PathBuf| folder.join(model.file);
+        let started = folders.iter().find(|folder| download::already(&file(folder)) > 0);
+        let room = || folders.iter().find(|folder| download::fits(&file(folder), model.bytes));
+        started.or_else(room).or(folders.first()).cloned().unwrap_or_default()
+    }
+
+    /// How much of a suggestion came before and is waiting for the rest.
+    pub fn already(&self, model: &Suggestion) -> u64 {
+        download::already(&self.home(model).join(model.file))
+    }
+
+    /// Starts to get a model, unless one is already coming.
+    pub fn download(&self, model: &'static Suggestion) {
+        let start = || (model, Download::start(model.source(), self.home(model).join(model.file)));
+        self.download.lock().unwrap().get_or_insert_with(start);
+    }
+
+    pub fn downloading(&self) -> Option<(&'static Suggestion, Progress)> {
+        self.download.lock().unwrap().as_ref().map(|(model, download)| (*model, download.progress()))
+    }
+
+    /// Asks it to stop. The end still comes by `downloaded`.
+    pub fn stop_download(&self) {
+        if let Some((_, download)) = &*self.download.lock().unwrap() {
+            download.stop();
+        }
+    }
+
+    /// The end of the download, told only once.
+    pub fn downloaded(&self) -> Option<(&'static Suggestion, Result<PathBuf, Problem>)> {
+        let ended = self.download.lock().unwrap().take_if(|(_, download)| download.finished());
+        ended.map(|(model, download)| (model, download.end()))
+    }
+
+    /// Stops it and waits, so nothing goes on after Kern.
+    pub fn close(&self) {
+        self.stop_download();
+        let last = self.download.lock().unwrap().take();
+        last.map(|(_, download)| download.end());
     }
 
     /// Name of the model and the details for the person.
@@ -301,6 +363,29 @@ pub fn place(place: Place) -> &'static str {
         Place::Memory => t().in_memory,
         Place::Tight => t().tight,
         Place::TooBig => t().too_big,
+    }
+}
+
+/// The model that is coming, in one line.
+pub fn coming(models: &Models) -> Option<String> {
+    let (model, progress) = models.downloading()?;
+    let left = progress.left.map_or(String::new(), |left| match left.as_secs().div_ceil(60) as usize {
+        minutes @ ..90 => (t().minutes_left)(minutes),
+        minutes => (t().hours_left)((minutes + 30) / 60),
+    });
+    Some((t().getting_model)(model.name, progress.percent(), &file_size(model.bytes), &left))
+}
+
+/// Why a model did not come, for the person.
+pub fn explain(problem: &Problem, model: &Suggestion, folder: &str) -> String {
+    match problem {
+        Problem::Stopped => t().download_stopped.into(),
+        Problem::NoCurl => (t().how_to_get)(model.file, &file_size(model.bytes), model.page, folder),
+        Problem::NoRoom(needed, free) => (t().no_room)(&file_size(*needed), &file_size(*free), folder),
+        Problem::Taken => t().download_taken.into(),
+        Problem::Wrong => t().wrong_file.into(),
+        Problem::Network(detail) => (t().download_failed)(detail),
+        Problem::Disk(detail) => (t().model_not_saved)(detail),
     }
 }
 
@@ -374,7 +459,7 @@ mod tests {
         let open = || Models::new(&Config::default(), data.path());
         assert_eq!((open().add_folder(data.path()), open().add_folder(folder.path())), (0, 1));
         assert!(open().find().iter().any(|found| found.model.path == folder.path().join("qwen/a.gguf")));
-        assert_eq!(open().home(), folder.path());
+        assert_eq!(open().home(&SUGGESTIONS[0]), folder.path());
     }
 
     #[test]

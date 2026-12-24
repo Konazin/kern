@@ -37,7 +37,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, marks: &[Mark], current: usize, cl
     let time = turn(clock.hole, TURN);
     let (rows, cursor) = app.editor.rows(column(area).width as usize - 6);
     let shown = rows.len().min(INPUT_ROWS);
-    let queue = u16::from(app.queued.is_some());
+    let queue = u16::from(app.queued.is_some()) + u16::from(app.coming.is_some());
     let [body, bottom] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(shown as u16 + 4 + queue)]).areas(area);
     let short = app.at_home() || body.height < 24 || body.width < 70;
@@ -561,10 +561,16 @@ fn keys(question: &Question, width: usize) -> (Line<'static>, Vec<(u16, u16, Cho
 fn composer(frame: &mut Frame, app: &mut App, area: Rect, rows: &[String], cursor: (usize, usize), shown: usize) {
     let area = column(area);
     let mut y = 0;
+    if let Some(coming) = &app.coming {
+        let line = row(area, 0, 1);
+        frame.render_widget(Line::from(span(format!("  {coming}"), ACCENT)), line);
+        app.hits.push((line, Hit::Coming));
+        y += 1;
+    }
     if let Some(queued) = &app.queued {
         let text = format!("  {}", (t().after_this)(&queued.replace('\n', " ")));
-        frame.render_widget(Line::from(span(text, MUTED)), row(area, 0, 1));
-        y = 1;
+        frame.render_widget(Line::from(span(text, MUTED)), row(area, y, 1));
+        y += 1;
     }
     let input = row(area, y, shown as u16 + 2);
     let waiting = app.question.as_ref().is_some_and(|question| !question.explaining);
