@@ -1,0 +1,238 @@
+//! `kern run`: one task without the interface, for scripts and benchmarks. The answer goes to stdout and
+//! the progress to stderr, so the output can be piped.
+
+use std::fs;
+use std::io::{self, IsTerminal, Read};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use clap::Args;
+use kern_core::{Agent, Answer, Error, Event, Report, Stop};
+use kern_llm::{Cancel, HttpBackend, LocalServer};
+use kern_tools::{Access, Approval, Status, Summary, Toolbox, Workspace};
+use serde_json::{Value, json};
+
+use crate::approve::{self, Commands, Rules};
+use crate::config::{self, Config};
+use crate::explain::{describe, explain, explain_model};
+use crate::language::{ENGLISH, t};
+
+/// The work was done, but the project's tests fail.
+const UNVERIFIED: u8 = 2;
+const CANCELLED: u8 = 130;
+
+#[derive(Args)]
+pub struct Options {
+    /// What to do; without it, reads standard input
+    #[arg(short, long = "message", value_name = "TASK")]
+    message: Option<String>,
+    /// Allows creating and editing the project's files
+    #[arg(long)]
+    write: bool,
+    /// Limits edits to this file (can be repeated)
+    #[arg(long, value_name = "FILE", requires = "write")]
+    only: Vec<String>,
+    /// Commands approved without asking; `auto` means those that only read the project or run its tests
+    #[arg(long, value_enum, default_value_t, value_name = "WHICH")]
+    commands: Commands,
+    /// Approves exactly this command (can be repeated)
+    #[arg(long, value_name = "COMMAND")]
+    allow_command: Vec<String>,
+    /// Allows committing
+    #[arg(long, requires = "write")]
+    allow_commit: bool,
+    /// Does not run the project's tests after editing
+    #[arg(long)]
+    no_verify: bool,
+    /// Uses another system prompt
+    #[arg(long, value_name = "FILE")]
+    prompt: Option<PathBuf>,
+    /// Prints a JSON object with the answer and the numbers
+    #[arg(long)]
+    json: bool,
+    /// Hides the progress
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCode, String> {
+    let task = task(options)?;
+    let workspace = Workspace::new(project).map_err(|error| format!("{}: {error}", project.display()))?;
+    let data = config::data_folder()?;
+    fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+
+    let mut settings = kern_core::Config::default();
+    settings.max_output = config.max_output.unwrap_or(settings.max_output);
+    settings.thinking = config.thinking.or(settings.thinking);
+    if let Some(path) = &options.prompt {
+        settings.prompt = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+
+    let rules = Arc::new(Rules {
+        workspace,
+        write: options.write,
+        only: options.only.clone(),
+        commands: options.commands,
+        allowed: options.allow_command.clone(),
+        commit: options.allow_commit,
+        denied: Mutex::default(),
+    });
+    let access = if options.write { Access::Full } else { Access::Read };
+    let mut tools = Toolbox::new(project, &data, access, rules.clone()).map_err(|error| error.to_string())?;
+    if options.no_verify {
+        tools.set_verify_command(None);
+    }
+
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    ctrlc::set_handler(move || {
+        if stop.is_cancelled() {
+            std::process::exit(CANCELLED.into()); // a second Ctrl+C does not wait for anything
+        }
+        stop.cancel();
+    })
+    .map_err(|error| error.to_string())?;
+
+    // Kept until the end: dropping it stops the model.
+    let server = match config.server.options(&data) {
+        Some(server) => {
+            if !options.quiet {
+                eprintln!("{}", t().opening_model);
+            }
+            Some(LocalServer::start(&server, &cancel).map_err(|error| explain_model(&error))?)
+        }
+        None => None,
+    };
+    let backend = HttpBackend::new(server.as_ref().map_or(config.url(), LocalServer::url));
+
+    let mut agent = Agent::new(Arc::new(backend), tools, settings);
+    let started = Instant::now();
+    let result = agent.ask(&task, &cancel, &mut |event| {
+        if !options.quiet {
+            show(&event);
+        }
+    });
+    let seconds = started.elapsed().as_secs_f64();
+
+    let report = agent.report();
+    let denied = rules.denied.lock().unwrap().clone();
+    if options.json {
+        println!("{}", as_json(&result, report, &denied, seconds));
+    } else {
+        print_answer(&result, report, &denied);
+    }
+    Ok(match result {
+        Err(Error::Cancelled) => ExitCode::from(CANCELLED),
+        Err(_) => ExitCode::FAILURE,
+        Ok(_) if report.verification.as_ref().is_some_and(|v| !v.ok) => ExitCode::from(UNVERIFIED),
+        Ok(_) => ExitCode::SUCCESS,
+    })
+}
+
+fn task(options: &Options) -> Result<String, String> {
+    let text = match &options.message {
+        Some(message) => message.clone(),
+        None if io::stdin().is_terminal() => return Err(t().say_the_task.into()),
+        None => {
+            let mut text = String::new();
+            io::stdin().read_to_string(&mut text).map_err(|error| error.to_string())?;
+            text
+        }
+    };
+    let text = text.trim();
+    if text.is_empty() { Err(t().empty_task.into()) } else { Ok(text.into()) }
+}
+
+fn show(event: &Event) {
+    let texts = t();
+    let result = |status: &str, summary: &Summary| match (status, describe(summary)) {
+        ("", summary) if summary.is_empty() => {}
+        ("", summary) => eprintln!("  {summary}"),
+        (status, summary) if summary.is_empty() => eprintln!("  {status}"),
+        (status, summary) => eprintln!("  {status}: {summary}"),
+    };
+    match event {
+        Event::ToolStarted { name, target } => eprintln!("● {name} {target}"),
+        Event::ToolFinished { status: Status::Done, summary, .. } => result("", summary),
+        Event::ToolFinished { status: Status::Denied, summary, .. } => result(texts.not_allowed, summary),
+        Event::ToolFinished { status: Status::Failed, summary, .. } => result(texts.did_not_work, summary),
+        Event::VerifyStarted => eprintln!("● {}", texts.project_tests),
+        Event::VerifyFinished(result) => {
+            eprintln!("  {} ({:.1}s)", if result.ok { texts.passed } else { texts.failed }, result.seconds);
+        }
+        Event::VerifySkipped => eprintln!("  {}", texts.did_not_run),
+        Event::Compacted { before, after } => eprintln!("{}", (texts.context_shortened)(*before, *after)),
+        Event::ToolsLeftOut(names) => eprintln!("{}", (texts.tools_left_out)(&names.join(", "))),
+        Event::Thinking { .. } | Event::Text(_) | Event::TextReplaced(_) => {}
+    }
+}
+
+fn print_answer(result: &Result<Answer, Error>, report: &Report, denied: &[Approval]) {
+    let texts = t();
+    let warn = |text: &str| eprintln!("{}: {text}", texts.warning);
+    match result {
+        Ok(answer) => {
+            if !answer.text.is_empty() {
+                println!("{}", answer.text);
+            }
+            match answer.stop {
+                Stop::Finished => {}
+                Stop::RoundLimit => warn(texts.round_limit),
+                Stop::Repeating => warn(texts.repeating),
+                Stop::CutOff => warn(texts.cut_off),
+            }
+        }
+        Err(error) => eprintln!("{}: {}", texts.error, explain(error)),
+    }
+    if let Some(failed) = report.verification.as_ref().filter(|v| !v.ok) {
+        warn(&format!("{} ({})", texts.tests_still_fail, failed.command));
+    }
+    if result.is_err() && !report.files_changed.is_empty() {
+        eprintln!("{}", (texts.already_changed)(&report.files_changed.join(", ")));
+    }
+    if !denied.is_empty() {
+        let list: Vec<String> = denied.iter().map(|request| approve::describe(request, texts)).collect();
+        eprintln!("{}", (texts.not_allowed_here)(&list.join("; ")));
+    }
+}
+
+/// Same field names as `zc run --json`, so existing scripts keep working.
+fn as_json(result: &Result<Answer, Error>, report: &Report, denied: &[Approval], seconds: f64) -> Value {
+    let stats = &report.stats;
+    let (outcome, error) = match result {
+        Ok(_) => ("ok", String::new()),
+        Err(Error::Cancelled) => ("cancelled", "cancelled".into()),
+        Err(error) => ("error", error.to_string()),
+    };
+    let stop = result.as_ref().ok().map(|answer| match answer.stop {
+        Stop::Finished => "finished",
+        Stop::RoundLimit => "round_limit",
+        Stop::Repeating => "repeating",
+        Stop::CutOff => "cut_off",
+    });
+    // Scripts read this, so it does not change with the person's language.
+    let denied: Vec<String> = denied.iter().map(|request| approve::describe(request, &ENGLISH)).collect();
+    json!({
+        "answer": result.as_ref().map_or("", |answer| &answer.text),
+        "outcome": outcome,
+        "stop": stop,
+        "error": error,
+        "files_changed": report.files_changed,
+        "verified": report.verification.as_ref().map(|v| v.ok),
+        "denied": denied,
+        "duration_s": (seconds * 100.0).round() / 100.0,
+        "stats": {
+            "llm_calls": stats.llm_calls,
+            "tool_calls": stats.tool_calls,
+            "tool_rounds": stats.tool_rounds,
+            "tool_errors": stats.tool_errors,
+            "tool_denied": stats.tool_denied,
+            "prompt_tokens": stats.prompt_tokens,
+            "completion_tokens": stats.completion_tokens,
+            "verify_runs": stats.verify_runs,
+            "verify_failures": stats.verify_failures,
+        },
+    })
+}

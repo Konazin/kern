@@ -1,0 +1,72 @@
+//! Permissions for runs without a person: everything is decided beforehand by the flags.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use clap::ValueEnum;
+use kern_tools::{Approval, Approver, Decision, Workspace, command_words, is_safe};
+
+use crate::language::Texts;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum Commands {
+    #[default]
+    None,
+    Auto,
+}
+
+pub struct Rules {
+    pub workspace: Workspace,
+    pub write: bool,
+    /// When not empty, only these files may change.
+    pub only: Vec<String>,
+    pub commands: Commands,
+    pub allowed: Vec<String>,
+    pub commit: bool,
+    pub denied: Mutex<Vec<Approval>>,
+}
+
+impl Rules {
+    fn command(&self, command: &str) -> bool {
+        let Ok(argv) = command_words(command) else { return false };
+        let listed = self.allowed.iter().any(|c| command_words(c).is_ok_and(|c| same_command(&c, &argv)));
+        listed || (self.commands == Commands::Auto && is_safe(&argv, &self.workspace))
+    }
+}
+
+/// `python` and `python3` count as the same program, since each system has a different one.
+fn same_command(a: &[String], b: &[String]) -> bool {
+    let program = |argv: &[String]| argv.first().map(|name| name.replace("python3", "python"));
+    let rest = |argv: &[String]| argv.iter().skip(1).filter(|a| *a != "-v").cloned().collect::<Vec<_>>();
+    program(a) == program(b) && rest(a) == rest(b)
+}
+
+/// A refused request in a few words.
+pub fn describe(request: &Approval, texts: &Texts) -> String {
+    match request {
+        Approval::Write { path, .. } => (texts.denied_edit)(path),
+        Approval::Command { command } => (texts.denied_run)(command),
+        Approval::Verify { command } => (texts.denied_test)(command),
+        Approval::External { source, tool, .. } => (texts.denied_tool)(tool, source),
+        Approval::Commit { message, .. } => format!("commit: {message}"),
+    }
+}
+
+impl Approver for Rules {
+    fn approve(&self, request: &Approval) -> Decision {
+        let allowed = match request {
+            Approval::Write { path, .. } => {
+                let listed = self.only.is_empty() || self.only.iter().any(|file| Path::new(file) == Path::new(path));
+                self.write && listed
+            }
+            Approval::Command { command } | Approval::Verify { command } => self.command(command),
+            // Nothing outside Kern runs without someone to ask.
+            Approval::External { .. } => false,
+            Approval::Commit { .. } => self.commit,
+        };
+        if !allowed {
+            self.denied.lock().unwrap().push(request.clone());
+        }
+        allowed.into()
+    }
+}

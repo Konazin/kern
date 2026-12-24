@@ -1,0 +1,14 @@
+[package]
+name = "kern-core"
+description = "The agent loop: prompt, context budget, tool rounds and verification."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kern-llm.workspace = true
+kern-tools.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,137 @@
+//! Keeps every path the model gives inside the project.
+
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use crate::journal::fingerprint;
+
+/// Folders that are noise for a model and expensive to walk.
+const SKIPPED: [&str; 9] = [".git", ".kern", "node_modules", "venv", ".venv", "__pycache__", "target", "dist", "build"];
+
+#[derive(Clone, Debug)]
+pub struct Workspace {
+    root: PathBuf,
+}
+
+impl Workspace {
+    pub fn new(root: &Path) -> io::Result<Self> {
+        let root = dunce::canonicalize(root)?;
+        if !root.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, "the project must be a folder"));
+        }
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Short name that is always the same for this folder, for data kept outside it.
+    pub fn id(&self) -> String {
+        fingerprint(self.root.as_os_str().as_encoded_bytes())[..16].to_string()
+    }
+
+    /// Real location of `value`, following links, or an error when it leaves the project.
+    /// The file itself does not need to exist.
+    pub fn resolve(&self, value: &str) -> Result<PathBuf, String> {
+        let outside = || format!("'{value}' is outside the project");
+        if value.contains('\0') || value.starts_with('~') {
+            return Err(outside());
+        }
+        let mut existing = self.root.join(value);
+        let mut missing = Vec::new();
+        // Only the part that exists can hold links, so resolve that and put the rest back.
+        let real = loop {
+            match dunce::canonicalize(&existing) {
+                Ok(real) => break real,
+                Err(_) if existing.symlink_metadata().is_ok() => return Err(outside()), // broken or looping link
+                Err(_) => match existing.components().next_back() {
+                    Some(Component::Normal(name)) => {
+                        missing.push(name.to_os_string());
+                        existing.pop();
+                    }
+                    _ => return Err(outside()),
+                },
+            }
+        };
+        let path = missing.iter().rev().fold(real, |path, name| path.join(name));
+        if path.starts_with(&self.root) { Ok(path) } else { Err(outside()) }
+    }
+
+    pub fn existing(&self, value: &str) -> Result<PathBuf, String> {
+        let path = self.resolve(value)?;
+        if path.exists() { Ok(path) } else { Err(format!("'{value}' does not exist")) }
+    }
+
+    /// Like [`resolve`](Self::resolve), but refuses git's own files: a changed hook or config runs code later.
+    pub fn writable(&self, value: &str) -> Result<PathBuf, String> {
+        let path = self.resolve(value)?;
+        if path == self.root || path.is_dir() {
+            return Err(format!("'{value}' is a folder"));
+        }
+        let internal = path
+            .strip_prefix(&self.root)
+            .is_ok_and(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")));
+        if internal { Err(format!("'{value}' belongs to git and cannot be edited")) } else { Ok(path) }
+    }
+
+    /// Project-relative name with `/`, the same on Windows and Linux.
+    pub fn relative(&self, path: &Path) -> String {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let parts: Vec<_> = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+        if parts.is_empty() { ".".into() } else { parts.join("/") }
+    }
+
+    /// Regular files under `start`, in a stable order, without ignored folders or links.
+    pub fn files(&self, start: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+        ignore::WalkBuilder::new(start)
+            .hidden(false)
+            .require_git(false)
+            .sort_by_file_name(|a, b| a.cmp(b))
+            .filter_entry(|entry| {
+                let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+                entry.depth() == 0 || !folder || !SKIPPED.iter().any(|name| entry.file_name() == *name)
+            })
+            .build()
+            .flatten()
+            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+            .map(ignore::DirEntry::into_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_stay_inside_the_project() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("app");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(base.path().join("secret"), "x").unwrap();
+        let workspace = Workspace::new(&root).unwrap();
+
+        assert_eq!(workspace.relative(&workspace.resolve("src/new/deep.rs").unwrap()), "src/new/deep.rs");
+        assert_eq!(workspace.relative(&workspace.resolve("src/../a.rs").unwrap()), "a.rs");
+        for bad in ["../secret", "src/../../secret", "~/x", "nope/../../secret"] {
+            assert!(workspace.resolve(bad).is_err(), "{bad}");
+        }
+        assert!(workspace.resolve(base.path().join("secret").to_str().unwrap()).is_err());
+        for bad in [".git/hooks/pre-commit", ".GIT/config", "src", "."] {
+            assert!(workspace.writable(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_cannot_lead_outside() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(base.path(), root.join("out")).unwrap();
+        std::os::unix::fs::symlink(base.path().join("ghost"), root.join("broken")).unwrap();
+        let workspace = Workspace::new(&root).unwrap();
+        assert!(workspace.resolve("out/file").is_err());
+        assert!(workspace.resolve("broken").is_err());
+    }
+}

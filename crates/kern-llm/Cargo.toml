@@ -1,0 +1,13 @@
+[package]
+name = "kern-llm"
+description = "Talks to the local model: streaming, tool calls and token counting."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+# The model server is on this machine, so TLS stays out of the binary.
+ureq = { version = "3", default-features = false, features = ["json"] }

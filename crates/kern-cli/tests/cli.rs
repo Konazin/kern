@@ -1,0 +1,96 @@
+//! The real `kern` binary against a scripted model server.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::thread;
+
+use serde_json::{Value, json};
+
+/// Answers each chat request with the next event and any other request with 404.
+fn model(replies: Vec<Value>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let mut replies = replies.into_iter();
+        for stream in listener.incoming().flatten() {
+            answer(stream, &mut replies);
+        }
+    });
+    url
+}
+
+fn answer(mut stream: TcpStream, replies: &mut impl Iterator<Item = Value>) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let (mut head, mut length) = (String::new(), 0);
+    while reader.read_line(&mut head).unwrap() > 2 {
+        let line = head.lines().last().unwrap().to_lowercase();
+        if let Some(value) = line.strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    reader.read_exact(&mut vec![0; length]).unwrap();
+    let (status, body) = if head.starts_with("POST /v1/chat/completions") {
+        let delta = replies.next().expect("the model was asked too many times");
+        (
+            "200 OK",
+            format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": delta, "finish_reason": "stop"}]})),
+        )
+    } else {
+        ("404 Not Found", String::new())
+    };
+    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+}
+
+fn write_call(path: &str, content: &str) -> Value {
+    let arguments = json!({"path": path, "content": content}).to_string();
+    json!({"tool_calls": [{"index": 0, "id": "1", "function": {"name": "write_file", "arguments": arguments}}]})
+}
+
+fn kern(home: &Path, project: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kern"))
+        .arg("-C")
+        .arg(project)
+        .args(args)
+        .envs(["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"].map(|key| (key, home)))
+        .output()
+        .unwrap()
+}
+
+fn folders() -> (tempfile::TempDir, tempfile::TempDir) {
+    (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap())
+}
+
+#[test]
+fn a_run_writes_reports_in_json_and_can_be_undone() {
+    let (home, project) = folders();
+    let url = model(vec![write_call("ola.txt", "oi\n"), json!({"content": "Criei o arquivo."})]);
+    let output = kern(home.path(), project.path(), &["--url", &url, "run", "--write", "--json", "-m", "cria ola.txt"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!((&report["answer"], &report["files_changed"]), (&json!("Criei o arquivo."), &json!(["ola.txt"])));
+    assert_eq!(fs::read_to_string(project.path().join("ola.txt")).unwrap(), "oi\n");
+
+    assert!(kern(home.path(), project.path(), &["undo"]).status.success());
+    assert!(!project.path().join("ola.txt").exists());
+}
+
+#[test]
+fn files_outside_the_allowed_list_stay_untouched() {
+    let (home, project) = folders();
+    let url = model(vec![write_call("b.txt", "x"), json!({"content": "Não pude."})]);
+    let args = ["--url", &url, "run", "--write", "--only", "a.txt", "--json", "-m", "x"];
+    let report: Value = serde_json::from_slice(&kern(home.path(), project.path(), &args).stdout).unwrap();
+    assert_eq!(report["denied"], json!(["edit b.txt"]));
+    assert!(!project.path().join("b.txt").exists());
+}
+
+#[test]
+fn a_missing_model_is_explained() {
+    let (home, project) = folders();
+    let output = kern(home.path(), project.path(), &["--url", "http://127.0.0.1:9", "run", "-m", "oi"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("kern status"));
+}
