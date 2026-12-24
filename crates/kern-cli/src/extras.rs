@@ -1,4 +1,4 @@
-//! Skills and MCP servers: where they come from, and which ones the person turned off.
+//! Skills and MCP servers: where they come from, and which ones the person turned on or off.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,20 +14,19 @@ pub struct Catalog {
     data: PathBuf,
     /// Tools that are not of a server, as in the demo.
     own: Vec<Arc<dyn ExternalTool>>,
-    /// What is off, by `key`.
-    off: Mutex<BTreeSet<String>>,
+    /// What the person changed from how it starts, by `key`.
+    changed: Mutex<BTreeSet<String>>,
 }
 
 impl Catalog {
     pub fn new(config: &Config, data: &Path, own: Vec<Arc<dyn ExternalTool>>) -> Self {
-        // The second one is shared by every agent that follows the standard.
-        let skills = [config::skills_folder().ok(), std::env::home_dir().map(|home| home.join(".agents/skills"))];
         let sources = Sources {
-            skills: skills.into_iter().flatten().collect(),
+            skills: config::skills_folder().into_iter().collect(),
+            shared: std::env::home_dir().map(|home| home.join(".agents/skills")).into_iter().collect(),
             servers: config.mcp.iter().map(|(name, server)| (name.clone(), server.clone())).collect(),
         };
-        let off = fs::read_to_string(file(data)).unwrap_or_default().lines().map(String::from).collect();
-        Self { sources, data: data.into(), own, off: Mutex::new(off) }
+        let changed = fs::read_to_string(file(data)).unwrap_or_default().lines().map(String::from).collect();
+        Self { sources, data: data.into(), own, changed: Mutex::new(changed) }
     }
 
     /// Those that are on, ready for the agent of one project.
@@ -42,27 +41,47 @@ impl Catalog {
     }
 
     pub fn is_on(&self, extra: &Extra) -> bool {
-        !self.off.lock().unwrap().contains(&key(extra))
+        // Installing a skill for other agents does not mean spending a small model's prompt on it.
+        let starts_on = !matches!(extra, Extra::Skill { shared: true, .. });
+        starts_on != self.changed.lock().unwrap().contains(&key(extra))
     }
 
     /// Turns one on or off, from now on.
     pub fn toggle(&self, extra: &Extra) -> io::Result<()> {
-        let mut off = self.off.lock().unwrap();
+        let mut changed = self.changed.lock().unwrap();
         let key = key(extra);
-        if !off.remove(&key) {
-            off.insert(key);
+        if !changed.remove(&key) {
+            changed.insert(key);
         }
-        fs::write(file(&self.data), off.iter().map(|key| format!("{key}\n")).collect::<String>())
+        fs::write(file(&self.data), changed.iter().map(|key| format!("{key}\n")).collect::<String>())
     }
 }
 
 fn file(data: &Path) -> PathBuf {
-    data.join("extras-off")
+    data.join("extras")
 }
 
 fn key(extra: &Extra) -> String {
     match extra {
+        Extra::Skill { name, shared: true, .. } => format!("shared-skill:{name}"),
         Extra::Skill { name, .. } => format!("skill:{name}"),
         Extra::Server { name, .. } => format!("mcp:{name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_choice_lasts_and_shared_skills_wait_for_one() {
+        let data = tempfile::tempdir().unwrap();
+        let open = || Catalog::new(&Config::default(), data.path(), Vec::new());
+        let skill = |shared| Extra::Skill { name: "pdf".into(), description: String::new(), shared };
+        assert_eq!((open().is_on(&skill(false)), open().is_on(&skill(true))), (true, false));
+        open().toggle(&skill(true)).unwrap();
+        assert_eq!((open().is_on(&skill(false)), open().is_on(&skill(true))), (true, true));
+        open().toggle(&skill(true)).unwrap();
+        assert!(!open().is_on(&skill(true)));
     }
 }

@@ -14,6 +14,11 @@ const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 /// Working memory of llama.cpp, besides the weights and the context.
 const OVERHEAD: u64 = 400 * MIB;
+/// Copies of earlier states that `llama-server` keeps in system memory, even when the model is on a card.
+const COPIES: u64 = 400 * MIB;
+/// Saving less than this does not hold one long conversation.
+const LEAST_SAVED: u64 = GIB;
+const MOST_SAVED: u64 = 2 * GIB;
 /// Drivers sometimes take long to wake up a second card.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -52,6 +57,8 @@ pub struct Plan {
     pub place: Place,
     pub context: usize,
     pub args: Vec<String>,
+    /// Megabytes of system memory to keep other conversations ready; 0 when there is no room.
+    pub saved: u64,
 }
 
 impl Machine {
@@ -67,9 +74,13 @@ impl Machine {
         size + cache * context as u64 + OVERHEAD
     }
 
+    /// System memory for the model: the system, a browser and an editor stay open next to Kern.
+    fn spare(&self) -> u64 {
+        self.ram.saturating_sub((self.ram / 4).max(3 * GIB) + COPIES)
+    }
+
     pub fn place(&self, needed: u64) -> Place {
-        // The system, a browser and an editor stay open next to Kern.
-        let spare = self.ram.saturating_sub((self.ram / 4).max(3 * GIB));
+        let spare = self.spare();
         // The screen and other programs also live on the card, and running out there stops the model.
         let card = self.card.as_ref().map_or(0, |card| card.memory / 100 * 85);
         match needed {
@@ -77,7 +88,7 @@ impl Machine {
             _ if card > 0 && needed <= card + spare => Place::Split,
             _ if needed <= spare => Place::Memory,
             // A system that does not tell its memory gets the benefit of the doubt.
-            _ if self.ram == 0 || needed <= card + self.ram.saturating_sub(3 * GIB / 2) => Place::Tight,
+            _ if self.ram == 0 || needed <= card + self.ram.saturating_sub(3 * GIB / 2 + COPIES) => Place::Tight,
             _ => Place::TooBig,
         }
     }
@@ -97,7 +108,13 @@ impl Machine {
                 args.extend(["-ngl".into(), "99".into()]);
             }
         }
-        Plan { place, context: context.unwrap_or(sizes[0]).min(model.context), args }
+        let context = context.unwrap_or(sizes[0]).min(model.context);
+        let in_memory = if place == Place::Card { 0 } else { Self::needed(model.size, model.cache, context) };
+        let saved = match self.spare().saturating_sub(in_memory) / 2 {
+            room if room < LEAST_SAVED => 0,
+            room => room.min(MOST_SAVED) / MIB,
+        };
+        Plan { place, context, args, saved }
     }
 }
 
@@ -209,6 +226,14 @@ mod tests {
         assert_eq!(machine(16, 8).plan(&model(2600)).args, ["--device", "Vulkan0", "-ngl", "99"]);
         assert_eq!(machine(16, 4).plan(&model(5900)).args, ["--device", "Vulkan0"]);
         assert!(machine(16, 0).plan(&model(2600)).args.is_empty());
+    }
+
+    #[test]
+    fn other_conversations_stay_ready_only_where_there_is_room() {
+        assert_eq!(machine(8, 0).plan(&model(2900)).saved, 0);
+        assert_eq!(machine(0, 0).plan(&model(2900)).saved, 0);
+        assert_eq!(machine(16, 0).plan(&model(2900)).saved, 2048);
+        assert_eq!(machine(16, 8).plan(&model(2900)).saved, 2048);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use kern_tools::{Access, Status, Toolbox, Verification};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::budget::{self, one_line};
+use crate::budget::{self, Removed, one_line};
 use crate::{DEFAULT_PROMPT, Event, prompt};
 
 /// The same call with the same result this many times among the recent ones means the model is going in circles.
@@ -169,12 +169,13 @@ pub struct Agent {
     config: Config,
     /// Finished requests. Tool results are left out: files may have changed since.
     history: Vec<(String, String)>,
+    removed: Removed,
     report: Report,
 }
 
 impl Agent {
     pub fn new(backend: Arc<dyn Backend>, tools: Toolbox, config: Config) -> Self {
-        Self { backend, tools, config, history: Vec::new(), report: Report::default() }
+        Self { backend, tools, config, history: Vec::new(), removed: Removed::default(), report: Report::default() }
     }
 
     /// Details of the latest request, whether it worked or not.
@@ -194,6 +195,7 @@ impl Agent {
     /// Continues a saved conversation, or starts over with an empty list.
     pub fn set_history(&mut self, history: Vec<(String, String)>) {
         self.history = history;
+        self.removed = Removed::default();
     }
 
     /// Shortens everything but the latest exchange. Returns false when there was nothing to gain.
@@ -207,6 +209,9 @@ impl Agent {
                 changed = true;
             }
         }
+        if changed {
+            self.removed = Removed::default(); // the short versions may fit again
+        }
         changed
     }
 
@@ -214,6 +219,7 @@ impl Agent {
     pub fn ask(&mut self, request: &str, cancel: &Cancel, listen: Listener) -> Result<Answer, Error> {
         self.report = Report::default();
         self.tools.begin(request);
+        self.removed.next_request();
         let answer = self.work(request, cancel, listen)?;
         self.history.push((request.to_string(), answer.text.clone()));
         Ok(answer)
@@ -351,7 +357,8 @@ impl Agent {
         let count = |messages: &[Message]| {
             backend.count_prompt(messages, schemas).unwrap_or_else(|| estimate_tokens(messages, schemas) * 11 / 10)
         };
-        let fitted = budget::fit(system, &self.history, current, budget, &count).ok_or(Error::TooLarge)?;
+        let fitted =
+            budget::fit(system, &self.history, current, &mut self.removed, budget, &count).ok_or(Error::TooLarge)?;
         if let Some(before) = fitted.before {
             listen(Event::Compacted { before, after: fitted.tokens });
         }

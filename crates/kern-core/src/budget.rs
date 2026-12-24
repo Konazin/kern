@@ -8,11 +8,33 @@ use serde_json::Value;
 const COMPACT_AT: f64 = 0.7;
 const SHORT_RESULT: usize = 240;
 
+/// Shortening goes down to this share of the budget. Whatever it changes has to be read again from there on, which takes
+/// a minute without a graphics card, so it must not happen at every step.
+const COMPACT_TO: f64 = 0.6;
+/// Steps that stay even above `COMPACT_TO`, because the model is still working with them.
+const RECENT_STEPS: usize = 3;
+
 pub struct Fitted {
     pub messages: Vec<Message>,
     pub tokens: usize,
     /// Size before shortening, when something had to go.
     pub before: Option<usize>,
+}
+
+/// What already left the conversation. It is kept between steps, so the prompt only grows until the next shortening.
+#[derive(Default)]
+pub struct Removed {
+    /// Finished questions, counted from the first.
+    turns: usize,
+    /// Steps of the current request.
+    steps: Vec<String>,
+}
+
+impl Removed {
+    /// A new request starts without steps, but the old questions stay out.
+    pub fn next_request(&mut self) {
+        self.steps.clear();
+    }
 }
 
 /// `history` holds finished question and answer pairs; `current` starts with the request being worked on.
@@ -22,51 +44,63 @@ pub fn fit(
     system: &str,
     history: &[(String, String)],
     current: &mut Vec<Message>,
+    removed: &mut Removed,
     budget: usize,
     count: &dyn Fn(&[Message]) -> usize,
 ) -> Option<Fitted> {
-    let mut kept = 0; // first history pair still included
-    let mut removed_steps: Vec<String> = Vec::new();
-    let build = |kept: usize, removed: &[String], current: &[Message]| {
-        let mut prompt = system.to_string();
-        if kept > 0 {
-            prompt += "\n\nEarlier in this conversation (shortened):";
-            for (question, answer) in &history[kept.saturating_sub(5)..kept] {
-                prompt += &format!("\n- asked: {} | answered: {}", one_line(question, 100), one_line(answer, 100));
-            }
-        }
-        if !removed.is_empty() {
-            prompt += &format!("\n\nSteps you already took for this request: {}", removed.join("; "));
-        }
-        let mut messages = vec![Message::system(prompt)];
-        for (question, answer) in &history[kept..] {
-            messages.push(Message::user(question.clone()));
-            messages.push(Message::assistant(answer.clone(), &[]));
-        }
-        messages.extend_from_slice(current);
-        messages
-    };
-
-    let mut messages = build(kept, &removed_steps, current);
+    removed.turns = removed.turns.min(history.len());
+    let mut messages = build(system, history, current, removed);
     let first = count(&messages);
     let mut tokens = first;
     if tokens as f64 > budget as f64 * COMPACT_AT && shorten_old_results(current) {
-        messages = build(kept, &removed_steps, current);
+        messages = build(system, history, current, removed);
         tokens = count(&messages);
     }
-    while tokens > budget {
-        if kept < history.len() {
-            kept += 1;
-        } else if !(halve_largest_result(current)
-            || remove_oldest_step(current, &mut removed_steps)
-            || shorten_arguments(current))
-        {
-            return None;
+    if tokens > budget {
+        let enough = (budget as f64 * COMPACT_TO) as usize;
+        while tokens > enough {
+            let steps = current.iter().filter(|m| !m.tool_calls.is_empty()).count();
+            if removed.turns < history.len() {
+                removed.turns += 1;
+            } else if !(steps > RECENT_STEPS && remove_oldest_step(current, &mut removed.steps)) {
+                if tokens <= budget {
+                    break;
+                }
+                if !(halve_largest_result(current)
+                    || remove_oldest_step(current, &mut removed.steps)
+                    || shorten_arguments(current))
+                {
+                    return None;
+                }
+            }
+            messages = build(system, history, current, removed);
+            tokens = count(&messages);
         }
-        messages = build(kept, &removed_steps, current);
-        tokens = count(&messages);
     }
     Some(Fitted { messages, tokens, before: (tokens < first).then_some(first) })
+}
+
+/// The notes about what was removed go with the first message after it. In the system prompt they would make the server
+/// read the instructions and the tools again.
+fn build(system: &str, history: &[(String, String)], current: &[Message], removed: &Removed) -> Vec<Message> {
+    let mut messages = vec![Message::system(system)];
+    for (question, answer) in &history[removed.turns..] {
+        messages.push(Message::user(question.clone()));
+        messages.push(Message::assistant(answer.clone(), &[]));
+    }
+    let request = messages.len();
+    messages.extend_from_slice(current);
+    if !removed.steps.is_empty() {
+        messages[request].content += &format!("\n\n[Steps you already took for this: {}]", removed.steps.join("; "));
+    }
+    if removed.turns > 0 {
+        let mut note = String::from("[Earlier in this conversation, shortened:");
+        for (question, answer) in &history[removed.turns.saturating_sub(5)..removed.turns] {
+            note += &format!("\n- asked: {} | answered: {}", one_line(question, 100), one_line(answer, 100));
+        }
+        messages[1].content.insert_str(0, &(note + "]\n\n"));
+    }
+    messages
 }
 
 /// Replaces long tool results with one line, except those of the latest step, which the model still needs.
@@ -180,7 +214,8 @@ mod tests {
     #[test]
     fn a_small_prompt_is_left_alone() {
         let mut current = vec![Message::user("oi")];
-        let fitted = fit("sys", &[("a".into(), "b".into())], &mut current, 100, &count).unwrap();
+        let fitted =
+            fit("sys", &[("a".into(), "b".into())], &mut current, &mut Removed::default(), 100, &count).unwrap();
         assert_eq!((fitted.messages.len(), fitted.before), (4, None));
     }
 
@@ -188,10 +223,10 @@ mod tests {
     fn old_turns_go_first_and_leave_a_note() {
         let history: Vec<_> = (0..8).map(|n| (format!("pergunta {n}"), "x".repeat(300))).collect();
         let mut current = vec![Message::user("pedido atual")];
-        let fitted = fit("sys", &history, &mut current, 1500, &count).unwrap();
+        let fitted = fit("sys", &history, &mut current, &mut Removed::default(), 1500, &count).unwrap();
         assert!(fitted.tokens <= 1500 && fitted.before.is_some());
-        assert!(fitted.messages[0].content.contains("asked: pergunta"));
-        assert_eq!(fitted.messages.last().unwrap().content, "pedido atual");
+        assert!(fitted.messages[1].content.contains("asked: pergunta"));
+        assert!(fitted.messages.last().unwrap().content.ends_with("pedido atual"));
     }
 
     #[test]
@@ -205,15 +240,39 @@ mod tests {
             current.push(Message::assistant("pronto", &[]));
             current.push(Message::user("os testes falharam"));
             current.extend(step(9, 200, 3000));
-            let fitted = fit("sys", &[], &mut current, budget, &count).unwrap();
+            let fitted = fit("sys", &[], &mut current, &mut Removed::default(), budget, &count).unwrap();
             assert!(fitted.tokens <= budget, "{budget}");
-            assert!(fitted.messages.iter().any(|m| m.content == "pedido atual"));
+            assert!(fitted.messages.iter().any(|m| m.content.starts_with("pedido atual")));
             assert_paired(&fitted.messages);
         }
     }
 
+    /// How much of the prompt the server has to read again, over a long piece of work.
+    #[test]
+    fn a_full_window_is_not_read_again_at_every_step() {
+        let history: Vec<_> = (0..4).map(|n| (format!("pergunta {n}"), "x".repeat(300))).collect();
+        let (mut current, mut removed) = (vec![Message::user("pedido atual")], Removed::default());
+        let mut before: Vec<Message> = Vec::new();
+        let (mut rereads, mut steps) = (0, 0);
+        for id in 0..60 {
+            current.extend(step(id, 200, 200));
+            let fitted = fit("sys", &history, &mut current, &mut removed, 9000, &count).unwrap();
+            assert!(fitted.tokens <= 9000);
+            assert_eq!(fitted.messages[0].content, "sys");
+            assert_paired(&fitted.messages);
+            let same = before.iter().zip(&fitted.messages).take_while(|(a, b)| a.content == b.content).count();
+            rereads += usize::from(same < before.len());
+            steps += 1;
+            before = fitted.messages;
+        }
+        assert!(before[1].content.contains("Steps you already took"));
+        assert!(rereads * 6 < steps, "{rereads} of {steps}");
+    }
+
     #[test]
     fn a_request_larger_than_the_window_is_refused() {
-        assert!(fit("sys", &[], &mut vec![Message::user("x".repeat(500))], 100, &count).is_none());
+        assert!(
+            fit("sys", &[], &mut vec![Message::user("x".repeat(500))], &mut Removed::default(), 100, &count).is_none()
+        );
     }
 }
