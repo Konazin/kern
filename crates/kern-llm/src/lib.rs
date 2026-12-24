@@ -190,6 +190,12 @@ pub trait Backend: Send + Sync {
     /// Ask for one reply. `on_text` receives visible text as it arrives, never private reasoning.
     fn chat(&self, request: &Request, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error>;
 
+    /// Asks a question on the side, without disturbing the conversation. Returns how likely "yes" is against "no",
+    /// or `None` when the backend cannot tell or the model wants to say something else.
+    fn yes_or_no(&self, _messages: &[Message], _cancel: &Cancel) -> Option<f64> {
+        None
+    }
+
     /// Exact prompt size with the model's own template, or `None` when the backend cannot tell.
     fn count_prompt(&self, messages: &[Message], tools: &[Value]) -> Option<usize>;
 

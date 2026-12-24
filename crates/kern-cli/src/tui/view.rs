@@ -15,6 +15,7 @@ use super::art::{self, Hole, Mood};
 use super::picker::{Kind, Picker};
 use super::tabs::{Mark, Signal};
 use super::theme::{ACCENT, BG, GREEN, LINE, MUTED, PANEL, RAISED, RED, TEXT, YELLOW, bold, span};
+use super::worker::Level;
 use super::{Clock, star, text};
 use crate::language::t;
 use crate::projects;
@@ -481,6 +482,7 @@ fn ask(frame: &mut Frame, question: &mut Question, hits: &mut Vec<(Rect, Hit)>, 
         Approval::External { tool, .. } => title.push(bold((t().use_tool)(tool), TEXT)),
         Approval::Commit { .. } => title.push(bold(t().commit_this, TEXT)),
     }
+    title.extend(question.score.map(|score| span(format!("  {}", (t().score)(score.into())), YELLOW)));
     title.push(Span::raw(" "));
 
     let room = area.height.saturating_sub(4) as usize;
@@ -611,8 +613,14 @@ fn composer(frame: &mut Frame, app: &mut App, area: Rect, rows: &[String], curso
     let left = match app.notice() {
         Some(notice) => Line::from(span(notice.to_string(), YELLOW)),
         None if app.planning => Line::from(vec![span("● ", YELLOW), span(t().only_plans, MUTED)]),
-        None if app.auto() => Line::from(vec![span("● ", ACCENT), span(t().edits_freely, MUTED)]),
-        None => Line::from(vec![span("● ", GREEN), span(t().asks_first, MUTED)]),
+        None => {
+            let (color, text) = match app.level() {
+                Level::Ask => (GREEN, t().asks_first),
+                Level::Edit => (ACCENT, t().edits_freely),
+                Level::Score => (ACCENT, t().scores_commands),
+            };
+            Line::from(vec![span("● ", color), span(text, MUTED)])
+        }
     };
     let right = match app.context {
         Some((used, window)) if !app.at_home() => {

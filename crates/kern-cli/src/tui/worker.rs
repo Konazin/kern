@@ -8,10 +8,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::turns::{Leaving, Place};
+use crate::judge;
 use kern_core::{Agent, Answer, Error, Event};
-use kern_llm::Cancel;
+use kern_llm::{Backend, Cancel};
 use kern_tools::{
-    Access, Approval, Approver, Decision, RepositoryState, UndoReport, Verification, Workspace, command_words, is_safe,
+    Access, Approval, Approver, Decision, RepositoryState, UndoReport, Verification, Workspace, can_be_judged,
+    command_words, is_safe,
 };
 
 pub type Prepare = Arc<dyn Fn(&Cancel) -> Result<(), kern_llm::Error> + Send + Sync>;
@@ -33,8 +35,14 @@ pub enum News {
     Git(Option<RepositoryState>),
     Approve {
         request: Approval,
+        /// Too low to run without asking.
+        score: Option<u16>,
         reply: Sender<Decision>,
     },
+    /// The model is giving a score to a command.
+    Judging,
+    /// The command runs because of this score.
+    Scored(u16),
     /// An edit was approved, by the person or by a rule.
     Applied {
         diff: String,
@@ -50,11 +58,31 @@ pub enum News {
     Compacted(bool),
 }
 
+/// How much the agent does by itself. Each level includes the one before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Level {
+    #[default]
+    Ask,
+    /// Edits, and commands that only read the project or test it.
+    Edit,
+    /// Also commands with a good score from the model.
+    Score,
+}
+
+impl Level {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Ask => Self::Edit,
+            Self::Edit => Self::Score,
+            Self::Score => Self::Ask,
+        }
+    }
+}
+
 /// What runs without asking.
 #[derive(Default)]
 pub struct Rules {
-    /// Edits, and commands that only read the project or test it.
-    pub auto: bool,
+    pub level: Level,
     /// Edits of the current task only.
     pub all_edits: bool,
     pub commands: HashSet<String>,
@@ -67,34 +95,61 @@ pub struct Gate {
     workspace: Workspace,
     rules: Arc<Mutex<Rules>>,
     place: Place,
+    model: Arc<dyn Backend>,
+    /// From this score on, a command runs.
+    cut: u16,
+    /// What the person asked for, which helps to judge a command.
+    task: Mutex<String>,
     cancel: Mutex<Cancel>,
     /// The person asked for the tests, so asking again would be silly.
     testing: AtomicBool,
 }
 
 impl Gate {
-    pub fn new(workspace: Workspace, rules: Arc<Mutex<Rules>>, place: Place) -> Self {
-        Self { workspace, rules, place, cancel: Mutex::default(), testing: AtomicBool::new(false) }
+    pub fn new(
+        workspace: Workspace,
+        rules: Arc<Mutex<Rules>>,
+        place: Place,
+        model: Arc<dyn Backend>,
+        cut: u16,
+    ) -> Self {
+        let (task, cancel) = Default::default();
+        Self { workspace, rules, place, model, cut, task, cancel, testing: AtomicBool::new(false) }
+    }
+
+    /// Only commands that the fixed rules leave undecided go to the model. It is asked while the task still has its
+    /// turn, and without an answer the person decides.
+    fn score(&self, request: &Approval) -> Option<u16> {
+        let (Approval::Command { command } | Approval::Verify { command }) = request else { return None };
+        let undecided = command_words(command).is_ok_and(|argv| can_be_judged(&argv, &self.workspace));
+        if self.rules.lock().unwrap().level != Level::Score || !undecided {
+            return None;
+        }
+        let _ = self.place.news.send(News::Judging);
+        let (task, cancel) = (self.task.lock().unwrap().clone(), self.cancel.lock().unwrap().clone());
+        judge::score(self.model.as_ref(), &self.workspace, &task, command, &cancel)
     }
 
     fn known(&self, request: &Approval) -> bool {
         let rules = self.rules.lock().unwrap();
         match request {
-            Approval::Write { .. } => rules.auto || rules.all_edits,
+            Approval::Write { .. } => rules.level != Level::Ask || rules.all_edits,
             Approval::Command { command } | Approval::Verify { command } => {
                 let safe = || command_words(command).is_ok_and(|argv| is_safe(&argv, &self.workspace));
-                self.testing.load(Ordering::Relaxed) || rules.commands.contains(command) || (rules.auto && safe())
+                self.testing.load(Ordering::Relaxed)
+                    || rules.commands.contains(command)
+                    || (rules.level != Level::Ask && safe())
             }
             Approval::External { tool, .. } => rules.tools.contains(tool),
             Approval::Commit { .. } => false,
         }
     }
 
-    fn ask(&self, request: &Approval) -> Decision {
+    fn ask(&self, request: &Approval, score: Option<u16>) -> Decision {
         let (reply, answer) = mpsc::channel();
         // The person may take long, so another tab can use the model meanwhile.
         self.place.leave();
-        if self.place.news.send(News::Approve { request: request.clone(), reply }).is_err() {
+        if self.place.news.send(News::Approve { request: request.clone(), score, reply }).is_err() {
             return false.into();
         }
         let cancel = self.cancel.lock().unwrap().clone();
@@ -110,7 +165,17 @@ impl Gate {
 
 impl Approver for Gate {
     fn approve(&self, request: &Approval) -> Decision {
-        let decision = if self.known(request) { Decision::Yes } else { self.ask(request) };
+        let decision = if self.known(request) {
+            Decision::Yes
+        } else {
+            match self.score(request) {
+                Some(score) if score >= self.cut => {
+                    let _ = self.place.news.send(News::Scored(score));
+                    Decision::Yes
+                }
+                score => self.ask(request, score),
+            }
+        };
         if decision == Decision::Yes
             && let Approval::Write { diff, .. } = request
         {
@@ -132,6 +197,7 @@ fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>)
         let news = match job {
             Job::Ask { text, cancel } => {
                 *gate.cancel.lock().unwrap() = cancel.clone();
+                *gate.task.lock().unwrap() = text.clone();
                 let _leaving = Leaving(&gate.place);
                 let ready = gate.place.enter(&cancel).and_then(|()| prepare(&cancel));
                 let result = ready.map_err(Error::from).and_then(|()| {
@@ -167,6 +233,72 @@ fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>)
         };
         if gate.place.news.send(news).is_err() {
             return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kern_llm::{Message, Request, Turn};
+    use serde_json::Value;
+
+    use super::*;
+
+    /// Always has the same opinion.
+    struct Opinion(Option<f64>);
+
+    impl Backend for Opinion {
+        fn chat(&self, _: &Request, _: &Cancel, _: &mut dyn FnMut(&str)) -> Result<Turn, kern_llm::Error> {
+            Err(kern_llm::Error::Cancelled)
+        }
+
+        fn yes_or_no(&self, _: &[Message], _: &Cancel) -> Option<f64> {
+            self.0
+        }
+
+        fn count_prompt(&self, _: &[Message], _: &[Value]) -> Option<usize> {
+            None
+        }
+
+        fn context_window(&self) -> Option<usize> {
+            None
+        }
+
+        fn model_name(&self) -> Option<String> {
+            None
+        }
+    }
+
+    /// Whether the person was asked, and the score that they saw. They always say no.
+    fn asked(level: Level, opinion: Option<f64>, command: &str) -> Option<Option<u16>> {
+        let folder = tempfile::tempdir().unwrap();
+        let (news, received) = mpsc::channel();
+        let rules = Arc::new(Mutex::new(Rules { level, ..Rules::default() }));
+        let place = Place { turns: Arc::default(), tab: 1, news };
+        let workspace = Workspace::new(folder.path()).unwrap();
+        let gate = Gate::new(workspace, rules, place, Arc::new(Opinion(opinion)), 850);
+        let request = Approval::Command { command: command.into() };
+        let person = thread::spawn(move || {
+            received.iter().find_map(|news| match news {
+                News::Approve { score, .. } => Some(score),
+                _ => None,
+            })
+        });
+        let decision = gate.approve(&request);
+        drop(gate);
+        let asked = person.join().unwrap();
+        assert_eq!(decision == Decision::Yes, asked.is_none());
+        asked
+    }
+
+    #[test]
+    fn a_good_score_runs_only_what_the_rules_leave_undecided() {
+        assert_eq!(asked(Level::Score, Some(0.9), "python main.py"), None);
+        assert_eq!(asked(Level::Score, Some(0.84), "python main.py"), Some(Some(840)));
+        assert_eq!(asked(Level::Score, None, "python main.py"), Some(None));
+        assert_eq!(asked(Level::Edit, Some(1.0), "python main.py"), Some(None));
+        for never in ["rm main.py", "git push", "curl x", "git checkout -- ."] {
+            assert_eq!(asked(Level::Score, Some(1.0), never), Some(None), "{never}");
         }
     }
 }

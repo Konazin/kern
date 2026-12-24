@@ -41,6 +41,43 @@ const MANAGER_ACTIONS: &[&str] = &[
     "sync",
     "tool",
 ];
+/// They delete, stop or change what is outside the project, or show secrets.
+const DESTROYERS: &[&str] = &[
+    "rm",
+    "rmdir",
+    "del",
+    "erase",
+    "rd",
+    "unlink",
+    "shred",
+    "truncate",
+    "mv",
+    "move",
+    "ln",
+    "chmod",
+    "kill",
+    "pkill",
+    "killall",
+    "taskkill",
+    "systemctl",
+    "service",
+    "launchctl",
+    "crontab",
+    "at",
+    "docker",
+    "podman",
+    "kubectl",
+    "helm",
+    "terraform",
+    "psql",
+    "mysql",
+    "sqlite3",
+    "mongosh",
+    "redis-cli",
+    "dropdb",
+    "printenv",
+    "set",
+];
 /// These run whatever text they receive, so their arguments say nothing about what will happen.
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "cmd", "powershell", "pwsh", "env", "xargs", "wsl"];
 const GIT_ASK: &[&str] = &[
@@ -185,6 +222,19 @@ pub fn needs_person(argv: &[String], workspace: &Workspace) -> bool {
     }) || Path::new(&argv[0]).is_absolute()
 }
 
+/// True for the commands in between: nothing says that they are safe, but they are not of a kind that always goes to
+/// the person. Only these may run because of the model's opinion, which can be wrong.
+pub fn can_be_judged(argv: &[String], workspace: &Workspace) -> bool {
+    let name = program_name(argv);
+    let args = argv.get(1..).unwrap_or_default();
+    let secret = |arg: &String| arg.rsplit(['/', '\\', '=']).next().is_some_and(|name| name.starts_with(".env"));
+    !needs_person(argv, workspace)
+        && !DESTROYERS.contains(&name.as_str())
+        // What git throws away is work, and no undo of Kern brings it back.
+        && (name != "git" || is_safe(argv, workspace))
+        && !args.iter().any(|arg| secret(arg) || arg == "-delete" || arg == "-exec")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +314,13 @@ mod tests {
             "tool --out=/tmp/x",
         ] {
             assert!(needs_person(&argv(ask), &workspace), "{ask}");
+        }
+        for person in ["rm a.py", "git checkout -- .", "git push", "cat .env", "find . -delete", "docker ps", "curl x"]
+        {
+            assert!(!can_be_judged(&argv(person), &workspace), "{person}");
+        }
+        for judged in ["python main.py", "cargo fmt", "make test", "npm run build"] {
+            assert!(can_be_judged(&argv(judged), &workspace), "{judged}");
         }
         for free in ["python main.py", "cargo run", "npm test"] {
             assert!(!needs_person(&argv(free), &workspace), "{free}");

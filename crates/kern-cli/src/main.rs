@@ -3,6 +3,7 @@ mod config;
 mod demo;
 mod download;
 mod explain;
+mod judge;
 mod language;
 mod models;
 mod projects;

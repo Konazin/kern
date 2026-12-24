@@ -48,6 +48,7 @@ pub fn run(config: &Config) -> Result<ExitCode, String> {
         model: Arc::new(Script),
         external: vec![Arc::new(Weather)],
         settings: kern_core::Config::default(),
+        cut: config.cut(),
         about: Arc::new(move || (d().name.into(), (d().details)(&shown))),
         prepare: Arc::new(|_| Ok(())),
         models: None,
@@ -362,6 +363,11 @@ impl Backend for Script {
             finish_reason: "stop".into(),
             ..Turn::default()
         })
+    }
+
+    fn yes_or_no(&self, _messages: &[Message], cancel: &Cancel) -> Option<f64> {
+        pause(Duration::from_millis(900), cancel).ok()?;
+        Some(0.942)
     }
 
     /// Counts more than there is, so the hole visibly grows in a short conversation.

@@ -20,12 +20,14 @@ pub struct Config {
     pub thinking: Option<bool>,
     /// Off leaves the mouse to the terminal, which then selects text without Shift.
     pub mouse: bool,
+    /// Score from which a command runs without asking, up to 1000.
+    pub score: Option<u16>,
     pub server: Server,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { url: None, max_output: None, thinking: None, mouse: true, server: Server::default() }
+        Self { url: None, max_output: None, thinking: None, mouse: true, score: None, server: Server::default() }
     }
 }
 
@@ -53,6 +55,11 @@ impl Config {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(format!("{}: {error}", path.display())),
         }
+    }
+
+    /// With a Qwen3.5 of 4B, no risky command of `bench/judge.py` went over 728.
+    pub fn cut(&self) -> u16 {
+        self.score.unwrap_or(850)
     }
 
     pub fn url(&self) -> &str {
