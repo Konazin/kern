@@ -120,6 +120,12 @@ def wait_until_idle(url: str) -> None:
         time.sleep(0.5)
 
 
+def wait_until_cool(sensor: Path | None, limit: int) -> None:
+    """A espera fica fora do tempo medido, e nenhum agente começa com a placa mais quente que o outro."""
+    while sensor and int(sensor.read_text()) > limit * 1000:
+        time.sleep(2)
+
+
 def read_answer(agent: str, output: str) -> tuple[str, str, int]:
     """Devolve a resposta final, como terminou e quantas ferramentas usou."""
     if agent == "kern":
@@ -215,6 +221,8 @@ def main() -> int:
     parser.add_argument("--case", help="mede só esta tarefa")
     parser.add_argument("--seed", type=int, default=7001)
     parser.add_argument("--timeout", type=int, default=240)
+    parser.add_argument("--sensor", type=Path, help="arquivo tempN_input da placa; espera esfriar antes de cada tentativa")
+    parser.add_argument("--cool-below", type=int, default=62, help="temperatura para começar cada tentativa, em graus")
     args = parser.parse_args()
     args.kern, args.tools, args.url = args.kern.resolve(), args.tools.resolve(), args.url.rstrip("/")
 
@@ -235,6 +243,7 @@ def main() -> int:
                 for agent in args.agents[turn:] + args.agents[:turn]:
                     if (agent, case["id"], repetition) in done:
                         continue
+                    wait_until_cool(args.sensor, args.cool_below)
                     trial = run_trial(agent, case, repetition, configs, args)
                     trials.append(trial)
                     with output.open("a", encoding="utf-8") as file:

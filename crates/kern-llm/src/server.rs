@@ -24,6 +24,23 @@ pub struct ServerOptions {
     pub log: PathBuf,
 }
 
+/// Without Resizable BAR the processor sees only 256 MB of a card's memory. llama.cpp's Vulkan backend prefers that
+/// small window and then leaves part of the model in system memory: 30 tokens per second instead of 81 on an RX 5700.
+/// Other backends ignore the variable.
+const KEEP_MODEL_ON_CARD: &str = "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM";
+
+fn command(options: &ServerOptions, port: u16) -> Command {
+    let mut command = Command::new(&options.binary);
+    command
+        .env(KEEP_MODEL_ON_CARD, "1")
+        .arg("--model")
+        .arg(&options.model)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .args(["-c", &options.context.to_string(), "-np", "1", "--jinja"])
+        .args(&options.args);
+    command
+}
+
 /// A running server. Dropping it stops the process.
 pub struct LocalServer {
     child: Child,
@@ -39,12 +56,7 @@ impl LocalServer {
         let port = free_port().map_err(|e| failed("no free port", e))?;
         let log = File::create(&options.log).map_err(|e| failed("cannot write the server log", e))?;
         let errors = log.try_clone().map_err(|e| failed("cannot write the server log", e))?;
-        let child = Command::new(&options.binary)
-            .arg("--model")
-            .arg(&options.model)
-            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["-c", &options.context.to_string(), "-np", "1", "--jinja"])
-            .args(&options.args)
+        let child = command(options, port)
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(errors)
@@ -85,4 +97,23 @@ impl Drop for LocalServer {
 
 fn free_port() -> io::Result<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_model_stays_on_the_card() {
+        let options = ServerOptions {
+            binary: "llama-server".into(),
+            model: "model.gguf".into(),
+            context: 8192,
+            args: vec!["-ngl".into(), "99".into()],
+            log: "server.log".into(),
+        };
+        let command = command(&options, 8099);
+        assert!(command.get_envs().any(|(name, value)| name == KEEP_MODEL_ON_CARD && value == Some("1".as_ref())));
+        assert_eq!(command.get_args().last(), Some("99".as_ref()));
+    }
 }
