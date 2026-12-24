@@ -172,6 +172,33 @@ fn verification_reports_the_real_test_result() {
     assert!(setup.tools.verify(&Cancel::default()).unwrap().ok);
 }
 
+#[test]
+fn tests_are_not_run_or_asked_about_twice_for_the_same_code() {
+    let mut setup = Setup::new(Access::Full, true, |root| {
+        fs::create_dir(root.join("tests")).unwrap();
+        // Leaves a mark each time it runs.
+        fs::write(
+            root.join("tests/test_a.py"),
+            "import unittest\nopen('runs', 'a').write('x')\nclass T(unittest.TestCase):\n    def test_it(self): pass\n",
+        )
+        .unwrap();
+    });
+    setup.tools.begin("a");
+    let python = json!({"command": "python3 -m unittest discover -s tests"});
+    assert_eq!(setup.call("run_command", python).status, Status::Done);
+    setup.call("run_command", json!({"command": "git status"}));
+    assert!(setup.tools.verify(&Cancel::default()).unwrap().ok);
+    assert_eq!((setup.file("runs").as_str(), setup.asked.lock().unwrap().len()), ("x", 2));
+
+    // Another edit needs another run, but the person already said yes to it.
+    setup.call("write_file", json!({"path": "b.py", "content": "x = 1\n"}));
+    assert!(setup.tools.verify(&Cancel::default()).unwrap().ok);
+    assert_eq!((setup.file("runs").as_str(), setup.asked.lock().unwrap().len()), ("xx", 3));
+    setup.tools.begin("b");
+    setup.tools.verify(&Cancel::default()).unwrap();
+    assert_eq!((setup.file("runs").as_str(), setup.asked.lock().unwrap().len()), ("xxx", 4));
+}
+
 struct Outside {
     name: &'static str,
     reads_only: bool,
@@ -210,7 +237,7 @@ fn outside(name: &'static str, reads_only: bool) -> Arc<Outside> {
 #[test]
 fn a_tool_from_outside_always_asks_and_its_answer_is_cut() {
     let mut setup = Setup::new(Access::Full, true, |_| {});
-    setup.tools.add_external(outside("notes", true)).unwrap();
+    setup.tools.extras().add(outside("notes", true));
     let result = setup.call("notes", json!({"day": "hoje"}));
     assert_eq!(result.status, Status::Done);
     assert!(result.text.starts_with("\"hoje\"") && result.text.len() < 7000);
@@ -222,7 +249,7 @@ fn a_tool_from_outside_always_asks_and_its_answer_is_cut() {
 #[test]
 fn a_refused_tool_from_outside_does_not_run() {
     let mut setup = Setup::new(Access::Full, false, |_| {});
-    setup.tools.add_external(outside("notes", false)).unwrap();
+    setup.tools.extras().add(outside("notes", false));
     let result = setup.call("notes", json!({}));
     assert_eq!(result.status, Status::Denied);
     assert!(!result.text.contains("xxx"));
@@ -231,20 +258,19 @@ fn a_refused_tool_from_outside_does_not_run() {
 #[test]
 fn planning_hides_and_refuses_outside_tools_that_may_change_things() {
     let mut setup = Setup::new(Access::Read, true, |_| {});
-    setup.tools.add_external(outside("look", true)).unwrap();
-    setup.tools.add_external(outside("change", false)).unwrap();
-    assert_eq!(setup.tools.external_schemas().len(), 1);
+    setup.tools.extras().add(outside("look", true));
+    setup.tools.extras().add(outside("change", false));
+    let shown = setup.tools.extra_schemas(1000)[0].to_string();
+    assert!(shown.contains("look") && !shown.contains("change"));
     assert_eq!(setup.call("look", json!({})).status, Status::Done);
     assert_eq!(setup.call("change", json!({})).status, Status::Denied);
     assert_eq!(setup.asked.lock().unwrap().len(), 1);
 }
 
 #[test]
-fn an_outside_tool_cannot_replace_another() {
-    let mut setup = Setup::new(Access::Full, true, |_| {});
-    for name in ["read_file", "git", "run_command", "", "a b", "a/b"] {
-        assert!(setup.tools.add_external(outside(name, true)).is_err(), "{name}");
-    }
-    setup.tools.add_external(outside("notes", true)).unwrap();
-    assert!(setup.tools.add_external(outside("notes", true)).is_err());
+fn an_outside_tool_cannot_replace_one_of_kern() {
+    let mut setup = Setup::new(Access::Full, true, |root| fs::write(root.join("a.py"), "x = 1\n").unwrap());
+    setup.tools.extras().add(outside("read_file", true));
+    assert!(setup.call("read_file", json!({"path": "a.py"})).text.contains("x = 1"));
+    assert!(setup.asked.lock().unwrap().is_empty());
 }

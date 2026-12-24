@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 
 use kern_core::Agent;
 use kern_llm::Backend;
-use kern_tools::{Access, ExternalTool, Toolbox, Workspace, repository_state};
+use kern_tools::{Access, Sandbox, Toolbox, Workspace, repository_state};
 
 use super::app::{About, App, Info, Wish, Work};
 use super::turns::{Place, SharedModel, Turns};
 use super::worker::{self, Gate, News, Prepare, Rules};
+use crate::extras::Catalog;
 use crate::language::t;
 use crate::models::{self, Models};
 use crate::projects;
@@ -23,6 +24,8 @@ const LOOK: Duration = Duration::from_secs(5);
 /// A star that has just lit up twinkles for a while.
 const TWINKLE: Duration = Duration::from_secs(6);
 
+pub type MakeSandbox = Box<dyn Fn() -> Result<Option<Sandbox>, String>>;
+
 /// What every tab uses.
 pub struct Shared {
     pub data: PathBuf,
@@ -30,8 +33,9 @@ pub struct Shared {
     pub settings: kern_core::Config,
     /// Score from which a command runs without asking.
     pub cut: u16,
-    /// Tools from outside Kern.
-    pub external: Vec<Arc<dyn ExternalTool>>,
+    /// Makes the place where the commands of one tab run.
+    pub sandbox: MakeSandbox,
+    pub extras: Arc<Catalog>,
     pub about: About,
     /// `None` when there is nothing to choose, as in the demo.
     pub models: Option<Arc<Models>>,
@@ -86,15 +90,21 @@ pub struct Tabs {
     list: Vec<Tab>,
     pub current: usize,
     opened: u64,
+    /// The tabs of last time, before this one started.
+    before: Vec<(PathBuf, Option<u64>)>,
     /// Closed tabs whose task may still be stopping.
     leaving: Vec<JoinHandle<()>>,
 }
 
 impl Tabs {
     pub fn new(shared: Shared, project: &Path) -> Result<Self, String> {
-        let mut tabs =
-            Self { shared, turns: Arc::default(), list: Vec::new(), current: 0, opened: 0, leaving: Vec::new() };
+        let before = projects::last_tabs(&shared.data);
+        let (list, leaving) = Default::default();
+        let mut tabs = Self { shared, turns: Arc::default(), list, current: 0, opened: 0, before, leaving };
         tabs.open(project)?;
+        if tabs.before.len() > 1 {
+            tabs.app().tell(t().can_reopen);
+        }
         Ok(tabs)
     }
 
@@ -118,9 +128,10 @@ impl Tabs {
             Arc::new(Gate::new(workspace.clone(), rules.clone(), place.clone(), shared.model.clone(), shared.cut));
         let mut tools = Toolbox::new(workspace.root(), &shared.data, Access::Full, gate.clone())
             .map_err(|error| error.to_string())?;
-        for tool in &shared.external {
-            tools.add_external(tool.clone())?;
-        }
+        let sandbox = (shared.sandbox)()?;
+        let held = sandbox.is_some();
+        tools.set_sandbox(sandbox);
+        tools.set_extras(shared.extras.open(workspace.root()));
         let model = SharedModel { model: shared.model.clone(), place };
         let agent = Agent::new(Arc::new(model), tools, shared.settings.clone());
         let (jobs, worker) = worker::start(agent, gate, shared.prepare.clone());
@@ -131,6 +142,8 @@ impl Tabs {
             project: projects::name(&root),
             root,
             about: shared.about.clone(),
+            sandbox: held,
+            extras: shared.extras.clone(),
             data: shared.data.clone(),
             models: shared.models.clone(),
             look: watch_git(workspace.clone(), sender),
@@ -162,15 +175,45 @@ impl Tabs {
         self.go(self.current.min(self.list.len() - 1));
     }
 
+    /// Keeps which tabs are open. A tab alone is not worth it, since the opening screen has its conversations.
+    fn remember(&self) {
+        if self.list.len() > 1 {
+            let tabs: Vec<_> =
+                self.list.iter().map(|tab| (tab.app.root().to_path_buf(), tab.app.conversation())).collect();
+            projects::save_tabs(&self.shared.data, &tabs);
+        }
+    }
+
+    fn reopen(&mut self) {
+        if self.before.is_empty() {
+            return self.app().tell(t().nothing_to_reopen);
+        }
+        let first = self.current;
+        for (project, conversation) in std::mem::take(&mut self.before) {
+            if let Err(error) = self.open(&project) {
+                self.app().tell(error);
+                continue;
+            }
+            // What is already being talked about stays.
+            if let Some(id) = conversation
+                && self.app().at_home()
+            {
+                self.app().open(id);
+            }
+        }
+        self.go(first);
+        self.remember();
+    }
+
     /// Does what a tab asked for and could not do alone.
     pub fn obey(&mut self) {
         let Some(wish) = self.app().wish.take() else { return };
         match wish {
-            Wish::Open(path) => {
-                if let Err(error) = self.open(&path) {
-                    self.app().tell(error);
-                }
-            }
+            Wish::Open(path) => match self.open(&path) {
+                Ok(()) => self.remember(),
+                Err(error) => self.app().tell(error),
+            },
+            Wish::Reopen => self.reopen(),
             Wish::Close => self.close(),
             Wish::Go(index) => self.go(index),
             Wish::Step(by) => {
@@ -184,6 +227,7 @@ impl Tabs {
     pub fn receive(&mut self) -> bool {
         let mut changed = false;
         let mut said = None;
+        let mut ended = false;
         for (index, tab) in self.list.iter_mut().enumerate() {
             let here = index == self.current;
             let was_busy = tab.app.busy();
@@ -191,6 +235,7 @@ impl Tabs {
                 tab.app.receive(item);
                 changed |= here;
             }
+            ended |= was_busy && !tab.app.busy();
             tab.unseen |= !here && was_busy && !tab.app.busy();
             let signal = tab.signal();
             if signal == tab.signal {
@@ -207,6 +252,9 @@ impl Tabs {
                 Signal::Failed => Some((t().tab_failed)(name)),
                 Signal::Quiet | Signal::Working => continue,
             };
+        }
+        if ended {
+            self.remember();
         }
         if let Some(text) = said {
             self.app().tell(text);

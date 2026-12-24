@@ -26,8 +26,11 @@ pub enum Event {
     VerifyFinished(Verification),
     /// There were tests, but they were not approved or could not start.
     VerifySkipped,
-    /// Tools from outside that take too much of the window, so the model does not know them.
-    ToolsLeftOut(Vec<String>),
+    /// This server of tools did not work, and why.
+    ExtraFailed {
+        name: String,
+        error: String,
+    },
     /// Older content was shortened to make room.
     Compacted {
         before: usize,

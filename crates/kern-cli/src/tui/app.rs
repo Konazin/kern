@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use kern_core::{Answer, Error, Event, Stop};
 use kern_llm::{Cancel, Machine, ModelFile, Place};
-use kern_tools::{Approval, Decision, RepositoryState, Status, Workspace, command_words, needs_person};
+use kern_tools::{
+    Approval, Decision, Extra, Reach, RepositoryState, Status, Workspace, command_words, needs_person, reach,
+};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
@@ -17,9 +19,10 @@ use super::editor::Editor;
 use super::picker::{Item, Kind, Picker};
 use super::star::{Stage, facts};
 use super::worker::{Job, Level, News, Rules};
-use crate::config::data_folder;
+use crate::config::{self, data_folder};
 use crate::download::Problem;
 use crate::explain::{describe, explain};
+use crate::extras::Catalog;
 use crate::language::{Language, t};
 use crate::models::{self, Models, Suggestion};
 use crate::projects;
@@ -49,6 +52,10 @@ pub enum Action {
     Test,
     Diff,
     Status,
+    /// The list of skills and servers of tools.
+    Extras,
+    Toggle(Extra),
+    HowToAddExtras,
     /// The list of models.
     Models,
     UseModel(PathBuf),
@@ -59,6 +66,7 @@ pub enum Action {
     ModelFolder(PathBuf),
     Projects,
     OpenTab(PathBuf),
+    Reopen,
     CloseTab,
     Languages,
     Speak(Language),
@@ -68,7 +76,7 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 15] = [
+pub const COMMANDS: [(Action, &str); 17] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Plan, "Shift+Tab"),
@@ -79,8 +87,10 @@ pub const COMMANDS: [(Action, &str); 15] = [
     (Action::Diff, "Ctrl+D"),
     (Action::Compact, ""),
     (Action::Projects, "Ctrl+R"),
+    (Action::Reopen, ""),
     (Action::CloseTab, ""),
     (Action::Models, ""),
+    (Action::Extras, ""),
     (Action::Status, ""),
     (Action::Languages, ""),
     (Action::Quit, "Ctrl+C"),
@@ -121,6 +131,8 @@ pub enum Hit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {
     Open(PathBuf),
+    /// The tabs of last time.
+    Reopen,
     Close,
     Go(usize),
     /// To the next tab or to the one before.
@@ -164,6 +176,8 @@ pub struct Question {
     pub request: Approval,
     /// The command may use the network, install something or leave the project.
     pub risky: bool,
+    /// How far the command reaches.
+    pub note: &'static str,
     /// What the model thinks of it, when it was asked.
     pub score: Option<u16>,
     reply: Sender<Decision>,
@@ -196,6 +210,9 @@ pub struct Info {
     pub project: String,
     pub root: PathBuf,
     pub about: About,
+    /// Approved commands stay inside the project.
+    pub sandbox: bool,
+    pub extras: Arc<Catalog>,
     /// Where the projects already used are remembered.
     pub data: PathBuf,
     /// `None` when there is nothing to choose.
@@ -233,6 +250,8 @@ pub struct App {
     /// Not known until git answers; `Some(None)` outside a repository.
     pub git: Option<Option<RepositoryState>>,
     star_since: Instant,
+    /// Already told that there is no `llama-server`.
+    told_no_server: bool,
     notice: Option<(String, Instant)>,
     rules: Arc<Mutex<Rules>>,
     session: Option<Session>,
@@ -268,6 +287,7 @@ impl App {
             wish: None,
             git: None,
             star_since: Instant::now(),
+            told_no_server: false,
             notice: None,
             rules,
             session: None,
@@ -311,6 +331,11 @@ impl App {
 
     pub fn star_moves(&self) -> bool {
         self.star_since.elapsed() < STARLIGHT
+    }
+
+    /// The conversation on the screen, if it was saved.
+    pub fn conversation(&self) -> Option<u64> {
+        self.session.as_ref().filter(|session| !session.turns.is_empty()).map(|session| session.id)
     }
 
     pub fn root(&self) -> &Path {
@@ -620,8 +645,11 @@ impl App {
                     Approval::Command { command } | Approval::Verify { command } => {
                         rules.commands.insert(command.clone());
                     }
-                    Approval::External { tool, .. } => {
-                        rules.tools.insert(tool.clone());
+                    Approval::Internet { command } => {
+                        rules.internet.insert(command.clone());
+                    }
+                    Approval::External { source, tool, .. } => {
+                        rules.tools.insert((source.clone(), tool.clone()));
                     }
                     Approval::Write { .. } => rules.all_edits = true,
                     Approval::Commit { .. } => return, // each commit is its own decision
@@ -763,6 +791,7 @@ impl App {
                 | Action::Compact
                 | Action::Test
                 | Action::Plan
+                | Action::Toggle(_)
         );
         if needs_rest && self.busy() {
             return self.tell(t().wait_or_stop);
@@ -825,6 +854,21 @@ impl App {
                 let (_, details) = (self.info.about)();
                 self.add(Block::Note(details));
             }
+            Action::Extras => self.picker = Some(Picker::new(Kind::Extras, self.extras())),
+            Action::Toggle(extra) => {
+                let place = self.info.extras.list(&self.info.root).iter().position(|other| *other == extra);
+                match self.info.extras.toggle(&extra) {
+                    Ok(()) => self.send(Job::Extras(self.info.extras.open(&self.info.root))),
+                    Err(error) => self.tell((t().not_saved)(&error.to_string())),
+                }
+                // The list stays open, to change another.
+                let picker = Picker { selected: place.unwrap_or(0), ..Picker::new(Kind::Extras, self.extras()) };
+                self.picker = Some(picker);
+            }
+            Action::HowToAddExtras => {
+                let path = |path: Result<PathBuf, String>| path.map(|path| projects::shown(&path)).unwrap_or_default();
+                self.add(Block::Note((t().how_to_add)(&path(config::skills_folder()), &path(config::file()))));
+            }
             Action::Models => match self.info.models.clone() {
                 Some(models) => self.picker = Some(Picker::new(Kind::Models, model_items(&models))),
                 None => self.act(Action::Status),
@@ -837,7 +881,7 @@ impl App {
                 models.download(model);
                 self.tell((t().downloading_to)(&folder));
                 if !server {
-                    self.add(Block::Note(t().no_server.into()));
+                    self.tell_no_server();
                 }
             }
             Action::StopModel => {
@@ -869,6 +913,7 @@ impl App {
             }
             Action::Projects => self.picker = Some(Picker::new(Kind::Projects, self.known_projects())),
             Action::OpenTab(path) => self.wish = Some(Wish::Open(path)),
+            Action::Reopen => self.wish = Some(Wish::Reopen),
             Action::CloseTab => self.wish = Some(Wish::Close),
             Action::Languages => {
                 let item = |language: Language| Item {
@@ -894,6 +939,28 @@ impl App {
         }
     }
 
+    fn extras(&self) -> Vec<Item> {
+        let item = |extra: Extra| {
+            let mark = if self.info.extras.is_on(&extra) { "●" } else { "○" };
+            let (name, detail) = match &extra {
+                Extra::Skill { name, description } => (name, format!("Skill · {}", short(description, 44))),
+                Extra::Server { name, tools: 0 } => (name, "MCP".into()),
+                Extra::Server { name, tools } => (name, format!("MCP · {}", (t().tools)(*tools))),
+            };
+            Item { label: format!("{mark} {name}"), detail, action: Action::Toggle(extra) }
+        };
+        let add = Item { label: t().add_extra.into(), detail: String::new(), action: Action::HowToAddExtras };
+        self.info.extras.list(&self.info.root).into_iter().map(item).chain([add]).collect()
+    }
+
+    /// Once is enough: choosing and downloading models come one after the other.
+    fn tell_no_server(&mut self) {
+        if !self.told_no_server {
+            self.told_no_server = true;
+            self.add(Block::Note(t().no_server.into()));
+        }
+    }
+
     fn use_model(&mut self, path: &Path) {
         let Some(models) = self.info.models.clone() else { return };
         let Some(model) = ModelFile::read(path) else { return self.tell(t().file_not_found) };
@@ -911,7 +978,7 @@ impl App {
         }
         self.context = None;
         if !machine.server {
-            self.add(Block::Note(t().no_server.into()));
+            self.tell_no_server();
         }
     }
 
@@ -940,12 +1007,13 @@ impl App {
         self.work = Work::Idle;
         let mut rules = self.rules.lock().unwrap();
         rules.commands.clear();
+        rules.internet.clear();
         rules.tools.clear();
         drop(rules);
         self.sessions = self.store.list();
     }
 
-    fn open(&mut self, id: u64) {
+    pub fn open(&mut self, id: u64) {
         let Some(session) = self.sessions.iter().find(|session| session.id == id).cloned() else { return };
         self.leave_conversation();
         for (question, answer) in &session.turns {
@@ -970,12 +1038,23 @@ impl App {
                 if self.cancel.is_cancelled() {
                     return; // dropping `reply` answers no
                 }
-                let risky = matches!(&request, Approval::Command { command }
-                    if command_words(command).is_ok_and(|argv| needs_person(&argv, &self.workspace)));
+                let argv = match &request {
+                    Approval::Command { command } | Approval::Verify { command } => command_words(command).ok(),
+                    _ => None,
+                };
+                let risky = argv.as_ref().is_some_and(|argv| needs_person(argv, &self.workspace));
+                let note = match argv.filter(|_| self.info.sandbox).map(|argv| reach(&argv)) {
+                    Some(Reach::Project) => t().inside_project,
+                    Some(Reach::Internet) => t().inside_internet,
+                    Some(Reach::Computer) => t().outside_sandbox,
+                    None if risky => t().risky,
+                    None => "",
+                };
                 self.picker = None;
                 self.question = Some(Question {
                     request,
                     risky,
+                    note,
                     score,
                     reply,
                     since: Instant::now(),
@@ -1091,7 +1170,7 @@ impl App {
                 self.finish_step(state, if result.ok { t().passed } else { t().failed });
             }
             Event::VerifySkipped => self.finish_step(StepState::Denied, t().did_not_run),
-            Event::ToolsLeftOut(names) => self.add(Block::Note((t().tools_left_out)(&names.join(", ")))),
+            Event::ExtraFailed { name, error } => self.add(Block::Note((t().extra_failed)(&name, &error))),
             Event::Compacted { .. } => self.tell(t().context_was_full),
         }
     }
@@ -1142,6 +1221,7 @@ impl App {
                     Stop::Finished => None,
                     Stop::RoundLimit => Some(t().round_limit),
                     Stop::Repeating => Some(t().repeating),
+                    Stop::Refused => Some(t().refused_a_lot),
                     Stop::CutOff => Some(t().cut_off),
                 };
                 if let Some(note) = note {
@@ -1221,12 +1301,17 @@ fn model_items(models: &Models) -> Vec<Item> {
     items
 }
 
+fn short(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit { text.into() } else { text.chars().take(limit - 1).chain(['…']).collect() }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{self, Receiver};
     use std::thread;
 
     use super::*;
+    use crate::config::Config;
 
     fn app() -> (tempfile::TempDir, App, Receiver<Job>) {
         let folder = tempfile::tempdir().unwrap();
@@ -1235,6 +1320,8 @@ mod tests {
             project: "loja".into(),
             root: folder.path().into(),
             look: mpsc::channel().0,
+            sandbox: false,
+            extras: Arc::new(Catalog::new(&Config::default(), folder.path(), Vec::new())),
             about: Arc::new(Default::default),
             data: folder.path().into(),
             models: None,

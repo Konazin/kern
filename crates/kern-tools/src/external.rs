@@ -1,4 +1,4 @@
-//! Where tools from outside Kern plug in, such as those of an MCP server.
+//! What a tool from outside Kern looks like, such as those of an MCP server.
 
 use kern_llm::Cancel;
 use serde_json::Value;
@@ -8,7 +8,6 @@ pub trait ExternalTool: Send + Sync {
     /// Who provides it, shown to the person when asking.
     fn source(&self) -> &str;
 
-    /// Name the model uses: letters, digits, `_` and `-`, at most 64.
     fn name(&self) -> &str;
 
     fn description(&self) -> &str;
@@ -24,8 +23,4 @@ pub trait ExternalTool: Send + Sync {
 
     /// Returns the text for the model. It should give up soon after `cancel` is set.
     fn call(&self, arguments: &Value, cancel: &Cancel) -> Result<String, String>;
-}
-
-pub fn valid_name(name: &str) -> bool {
-    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }

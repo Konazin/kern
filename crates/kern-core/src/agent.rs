@@ -21,12 +21,15 @@ const RECENT_CALLS: usize = 8;
 const WARNINGS: usize = 2;
 const WARNING: &str = "\n\n[You already made this exact call and got this same result. Do not make it again. \
      Use what you have, or try something different: read another file, or make a different edit.]";
+/// After this many refusals in a row the model is only bothering the person.
+const REFUSALS: usize = 4;
 /// Chances to fix the code after the project's tests fail.
 const FIX_ATTEMPTS: usize = 2;
 /// Kept free for differences between our count and the server's.
 const MARGIN: usize = 128;
-/// Share of the window that tools from outside may take. A small model gets worse as the list grows.
-const EXTERNAL_PERCENT: usize = 15;
+/// Share of the window that the names of skills and outside tools may take. A small model gets worse as the list grows.
+const EXTRAS_PERCENT: usize = 10;
+const LETTERS_PER_TOKEN: usize = 3;
 const DEFAULT_WINDOW: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -72,6 +75,8 @@ pub enum Stop {
     RoundLimit,
     /// The model kept making the same calls, even after being told.
     Repeating,
+    /// The person said no several times in a row.
+    Refused,
     /// The answer reached the output limit and may be incomplete.
     CutOff,
 }
@@ -165,13 +170,11 @@ pub struct Agent {
     /// Finished requests. Tool results are left out: files may have changed since.
     history: Vec<(String, String)>,
     report: Report,
-    /// Already told to the person.
-    left_out: Vec<String>,
 }
 
 impl Agent {
     pub fn new(backend: Arc<dyn Backend>, tools: Toolbox, config: Config) -> Self {
-        Self { backend, tools, config, history: Vec::new(), report: Report::default(), left_out: Vec::new() }
+        Self { backend, tools, config, history: Vec::new(), report: Report::default() }
     }
 
     /// Details of the latest request, whether it worked or not.
@@ -218,10 +221,13 @@ impl Agent {
 
     fn work(&mut self, request: &str, cancel: &Cancel, listen: Listener) -> Result<Answer, Error> {
         let system = prompt::build(&self.config.prompt, self.tools.workspace(), self.tools.access());
-        let schemas = self.schemas(listen);
+        for (name, error) in self.tools.extras().learn(cancel) {
+            listen(Event::ExtraFailed { name, error });
+        }
+        let schemas = self.schemas();
         let mut current = vec![Message::user(request)];
         let mut thinking = self.config.thinking;
-        let (mut empty, mut unchecked, mut circles) = (0, false, Circles::default());
+        let (mut empty, mut unchecked, mut refusals, mut circles) = (0, false, 0, Circles::default());
         loop {
             let mut turn = self.next_turn(&system, &mut current, &schemas, thinking, cancel, listen)?;
             if turn.tool_calls.is_empty()
@@ -270,10 +276,14 @@ impl Agent {
                 }
                 let mut done = self.run_tool(call, cancel, listen);
                 unchecked |= done.changed;
+                refusals = if done.status == Status::Denied { refusals + 1 } else { 0 };
                 if circles.repeated(call, &done) {
                     done.text += WARNING;
                 }
                 current.push(Message::tool(call, done.text));
+            }
+            if refusals >= REFUSALS {
+                return self.wrap_up(Stop::Refused, unchecked, &system, &mut current, &schemas, cancel, listen);
             }
             if circles.stuck() {
                 return self.wrap_up(Stop::Repeating, unchecked, &system, &mut current, &schemas, cancel, listen);
@@ -315,26 +325,11 @@ impl Agent {
         Ok(Answer { text, stop })
     }
 
-    /// Kern's tools, plus those from outside while they fit in their share of the window.
-    fn schemas(&mut self, listen: Listener) -> Vec<Value> {
-        let limit = self.backend.context_window().unwrap_or(DEFAULT_WINDOW) * EXTERNAL_PERCENT / 100;
-        let (mut chosen, mut left_out) = (Vec::new(), Vec::new());
-        for schema in self.tools.external_schemas() {
-            chosen.push(schema);
-            if estimate_tokens(&[], &chosen) > limit
-                && let Some(schema) = chosen.pop()
-            {
-                left_out.extend(schema.pointer("/function/name").and_then(Value::as_str).map(String::from));
-            }
-        }
-        if left_out != self.left_out {
-            if !left_out.is_empty() {
-                listen(Event::ToolsLeftOut(left_out.clone()));
-            }
-            self.left_out = left_out;
-        }
+    /// Kern's tools, plus the ones that reach the extras.
+    fn schemas(&self) -> Vec<Value> {
+        let window = self.backend.context_window().unwrap_or(DEFAULT_WINDOW);
         let mut schemas = self.tools.schemas();
-        schemas.extend(chosen);
+        schemas.extend(self.tools.extra_schemas(window * EXTRAS_PERCENT / 100 * LETTERS_PER_TOKEN));
         schemas
     }
 
@@ -452,6 +447,6 @@ impl Agent {
 fn target(call: &ToolCall) -> String {
     let Ok(arguments) = &call.arguments else { return String::new() };
     let text = |key: &str| arguments.get(key).and_then(Value::as_str);
-    let value = ["command", "pattern", "path", "action", "message"].iter().find_map(|key| text(key));
+    let value = ["command", "pattern", "path", "action", "message", "name"].iter().find_map(|key| text(key));
     one_line(value.unwrap_or_default(), 90)
 }

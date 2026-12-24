@@ -1,17 +1,19 @@
 //! `config.toml` in the user's config folder. A missing file means the defaults.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
+use kern_tools::{Sandbox, ServerConfig, sandbox_available};
 use serde::Deserialize;
 
 use crate::language::t;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:8080";
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub url: Option<String>,
@@ -22,12 +24,28 @@ pub struct Config {
     pub mouse: bool,
     /// Score from which a command runs without asking, up to 1000.
     pub score: Option<u16>,
+    /// Off lets approved commands reach the whole computer.
+    pub sandbox: bool,
+    /// Other folders that commands may read inside the sandbox.
+    pub sandbox_folders: Vec<PathBuf>,
     pub server: Server,
+    /// Servers of tools, by name.
+    pub mcp: BTreeMap<String, ServerConfig>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { url: None, max_output: None, thinking: None, mouse: true, score: None, server: Server::default() }
+        Self {
+            url: None,
+            max_output: None,
+            thinking: None,
+            mouse: true,
+            score: None,
+            sandbox: true,
+            sandbox_folders: Vec::new(),
+            server: Server::default(),
+            mcp: BTreeMap::new(),
+        }
     }
 }
 
@@ -62,6 +80,23 @@ impl Config {
         self.score.unwrap_or(850)
     }
 
+    /// Where approved commands run. `None` when it is off or the system has no way.
+    pub fn sandbox(&self, data: &Path) -> Result<Option<Sandbox>, String> {
+        if !self.sandbox {
+            return Ok(None);
+        }
+        Sandbox::open(data, &self.sandbox_folders).map_err(|error| format!("sandbox: {error}"))
+    }
+
+    pub fn sandbox_state(&self) -> &'static str {
+        match () {
+            () if !self.sandbox => t().sandbox_off,
+            () if sandbox_available() => t().sandbox_on,
+            () if cfg!(target_os = "linux") => t().sandbox_missing,
+            () => t().sandbox_none,
+        }
+    }
+
     pub fn url(&self) -> &str {
         self.url.as_deref().unwrap_or(DEFAULT_URL)
     }
@@ -73,6 +108,11 @@ fn folders() -> Result<ProjectDirs, String> {
 
 pub fn file() -> Result<PathBuf, String> {
     Ok(folders()?.config_dir().join("config.toml"))
+}
+
+/// Skills for every project.
+pub fn skills_folder() -> Result<PathBuf, String> {
+    Ok(folders()?.config_dir().join("skills"))
 }
 
 /// Undo history and logs. Local on purpose: on Windows the roaming folder may be synchronised.

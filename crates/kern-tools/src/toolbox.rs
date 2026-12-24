@@ -1,5 +1,6 @@
 //! Runs the tools the model asks for, after the checks and the person's approval.
 
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,12 +8,15 @@ use std::time::{Duration, Instant};
 use kern_llm::{Cancel, ToolCall};
 use serde_json::Value;
 
-use crate::external::{ExternalTool, valid_name};
-use crate::process::{self, Limits, Output};
+use crate::extras::{self, Extras};
+use crate::policy::Reach;
+use crate::process::{self, Limits, Output, Place};
+use crate::sandbox::{Sandbox, wanted_internet};
 use crate::verify::{Verification, detect_command};
-use crate::{Approval, Approver, Decision, Journal, UndoReport, Workspace, command, files, git, policy, schema};
+use crate::{
+    Approval, Approver, Decision, Journal, UndoReport, Workspace, command, files, git, leftovers, policy, schema,
+};
 
-const READERS: [&str; 4] = ["list_files", "search_files", "read_file", "git"];
 const WRITERS: [&str; 4] = ["edit_file", "write_file", "run_command", "git_commit"];
 
 /// Bytes of an answer from outside that reach the model.
@@ -96,7 +100,12 @@ pub struct Toolbox {
     git: bool,
     command_limits: Limits,
     verify_command: Option<String>,
-    external: Vec<Arc<dyn ExternalTool>>,
+    extras: Extras,
+    sandbox: Option<Sandbox>,
+    /// The latest run of the project's tests, while nothing changed after it.
+    fresh: RefCell<Option<Verification>>,
+    /// The person approved the tests during this request, so they are not asked about after each edit.
+    tests_approved: Cell<bool>,
 }
 
 impl Toolbox {
@@ -110,7 +119,10 @@ impl Toolbox {
             command_limits: Limits { timeout: Duration::from_secs(120), output: 6000 },
             verify_command: detect_command(&workspace),
             workspace,
-            external: Vec::new(),
+            extras: Extras::default(),
+            sandbox: None,
+            fresh: RefCell::default(),
+            tests_approved: Cell::default(),
         })
     }
 
@@ -129,6 +141,7 @@ impl Toolbox {
 
     /// Puts back the files of the latest request.
     pub fn undo(&mut self) -> Result<Option<UndoReport>, String> {
+        self.forget_tests();
         self.journal.undo(&self.workspace)
     }
 
@@ -137,21 +150,18 @@ impl Toolbox {
         self.verify_command = command;
     }
 
-    /// Plugs in a tool from outside. It can never take the name of one that already exists.
-    pub fn add_external(&mut self, tool: Arc<dyn ExternalTool>) -> Result<(), String> {
-        let name = tool.name();
-        if !valid_name(name) {
-            return Err(format!("'{name}' is not a valid tool name"));
-        }
-        if READERS.contains(&name) || WRITERS.contains(&name) || self.external(name).is_some() {
-            return Err(format!("there is already a tool called '{name}'"));
-        }
-        self.external.push(tool);
-        Ok(())
+    /// Holds approved commands inside the project from now on.
+    pub fn set_sandbox(&mut self, sandbox: Option<Sandbox>) {
+        self.sandbox = sandbox;
     }
 
-    fn external(&self, name: &str) -> Option<&Arc<dyn ExternalTool>> {
-        self.external.iter().find(|tool| tool.name() == name)
+    /// Plugs in skills and tools from outside, in place of those from before.
+    pub fn set_extras(&mut self, extras: Extras) {
+        self.extras = extras;
+    }
+
+    pub fn extras(&mut self) -> &mut Extras {
+        &mut self.extras
     }
 
     /// Kern's own tools. They are few and always sent whole.
@@ -163,17 +173,15 @@ impl Toolbox {
         tools
     }
 
-    /// Tools from outside, in the order they were added, which keeps the server's prompt cache valid.
-    pub fn external_schemas(&self) -> Vec<Value> {
-        self.external
-            .iter()
-            .filter(|tool| self.access == Access::Full || tool.reads_only())
-            .map(|tool| schema::tool(tool.name(), tool.description(), tool.parameters()))
-            .collect()
+    /// The tools that reach skills and tools from outside, if there are any. `room` is in letters.
+    pub fn extra_schemas(&self, room: usize) -> Vec<Value> {
+        self.extras.schemas(self.access == Access::Read, room)
     }
 
     /// Starts a new entry in the undo history.
     pub fn begin(&mut self, request: &str) {
+        self.forget_tests();
+        self.tests_approved.set(false);
         self.journal.begin(request);
     }
 
@@ -238,12 +246,18 @@ impl Toolbox {
                 }
                 Ok(ToolResult::done(git::commit(workspace, &message, &paths)?, Summary::Plain))
             }
-            _ if self.external(name).is_some() => self.call_external(name, args.0, cancel),
+            extras::LOAD => {
+                let text = self.extras.load(args.text("name")?, self.access == Access::Read)?;
+                Ok(ToolResult::done(text, Summary::Plain))
+            }
+            extras::USE => self.use_extra(args.text("name")?, &args.inner("arguments")?, cancel),
+            // Models also call them straight by their names.
+            _ if self.extras.find(name, false).is_some() => self.use_extra(name, args.0, cancel),
             _ => {
                 let known: Vec<_> = self
                     .schemas()
                     .iter()
-                    .chain(&self.external_schemas())
+                    .chain(&self.extra_schemas(0))
                     .filter_map(|t| Some(t.pointer("/function/name")?.as_str()?.to_string()))
                     .collect();
                 Err(format!("there is no tool called '{name}'. Available: {}", known.join(", ")))
@@ -251,19 +265,29 @@ impl Toolbox {
         }
     }
 
-    fn call_external(&self, name: &str, arguments: &Value, cancel: &Cancel) -> Result<ToolResult, String> {
-        let tool = self.external(name).ok_or("the tool is gone")?;
+    fn use_extra(&self, name: &str, arguments: &Value, cancel: &Cancel) -> Result<ToolResult, String> {
+        let Some(tool) = self.extras.find(name, false) else {
+            // Says what there is, or how to use a skill.
+            return Err(self.extras.load(name, self.access == Access::Read).map_or_else(
+                |error| error,
+                |_| format!("'{name}' is not a tool. Read it with {} and follow it", extras::LOAD),
+            ));
+        };
         if self.access == Access::Read && !tool.reads_only() {
             return Ok(ToolResult::denied("call, because this session is read-only", None));
         }
+        if let Some(missing) = extras::missing(name, tool.as_ref(), arguments) {
+            return Err(missing);
+        }
         let request = Approval::External {
             source: tool.source().into(),
-            tool: name.into(),
+            tool: tool.name().into(),
             arguments: serde_json::to_string_pretty(arguments).unwrap_or_default(),
         };
         if let Decision::No { reason } = self.approver.approve(&request) {
             return Ok(ToolResult::denied("call", reason));
         }
+        self.forget_tests();
         let text = tool.call(arguments, cancel).map_err(|error| process::shorten(&error, EXTERNAL_OUTPUT))?;
         Ok(ToolResult::done(process::shorten(&text, EXTERNAL_OUTPUT), Summary::Plain))
     }
@@ -297,6 +321,7 @@ impl Toolbox {
         if self.workspace.writable(path)? != file || files::snapshot(&file)? != before {
             return Err(format!("{name} changed while waiting for approval. Read it again"));
         }
+        self.forget_tests();
         self.journal
             .record(&name, before.as_deref(), updated.as_bytes())
             .map_err(|error| format!("the original could not be saved for undo, so nothing was written: {error}"))?;
@@ -306,6 +331,8 @@ impl Toolbox {
         } else {
             (format!("Updated {name}."), Summary::Plain)
         };
+        let leftovers = leftovers::after_edit(&self.workspace, &file, original.unwrap_or_default(), &updated);
+        let text = [Some(text), leftovers].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         Ok(ToolResult { changed: Some(name), ..ToolResult::done(text, summary) })
     }
 
@@ -319,7 +346,19 @@ impl Toolbox {
         {
             return Ok(ToolResult::denied("command", reason));
         }
-        let output = self.execute(argv, cancel)?;
+        let started = Instant::now();
+        let is_test = self.is_test(&argv);
+        if is_test {
+            self.tests_approved.set(true);
+        }
+        // Only what is known to change nothing leaves the latest result of the tests valid.
+        if !policy::is_safe(&argv, &self.workspace) {
+            self.forget_tests();
+        }
+        let output = self.execute(text, argv, cancel)?;
+        if is_test && output.code.is_some() {
+            self.fresh.replace(self.verification(text.trim(), &output, started));
+        }
         let summary = match output.code {
             _ if output.timed_out => Summary::TimedOut,
             Some(0) => Summary::Plain,
@@ -330,14 +369,38 @@ impl Toolbox {
         Ok(ToolResult::done(text.trim_end().to_string(), summary))
     }
 
-    fn execute(&self, mut argv: Vec<String>, cancel: &Cancel) -> Result<Output, String> {
+    fn execute(&self, command: &str, mut argv: Vec<String>, cancel: &Cancel) -> Result<Output, String> {
         if policy::program_name(&argv) == "git" && policy::is_safe(&argv, &self.workspace) {
             // Reading may have been approved without a person, so the repository cannot choose programs to run.
             git::harden(&mut argv);
         }
+        let reach = policy::reach(&argv);
+        let output = self.start(&argv, reach, cancel)?;
+        if self.sandbox.is_none() || reach != Reach::Project || output.success() || !wanted_internet(&output.text) {
+            return Ok(output);
+        }
+        let request = Approval::Internet { command: command.trim().to_string() };
+        if self.approver.approve(&request) == Decision::Yes {
+            return self.start(&argv, Reach::Internet, cancel);
+        }
+        let text = output.text + "\n[this command has no internet access, and the user did not allow it]";
+        Ok(Output { text, ..output })
+    }
+
+    fn start(&self, argv: &[String], reach: Reach, cancel: &Cancel) -> Result<Output, String> {
         let env = [("PYTHONDONTWRITEBYTECODE", "1"), ("PYTHONIOENCODING", "utf-8")];
-        process::run(&argv, self.workspace.root(), &env, &self.command_limits, cancel)
-            .map_err(|error| error.to_string())
+        let place = match &self.sandbox {
+            Some(sandbox) if reach != Reach::Computer => {
+                Place::Inside { sandbox, folders: &self.extras.folders(), internet: reach == Reach::Internet }
+            }
+            _ => Place::Free,
+        };
+        let mut output = process::run(argv, self.workspace.root(), &place, &env, &self.command_limits, cancel)
+            .map_err(|error| error.to_string())?;
+        if matches!(place, Place::Inside { .. }) && !output.success() && output.text.contains("Read-only file system") {
+            output.text += "\n[commands can only write inside the project and /tmp]";
+        }
+        Ok(output)
     }
 
     fn describe(&self, output: &Output) -> String {
@@ -348,28 +411,58 @@ impl Toolbox {
         }
     }
 
-    /// Runs the project's tests. `None` when there are none, they could not start, or were not approved.
-    pub fn verify(&self, cancel: &Cancel) -> Option<Verification> {
-        let command = self.verify_command.clone()?;
-        let argv = command::parse(&command).ok()?;
-        if policy::blocked(&argv, &self.workspace).is_some()
-            || self.approver.approve(&Approval::Verify { command: command.clone() }) != Decision::Yes
-        {
-            return None;
-        }
-        let started = Instant::now();
-        let output = self.execute(argv, cancel).ok()?;
+    /// Whether this is the command that tests the project. `python` and `python3` are the same here.
+    fn is_test(&self, argv: &[String]) -> bool {
+        let same = |argv: &[String]| -> Vec<String> {
+            let mut argv: Vec<String> = argv.iter().filter(|arg| *arg != "-v").cloned().collect();
+            if let Some(program) = argv.first_mut().filter(|program| *program == "python3") {
+                program.truncate("python".len());
+            }
+            argv
+        };
+        let test = self.verify_command.as_deref().and_then(|command| command::parse(command).ok());
+        test.is_some_and(|test| same(&test) == same(argv))
+    }
+
+    fn verification(&self, command: &str, output: &Output, started: Instant) -> Option<Verification> {
         // unittest (5) and pytest (5) use this code when no test ran, which is not a failure of the edit.
         if output.code == Some(5) && command.starts_with("python") {
             return None;
         }
         Some(Verification {
-            command,
+            command: command.into(),
             ok: output.success(),
-            summary: self.describe(&output),
-            output: output.text,
+            summary: self.describe(output),
+            output: output.text.clone(),
             seconds: started.elapsed().as_secs_f64(),
         })
+    }
+
+    /// Runs the project's tests, or tells how they went when nothing changed since the model ran them. `None` when
+    /// there are none, they could not start, or were not approved.
+    pub fn verify(&self, cancel: &Cancel) -> Option<Verification> {
+        if let Some(fresh) = self.fresh.borrow().clone() {
+            return Some(fresh);
+        }
+        let command = self.verify_command.clone()?;
+        let argv = command::parse(&command).ok()?;
+        if policy::blocked(&argv, &self.workspace).is_some() {
+            return None;
+        }
+        if !self.tests_approved.get() {
+            if self.approver.approve(&Approval::Verify { command: command.clone() }) != Decision::Yes {
+                return None;
+            }
+            self.tests_approved.set(true);
+        }
+        let started = Instant::now();
+        let output = self.execute(&command, argv, cancel).ok()?;
+        self.verification(&command, &output, started)
+    }
+
+    /// Makes the next check run the tests again, whatever happened before.
+    pub fn forget_tests(&self) {
+        self.fresh.replace(None);
     }
 
     pub fn has_verification(&self) -> bool {
@@ -400,6 +493,21 @@ impl Arguments<'_> {
 
     fn text_or<'b>(&'b self, key: &str, default: &'b str) -> &'b str {
         self.text(key).ok().filter(|text| !text.is_empty()).unwrap_or(default)
+    }
+
+    /// The arguments of another tool. Small models may write them as text, or without the object around them.
+    fn inner(&self, key: &str) -> Result<Value, String> {
+        match self.0.get(key) {
+            Some(Value::Object(_)) => Ok(self.0[key].clone()),
+            Some(Value::String(text)) if !text.trim().is_empty() => serde_json::from_str(text)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or_else(|| format!("the argument '{key}' must be an object")),
+            _ => {
+                let rest = self.0.as_object().into_iter().flatten().filter(|(name, _)| *name != "name" && *name != key);
+                Ok(rest.map(|(name, value)| (name.clone(), value.clone())).collect::<serde_json::Map<_, _>>().into())
+            }
+        }
     }
 
     fn number(&self, key: &str, default: usize) -> Result<usize, String> {

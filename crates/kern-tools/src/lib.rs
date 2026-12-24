@@ -2,21 +2,29 @@
 
 mod command;
 mod external;
+mod extras;
 mod files;
 mod git;
 mod journal;
+mod leftovers;
+mod mcp;
 mod policy;
 mod process;
+mod sandbox;
 mod schema;
+mod skills;
 mod toolbox;
 mod verify;
 mod workspace;
 
 pub use command::parse as command_words;
 pub use external::ExternalTool;
+pub use extras::{Extra, Extras, Sources};
 pub use git::{RepositoryState, repository_state};
 pub use journal::{Journal, UndoReport};
-pub use policy::{can_be_judged, is_safe, needs_person};
+pub use mcp::ServerConfig;
+pub use policy::{Reach, can_be_judged, is_safe, needs_person, reach};
+pub use sandbox::{Sandbox, available as sandbox_available};
 pub use toolbox::{Access, Status, Summary, ToolResult, Toolbox};
 pub use verify::{Verification, detect_command};
 pub use workspace::Workspace;
@@ -30,6 +38,10 @@ pub enum Approval {
         new_file: bool,
     },
     Command {
+        command: String,
+    },
+    /// The command ran without internet and seems to need it.
+    Internet {
         command: String,
     },
     /// The project's own tests, run after an edit.

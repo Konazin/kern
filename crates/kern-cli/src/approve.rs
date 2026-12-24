@@ -22,15 +22,22 @@ pub struct Rules {
     pub only: Vec<String>,
     pub commands: Commands,
     pub allowed: Vec<String>,
+    /// From outside Kern.
+    pub tools: Vec<String>,
     pub commit: bool,
     pub denied: Mutex<Vec<Approval>>,
 }
 
 impl Rules {
+    /// Named on the command line, one by one.
+    fn listed(&self, command: &str) -> bool {
+        let Ok(argv) = command_words(command) else { return false };
+        self.allowed.iter().any(|c| command_words(c).is_ok_and(|c| same_command(&c, &argv)))
+    }
+
     fn command(&self, command: &str) -> bool {
         let Ok(argv) = command_words(command) else { return false };
-        let listed = self.allowed.iter().any(|c| command_words(c).is_ok_and(|c| same_command(&c, &argv)));
-        listed || (self.commands == Commands::Auto && is_safe(&argv, &self.workspace))
+        self.listed(command) || (self.commands == Commands::Auto && is_safe(&argv, &self.workspace))
     }
 }
 
@@ -46,6 +53,7 @@ pub fn describe(request: &Approval, texts: &Texts) -> String {
     match request {
         Approval::Write { path, .. } => (texts.denied_edit)(path),
         Approval::Command { command } => (texts.denied_run)(command),
+        Approval::Internet { command } => (texts.denied_internet)(command),
         Approval::Verify { command } => (texts.denied_test)(command),
         Approval::External { source, tool, .. } => (texts.denied_tool)(tool, source),
         Approval::Commit { message, .. } => format!("commit: {message}"),
@@ -60,8 +68,8 @@ impl Approver for Rules {
                 self.write && listed
             }
             Approval::Command { command } | Approval::Verify { command } => self.command(command),
-            // Nothing outside Kern runs without someone to ask.
-            Approval::External { .. } => false,
+            Approval::Internet { command } => self.listed(command),
+            Approval::External { tool, .. } => self.tools.contains(tool),
             Approval::Commit { .. } => self.commit,
         };
         if !allowed {

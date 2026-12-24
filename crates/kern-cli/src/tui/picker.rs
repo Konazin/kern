@@ -15,6 +15,7 @@ pub enum Kind {
     Projects,
     Models,
     ModelFolder,
+    Extras,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +50,7 @@ impl Picker {
             Kind::Projects => t().find_project,
             Kind::Models => t().find_model,
             Kind::ModelFolder => t().find_model_folder,
+            Kind::Extras => t().find_extra,
         }
     }
 

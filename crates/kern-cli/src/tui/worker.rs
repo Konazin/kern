@@ -12,7 +12,7 @@ use crate::judge;
 use kern_core::{Agent, Answer, Error, Event};
 use kern_llm::{Backend, Cancel};
 use kern_tools::{
-    Access, Approval, Approver, Decision, RepositoryState, UndoReport, Verification, Workspace, can_be_judged,
+    Access, Approval, Approver, Decision, Extras, RepositoryState, UndoReport, Verification, Workspace, can_be_judged,
     command_words, is_safe,
 };
 
@@ -24,6 +24,7 @@ pub enum Job {
     Test { cancel: Cancel },
     Plan(bool),
     History(Vec<(String, String)>),
+    Extras(Extras),
     Compact,
 }
 
@@ -86,8 +87,10 @@ pub struct Rules {
     /// Edits of the current task only.
     pub all_edits: bool,
     pub commands: HashSet<String>,
-    /// From outside Kern, with any arguments.
-    pub tools: HashSet<String>,
+    /// Commands that get internet when they fail without it.
+    pub internet: HashSet<String>,
+    /// From outside Kern, with any arguments: who provides it and its name.
+    pub tools: HashSet<(String, String)>,
 }
 
 /// Asks the person through the screen, unless a rule already answers.
@@ -140,7 +143,8 @@ impl Gate {
                     || rules.commands.contains(command)
                     || (rules.level != Level::Ask && safe())
             }
-            Approval::External { tool, .. } => rules.tools.contains(tool),
+            Approval::Internet { command } => rules.internet.contains(command),
+            Approval::External { source, tool, .. } => rules.tools.contains(&(source.clone(), tool.clone())),
             Approval::Commit { .. } => false,
         }
     }
@@ -217,6 +221,7 @@ fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>)
             Job::Test { cancel } => {
                 *gate.cancel.lock().unwrap() = cancel.clone();
                 gate.testing.store(true, Ordering::Relaxed);
+                agent.tools().forget_tests();
                 let result = agent.tools().verify(&cancel);
                 gate.testing.store(false, Ordering::Relaxed);
                 News::Tested(result)
@@ -224,6 +229,10 @@ fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>)
             Job::Compact => News::Compacted(agent.compact()),
             Job::Plan(on) => {
                 agent.tools().set_access(if on { Access::Read } else { Access::Full });
+                continue;
+            }
+            Job::Extras(extras) => {
+                agent.tools().set_extras(extras);
                 continue;
             }
             Job::History(history) => {
