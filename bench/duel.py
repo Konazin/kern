@@ -53,7 +53,7 @@ def write_configs(folder: Path, url: str, window: int) -> None:
 
 def agent_command(agent: str, task: str, case: dict, project: str, args) -> tuple[list[str], dict]:
     if agent == "kern":
-        command = [str(args.kern), "-C", project, "--url", args.url, "run", "--json", "--quiet", "--write",
+        command = [str(args.kern), "-C", project, "--url", args.url, "run", "--json", "--write",
                    "--commands", "auto", "--allow-command", case.get("allowed_command") or TEST_COMMAND, "-m", task]
         return command + (["--allow-commit"] if case.get("allow_git_commit") else []), {}
     program = "little-coder" if agent == "little-coder" else "pi"
@@ -196,7 +196,9 @@ def run_trial(agent: str, case: dict, repetition: int, configs: Path, args) -> d
         return {"agent": agent, "case": case["id"], "repetition": repetition, "passed": correct and outcome == "ok",
                 "correct": correct, "outcome": outcome, "seconds": round(seconds, 1), "tool_calls": calls,
                 "read": int(after["read"] - before["read"]), "written": int(after["written"] - before["written"]),
-                "memory_mb": round(peak / 1024, 1), "answer": answer[-600:], "stderr": errors.strip()[-300:]}
+                "memory_mb": round(peak / 1024, 1), "answer": answer[-600:],
+                # No Kern, os passos que ele deu: é o que explica uma falha depois.
+                "stderr": errors.strip()[-4000:]}
 
 
 def summary(trials: list[dict]) -> None:

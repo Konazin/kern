@@ -1,18 +1,26 @@
 //! One request at a time: ask the model, run the tools it calls, check the result, answer.
 
+use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use kern_llm::{Backend, Cancel, Message, Request, ToolCall, Turn, estimate_tokens, tool_calls_from_text};
 use kern_tools::{Access, Status, Toolbox, Verification};
+use regex::Regex;
 use serde_json::Value;
 
 use crate::budget::{self, one_line};
 use crate::{DEFAULT_PROMPT, Event, prompt};
 
-/// The same call with the same arguments this many times in a row means the model is stuck.
+/// The same call with the same result this many times among the recent ones means the model is going in circles.
 const REPEAT_LIMIT: usize = 3;
+/// Calls remembered to notice that. Older results may have left the window, so reading them again is fair.
+const RECENT_CALLS: usize = 8;
+/// Warnings about it before giving up.
+const WARNINGS: usize = 2;
+const WARNING: &str = "\n\n[You already made this exact call and got this same result. Do not make it again. \
+     Use what you have, or try something different: read another file, or make a different edit.]";
 /// Chances to fix the code after the project's tests fail.
 const FIX_ATTEMPTS: usize = 2;
 /// Kept free for differences between our count and the server's.
@@ -62,7 +70,7 @@ pub struct Report {
 pub enum Stop {
     Finished,
     RoundLimit,
-    /// The model kept making the same call.
+    /// The model kept making the same calls, even after being told.
     Repeating,
     /// The answer reached the output limit and may be incomplete.
     CutOff,
@@ -107,6 +115,48 @@ impl From<kern_llm::Error> for Error {
 }
 
 type Listener<'a> = &'a mut dyn FnMut(Event);
+
+/// Notices a model going in circles. It compares results too, so checking again after a change is fine.
+#[derive(Default)]
+struct Circles {
+    recent: VecDeque<(String, String)>,
+    warnings: usize,
+}
+
+impl Circles {
+    /// Returns whether this call repeats earlier ones without anything new.
+    fn repeated(&mut self, call: &ToolCall, done: &Done) -> bool {
+        if done.changed {
+            *self = Self::default();
+            return false;
+        }
+        // Test runners print how long they took, which is never the same twice.
+        static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+\.\d+ ?m?s").unwrap());
+        let step = (format!("{} {:?}", call.name, call.arguments), TIME.replace_all(&done.text, "").into_owned());
+        let repeated = self.recent.iter().filter(|old| **old == step).count() + 1 >= REPEAT_LIMIT;
+        self.recent.push_back(step);
+        if self.recent.len() > RECENT_CALLS {
+            self.recent.pop_front();
+        }
+        if repeated {
+            // Asking the person for the same thing over and over is worse than stopping.
+            self.warnings += if done.status == Status::Denied { WARNINGS + 1 } else { 1 };
+        }
+        repeated
+    }
+
+    fn stuck(&self) -> bool {
+        self.warnings > WARNINGS
+    }
+}
+
+/// What a tool call left behind.
+struct Done {
+    /// For the model.
+    text: String,
+    status: Status,
+    changed: bool,
+}
 
 pub struct Agent {
     backend: Arc<dyn Backend>,
@@ -171,7 +221,7 @@ impl Agent {
         let schemas = self.schemas(listen);
         let mut current = vec![Message::user(request)];
         let mut thinking = self.config.thinking;
-        let (mut empty, mut unchecked, mut last_calls, mut repeats) = (0, false, None, 0);
+        let (mut empty, mut unchecked, mut circles) = (0, false, Circles::default());
         loop {
             let mut turn = self.next_turn(&system, &mut current, &schemas, thinking, cancel, listen)?;
             if turn.tool_calls.is_empty()
@@ -208,16 +258,8 @@ impl Agent {
                 return Ok(Answer { text: turn.content.trim().to_string(), stop });
             }
 
-            let calls: Vec<_> = turn.tool_calls.iter().map(|c| (c.name.clone(), c.arguments.clone())).collect();
-            repeats = if last_calls.as_ref() == Some(&calls) { repeats + 1 } else { 1 };
-            last_calls = Some(calls);
-            let stop = match () {
-                () if repeats > REPEAT_LIMIT => Some(Stop::Repeating),
-                () if self.report.stats.tool_rounds >= self.config.max_rounds => Some(Stop::RoundLimit),
-                () => None,
-            };
-            if let Some(stop) = stop {
-                return Ok(Answer { text: turn.content.trim().to_string(), stop });
+            if self.report.stats.tool_rounds >= self.config.max_rounds {
+                return self.wrap_up(Stop::RoundLimit, unchecked, &system, &mut current, &schemas, cancel, listen);
             }
 
             self.report.stats.tool_rounds += 1;
@@ -226,11 +268,51 @@ impl Agent {
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
-                let (text, changed) = self.run_tool(call, cancel, listen);
-                unchecked |= changed;
-                current.push(Message::tool(call, text));
+                let mut done = self.run_tool(call, cancel, listen);
+                unchecked |= done.changed;
+                if circles.repeated(call, &done) {
+                    done.text += WARNING;
+                }
+                current.push(Message::tool(call, done.text));
+            }
+            if circles.stuck() {
+                return self.wrap_up(Stop::Repeating, unchecked, &system, &mut current, &schemas, cancel, listen);
             }
         }
+    }
+
+    /// Ends work that was cut short: checks what was edited and asks the model to say where it stopped,
+    /// so the person never gets silence.
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_up(
+        &mut self,
+        stop: Stop,
+        unchecked: bool,
+        system: &str,
+        current: &mut Vec<Message>,
+        schemas: &[Value],
+        cancel: &Cancel,
+        listen: Listener,
+    ) -> Result<Answer, Error> {
+        let mut request = String::from("Stop here and do not call any more tools.");
+        if unchecked {
+            self.verify(cancel, listen)?;
+            if let Some(tests) = &self.report.verification {
+                let state = if tests.ok { "pass" } else { "still fail" };
+                request += &format!(" The project's tests {state} ({}).", tests.summary);
+            }
+        }
+        request += " In at most four sentences, in the user's language, say what you changed, what is still missing \
+                    and what you would try next.";
+        current.push(Message::user(request));
+        // The tools stay in the request: without them the server would have to read the whole prompt again.
+        let text = match self.next_turn(system, current, schemas, Some(false), cancel, listen) {
+            Ok(turn) => turn.content.trim().to_string(),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            // The work is already done, so a failure here only costs the explanation.
+            Err(_) => String::new(),
+        };
+        Ok(Answer { text, stop })
     }
 
     /// Kern's tools, plus those from outside while they fit in their share of the window.
@@ -309,8 +391,7 @@ impl Agent {
         }
     }
 
-    /// Returns the text for the model and whether a file changed.
-    fn run_tool(&mut self, call: &ToolCall, cancel: &Cancel, listen: Listener) -> (String, bool) {
+    fn run_tool(&mut self, call: &ToolCall, cancel: &Cancel, listen: Listener) -> Done {
         let target = target(call);
         listen(Event::ToolStarted { name: call.name.clone(), target: target.clone() });
         let started = Instant::now();
@@ -335,7 +416,7 @@ impl Agent {
             summary: result.summary,
             seconds: started.elapsed().as_secs_f64(),
         });
-        (result.text, changed)
+        Done { text: result.text, status: result.status, changed }
     }
 
     /// Runs the project's tests and returns what to tell the model when they fail.
