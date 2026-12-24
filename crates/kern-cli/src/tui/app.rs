@@ -1136,7 +1136,7 @@ fn model_items(models: &Models) -> Vec<Item> {
     if !found.iter().any(|item| item.recommended) {
         let get = Item {
             label: (t().get_model)(best.name),
-            detail: format!("{}{}", models::file_size(best.bytes), recommended(true)),
+            detail: format!("{} · {}{}", models::file_size(best.bytes), t().not_here, recommended(true)),
             action: Action::GetModel(best),
         };
         // Whoever already has one that fits can start with it.
