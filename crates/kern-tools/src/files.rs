@@ -148,6 +148,12 @@ pub fn replace_once(original: &str, old: &str, new: &str) -> Result<String, Stri
             }
         }
     }
+    // Without this hint a small model sends the same edit again and again.
+    if attempts.iter().any(|(_, new)| new.trim().len() > 10 && original.contains(new.as_str())) {
+        return Err("old_text was not found, but new_text is already in the file, so this edit was probably made \
+                    before. Go on to the next step"
+            .into());
+    }
     Err("old_text was not found. Read the file again and copy the exact text, including indentation".into())
 }
 
@@ -210,6 +216,7 @@ mod tests {
         assert!(replace_once("b b", "b", "c").unwrap_err().contains("2 places"));
         assert!(replace_once("a", "z", "c").unwrap_err().contains("not found"));
         assert!(replace_once("a", "", "c").is_err());
+        assert!(replace_once("    return n * 2\n", "return n * 3", "return n * 2").unwrap_err().contains("already"));
     }
 
     #[test]

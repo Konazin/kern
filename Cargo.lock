@@ -1032,6 +1032,7 @@ version = "0.1.0"
 dependencies = [
  "kern-llm",
  "kern-tools",
+ "regex",
  "serde_json",
  "tempfile",
 ]

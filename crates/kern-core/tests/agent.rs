@@ -122,10 +122,57 @@ fn a_model_that_cannot_fix_it_stops_and_reports_the_failure() {
 }
 
 #[test]
-fn a_repeated_call_stops_the_loop() {
-    let mut run = Run::new((0..9).map(|_| call("list_files", json!({}))).collect(), 8192);
-    assert_eq!(run.ask("x").unwrap().stop, Stop::Repeating);
-    assert_eq!(run.agent.report().stats.tool_rounds, 3);
+fn a_model_going_in_circles_is_told_and_then_stopped() {
+    let list = || call("list_files", json!({}));
+    let read = || call("read_file", json!({"path": "calc.py"}));
+    let (mut same, mut alternating) = (vec![], vec![]);
+    for _ in 0..5 {
+        same.push(list());
+        alternating.extend([list(), read()]);
+    }
+    for (mut replies, rounds) in [(same, 5), (alternating, 7)] {
+        replies.truncate(rounds);
+        replies.push(say("Faltou corrigir."));
+        let mut run = Run::new(replies, 8192);
+        let answer = run.ask("x").unwrap();
+        assert_eq!(answer, Answer { text: "Faltou corrigir.".into(), stop: Stop::Repeating });
+        assert_eq!((run.agent.report().stats.tool_rounds, run.calls_left()), (rounds, 0));
+        let seen = run.script.seen.lock().unwrap();
+        let warned = |n: usize| seen[n].last().unwrap().content.contains("already made this exact call");
+        assert!(!warned(2) && warned(rounds - 1));
+    }
+}
+
+#[test]
+fn the_warning_gives_the_model_a_way_out() {
+    let list = || call("list_files", json!({}));
+    let mut run = Run::new(vec![list(), list(), list(), edit("n * 3", "n * 2"), say("Corrigido.")], 8192);
+    assert_eq!(run.ask("x").unwrap(), Answer { text: "Corrigido.".into(), stop: Stop::Finished });
+    assert!(run.agent.report().verification.as_ref().unwrap().ok);
+}
+
+#[test]
+fn reading_again_after_each_edit_is_not_a_circle() {
+    let mut replies = Vec::new();
+    for n in 4..10 {
+        replies.push(call("read_file", json!({"path": "tests/test_calc.py"})));
+        replies.push(edit(&format!("n * {}", n - 1), &format!("n * {n}")));
+    }
+    replies.extend([edit("n * 9", "n * 2"), say("Pronto.")]);
+    assert_eq!(Run::new(replies, 8192).ask("x").unwrap().stop, Stop::Finished);
+}
+
+#[test]
+fn work_cut_short_still_checks_the_edits_and_answers() {
+    let mut replies = vec![edit("n * 3", "n * 4")];
+    replies.extend((0..5).map(|_| call("list_files", json!({}))));
+    replies.push(say("Os testes ainda falham."));
+    let mut run = Run::new(replies, 8192);
+    let answer = run.ask("x").unwrap();
+    assert_eq!(answer, Answer { text: "Os testes ainda falham.".into(), stop: Stop::Repeating });
+    assert!(!run.agent.report().verification.as_ref().unwrap().ok);
+    let seen = run.script.seen.lock().unwrap();
+    assert!(seen.last().unwrap().last().unwrap().content.contains("tests still fail"));
 }
 
 #[test]
