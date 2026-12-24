@@ -230,7 +230,7 @@ fn yes_share(reply: &Value) -> Option<f64> {
     };
     let (yes, no) = (share("yes"), share("no"));
     // A model that would rather say something else did not understand the question.
-    (yes + no >= 0.5).then(|| yes / (yes + no))
+    (yes + no >= 0.5).then_some(yes / (yes + no))
 }
 
 fn error_message(body: &str) -> String {
