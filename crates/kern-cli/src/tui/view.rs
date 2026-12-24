@@ -632,11 +632,11 @@ fn search(frame: &mut Frame, picker: &Picker, hits: &mut Vec<(Rect, Hit)>) {
         cell.set_fg(LINE).set_bg(BG);
     }
     let found = picker.found();
-    let gaps = picker.kind == Kind::Commands && picker.query.is_empty() && area.height >= 26;
+    let gaps = picker.kind == Kind::Commands && picker.query.is_empty() && area.height >= 27;
     // Places of the blank lines between groups of commands.
     let gap_before = |i: usize| gaps && matches!(i, 2 | 5 | 9 | 11);
     let lines = found.len().max(1) + if gaps { 4 } else { 0 };
-    let height = (lines as u16 + 6).min(area.height - 2).min(24);
+    let height = (lines as u16 + 6).min(area.height - 2).min(25);
     let width = 76.min(area.width - 4);
     let popup = Rect::new((area.width - width) / 2, (area.height - height) / 2, width, height);
     let mut block = Box::bordered()

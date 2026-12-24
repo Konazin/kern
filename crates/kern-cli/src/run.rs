@@ -18,6 +18,7 @@ use crate::approve::{self, Commands, Rules};
 use crate::config::{self, Config};
 use crate::explain::{describe, explain, explain_model};
 use crate::language::{ENGLISH, t};
+use crate::models::Models;
 
 /// The work was done, but the project's tests fail.
 const UNVERIFIED: u8 = 2;
@@ -95,8 +96,9 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     })
     .map_err(|error| error.to_string())?;
 
+    let models = Models::new(config, &data);
     // Kept until the end: dropping it stops the model.
-    let server = match config.server.options(&data) {
+    let server = match models.options() {
         Some(server) => {
             if !options.quiet {
                 eprintln!("{}", t().opening_model);
@@ -105,7 +107,7 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
         }
         None => None,
     };
-    let backend = HttpBackend::new(server.as_ref().map_or(config.url(), LocalServer::url));
+    let backend = HttpBackend::new(server.as_ref().map_or(models.url(), LocalServer::url));
 
     let mut agent = Agent::new(Arc::new(backend), tools, settings);
     let started = Instant::now();
