@@ -304,6 +304,7 @@ pub struct Texts {
     pub updated: With,
     pub no_version: With,
     pub wrong_version: &'static str,
+    pub not_opened: With,
     /// `--help`, by subcommand and option. English is written next to the options themselves.
     pub help: &'static [(&'static str, &'static str)],
 }
@@ -573,6 +574,11 @@ pub static ENGLISH: Texts = Texts {
     updated: |version| format!("Done. Kern {version} is ready."),
     no_version: |error| format!("could not get the latest version: {error}"),
     wrong_version: "what came is not the expected file, so nothing changed",
+    not_opened: |reason| {
+        format!(
+            "llama-server could not open this model: {reason}\nIt may need a newer or special llama.cpp, or more memory. `/model` picks another one"
+        )
+    },
     help: &[],
 };
 
@@ -846,6 +852,11 @@ pub static PORTUGUESE: Texts = Texts {
     updated: |version| format!("Pronto. O Kern {version} está instalado."),
     no_version: |error| format!("não deu para baixar a versão mais nova: {error}"),
     wrong_version: "o que veio não é o arquivo esperado, então nada mudou",
+    not_opened: |reason| {
+        format!(
+            "o llama-server não conseguiu abrir este modelo: {reason}\nEle pode pedir um llama.cpp mais novo ou especial, ou mais memória. `/modelo` escolhe outro"
+        )
+    },
     help: &[
         ("", "Agente de código para modelos locais. Sem comando, abre a interface"),
         ("/project", "Pasta do projeto"),
@@ -1142,6 +1153,11 @@ pub static SPANISH: Texts = Texts {
     updated: |version| format!("Listo. Kern {version} está instalado."),
     no_version: |error| format!("no se pudo obtener la versión más nueva: {error}"),
     wrong_version: "lo que llegó no es el archivo esperado, así que nada cambió",
+    not_opened: |reason| {
+        format!(
+            "llama-server no pudo abrir este modelo: {reason}\nPuede necesitar un llama.cpp más nuevo o especial, o más memoria. `/modelo` elige otro"
+        )
+    },
     help: &[
         ("", "Agente de código para modelos locales. Sin comando, abre la interfaz"),
         ("/project", "Carpeta del proyecto"),
