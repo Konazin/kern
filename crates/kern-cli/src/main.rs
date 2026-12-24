@@ -3,6 +3,7 @@ mod config;
 mod demo;
 mod explain;
 mod language;
+mod models;
 mod projects;
 mod run;
 mod sessions;
@@ -17,6 +18,7 @@ use kern_tools::{Journal, Workspace};
 
 use crate::config::Config;
 use crate::language::{Language, t};
+use crate::models::Models;
 
 /// Coding agent for local models. Without a command, opens the interface
 #[derive(Parser)]
@@ -99,10 +101,19 @@ fn status(config: &Config) -> Result<ExitCode, String> {
     let texts = t();
     let line = |name: &str, value: &str| println!("{:<14}{value}", format!("{name}:"));
     line(texts.status_config, &config::file()?.display().to_string());
-    if let Some(model) = &config.server.model {
-        let found = model.is_file();
+    let models = Models::new(config, &config::data_folder()?);
+    let machine = models.machine();
+    line(texts.status_computer, &models::computer(machine));
+    let best = models::recommend(machine);
+    line(texts.status_advice, &format!("{} ({})", best.name, best.page));
+    if !machine.server {
+        line("llama-server", texts.no_server);
+    }
+    if let Some(options) = models.options() {
+        let found = options.model.is_file();
         let state = if found { texts.opens_by_itself } else { texts.file_not_found };
-        line(texts.status_model, &format!("{} ({state})", model.display()));
+        line(texts.status_model, &format!("{} ({state})", options.model.display()));
+        line(texts.status_context, &format!("{} tokens", options.context));
         return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     let backend = HttpBackend::new(config.url());

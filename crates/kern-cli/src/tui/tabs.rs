@@ -14,6 +14,7 @@ use super::app::{About, App, Info, Wish, Work};
 use super::turns::{Place, SharedModel, Turns};
 use super::worker::{self, Gate, News, Prepare, Rules};
 use crate::language::t;
+use crate::models::Models;
 use crate::projects;
 use crate::sessions::Store;
 
@@ -30,6 +31,8 @@ pub struct Shared {
     /// Tools from outside Kern.
     pub external: Vec<Arc<dyn ExternalTool>>,
     pub about: About,
+    /// `None` when there is nothing to choose, as in the demo.
+    pub models: Option<Arc<Models>>,
     /// Gets the model ready. Called before each request.
     pub prepare: Prepare,
 }
@@ -126,6 +129,7 @@ impl Tabs {
             root,
             about: shared.about.clone(),
             data: shared.data.clone(),
+            models: shared.models.clone(),
             look: watch_git(workspace.clone(), sender),
         };
         let store = Store::open(&shared.data, &workspace);

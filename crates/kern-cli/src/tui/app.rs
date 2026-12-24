@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kern_core::{Answer, Error, Event, Stop};
-use kern_llm::Cancel;
+use kern_llm::{Cancel, Machine, ModelFile, Place};
 use kern_tools::{Approval, Decision, RepositoryState, Status, Workspace, command_words, needs_person};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -20,6 +20,7 @@ use super::worker::{Job, News, Rules};
 use crate::config::data_folder;
 use crate::explain::{describe, explain};
 use crate::language::{Language, t};
+use crate::models::{self, Models, Suggestion};
 use crate::projects;
 use crate::sessions::{Session, Store, age, now};
 
@@ -47,6 +48,13 @@ pub enum Action {
     Test,
     Diff,
     Status,
+    /// The list of models.
+    Models,
+    UseModel(PathBuf),
+    /// How to get a model that is not here yet.
+    GetModel(&'static Suggestion),
+    FindModelFolder,
+    ModelFolder(PathBuf),
     Projects,
     OpenTab(PathBuf),
     CloseTab,
@@ -58,7 +66,7 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 14] = [
+pub const COMMANDS: [(Action, &str); 15] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Plan, "Shift+Tab"),
@@ -70,6 +78,7 @@ pub const COMMANDS: [(Action, &str); 14] = [
     (Action::Compact, ""),
     (Action::Projects, "Ctrl+R"),
     (Action::CloseTab, ""),
+    (Action::Models, ""),
     (Action::Status, ""),
     (Action::Languages, ""),
     (Action::Quit, "Ctrl+C"),
@@ -179,6 +188,8 @@ pub struct Info {
     pub about: About,
     /// Where the projects already used are remembered.
     pub data: PathBuf,
+    /// `None` when there is nothing to choose.
+    pub models: Option<Arc<Models>>,
     /// Asks for a new look at git.
     pub look: Sender<()>,
 }
@@ -494,7 +505,7 @@ impl App {
             // Erasing past the start closes it, as if the `/` had been erased.
             KeyCode::Backspace if picker.query.is_empty() => self.picker = None,
             KeyCode::Backspace => picker.erase(),
-            KeyCode::Tab if picker.kind == Kind::Projects => picker.complete(),
+            KeyCode::Tab if matches!(picker.kind, Kind::Projects | Kind::ModelFolder) => picker.complete(),
             KeyCode::Enter | KeyCode::Tab => return self.pick(),
             KeyCode::Char(letter) if !ctrl => picker.write(letter.encode_utf8(&mut [0; 4])),
             _ => return,
@@ -504,14 +515,21 @@ impl App {
 
     /// Keeps the list of projects in step with what is being written.
     fn suggest(&mut self) {
-        let Some(picker) = self.picker.as_ref().filter(|picker| picker.kind == Kind::Projects) else { return };
+        let Some(picker) = &self.picker else { return };
+        let action = match picker.kind {
+            Kind::Projects => Action::OpenTab,
+            Kind::ModelFolder => Action::ModelFolder,
+            _ => return,
+        };
         let path = projects::is_path(&picker.query);
         if !path && !picker.lists_paths {
             return;
         }
-        let item = |(label, path)| Item { label, detail: String::new(), action: Action::OpenTab(path) };
+        let item = |(label, path)| Item { label, detail: String::new(), action: action(path) };
         let items = if path {
             projects::complete(&picker.query).into_iter().map(item).collect()
+        } else if picker.kind == Kind::ModelFolder {
+            Vec::new()
         } else {
             self.known_projects()
         };
@@ -666,8 +684,21 @@ impl App {
         } else if self.busy() {
             // Only one can wait, so a second one joins it.
             self.queued = Some(self.queued.take().map_or(text.clone(), |before| format!("{before}\n{text}")));
+        } else if self.info.models.as_ref().is_some_and(|models| models.missing()) {
+            // The message waits in the box while the person picks.
+            self.editor.insert(&text);
+            self.act(Action::Models);
+            self.tell(t().choose_first);
         } else {
             self.ask(text);
+        }
+    }
+
+    /// Starts by the choice of a model when there is none.
+    pub fn welcome(&mut self) {
+        if self.info.models.as_ref().is_some_and(|models| models.missing()) {
+            self.act(Action::Models);
+            self.tell(t().choose_first);
         }
     }
 
@@ -760,6 +791,35 @@ impl App {
                 let (_, details) = (self.info.about)();
                 self.add(Block::Note(details));
             }
+            Action::Models => match self.info.models.clone() {
+                Some(models) => self.picker = Some(Picker::new(Kind::Models, model_items(&models))),
+                None => self.act(Action::Status),
+            },
+            Action::UseModel(path) => self.use_model(&path),
+            Action::GetModel(model) => {
+                let Some(models) = &self.info.models else { return };
+                let folder = projects::shown(&models.home());
+                let mut text = (t().how_to_get)(model.file, &models::file_size(model.bytes), model.page, &folder);
+                if !models.machine().server {
+                    text += &format!("\n{}", t().no_server);
+                }
+                self.add(Block::Note(text));
+            }
+            Action::FindModelFolder => {
+                let mut picker = Picker::new(Kind::ModelFolder, Vec::new());
+                picker.write(&format!("~{}", std::path::MAIN_SEPARATOR));
+                self.picker = Some(picker);
+                self.suggest();
+            }
+            Action::ModelFolder(path) => {
+                let Some(models) = &self.info.models else { return };
+                let count = models.add_folder(&path);
+                if count == 0 {
+                    self.act(Action::FindModelFolder);
+                    return self.tell((t().no_models_in)(&projects::shown(&path)));
+                }
+                self.act(Action::Models);
+            }
             Action::Diff => {
                 let changes = |entry: &Entry| matches!(entry.block, Block::Step { diff: Some(_), .. });
                 match self.entries.iter().rposition(changes) {
@@ -791,6 +851,27 @@ impl App {
                 self.stop();
                 self.quit = true;
             }
+        }
+    }
+
+    fn use_model(&mut self, path: &Path) {
+        let Some(models) = self.info.models.clone() else { return };
+        let Some(model) = ModelFile::read(path) else { return self.tell(t().file_not_found) };
+        let machine = models.machine();
+        let plan = machine.plan(&model);
+        if plan.place == Place::TooBig {
+            let needed = Machine::needed(model.size, model.cache, plan.context);
+            return self.tell((t().does_not_fit)(&models::file_size(needed)));
+        }
+        if let Err(error) = models.choose(path) {
+            self.tell((t().not_saved)(&error.to_string()));
+        } else {
+            let context = models.options().map_or(plan.context, |options| options.context);
+            self.tell((t().model_chosen)(&model.name(), context));
+        }
+        self.context = None;
+        if !machine.server {
+            self.add(Block::Note(t().no_server.into()));
         }
     }
 
@@ -1035,6 +1116,36 @@ impl App {
     }
 }
 
+/// The models of this computer, then the ones worth getting.
+fn model_items(models: &Models) -> Vec<Item> {
+    let (found, chosen) = (models.find(), models.chosen());
+    let recommended = |yes: bool| if yes { format!(" · {}", t().recommended) } else { String::new() };
+    let mut items: Vec<Item> = found
+        .iter()
+        .map(|item| {
+            let mark = if chosen.as_ref() == Some(&item.model.path) { "● " } else { "" };
+            let size = models::file_size(item.model.size);
+            Item {
+                label: format!("{mark}{}", item.model.name()),
+                detail: format!("{size} · {}{}", models::place(item.place), recommended(item.recommended)),
+                action: Action::UseModel(item.model.path.clone()),
+            }
+        })
+        .collect();
+    let best = models::recommend(models.machine());
+    if !found.iter().any(|item| item.recommended) {
+        let get = Item {
+            label: (t().get_model)(best.name),
+            detail: format!("{}{}", models::file_size(best.bytes), recommended(true)),
+            action: Action::GetModel(best),
+        };
+        // Whoever already has one that fits can start with it.
+        items.insert(found.iter().filter(|item| item.place < Place::Tight).count(), get);
+    }
+    items.push(Item { label: t().other_folder.into(), detail: String::new(), action: Action::FindModelFolder });
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{self, Receiver};
@@ -1051,6 +1162,7 @@ mod tests {
             look: mpsc::channel().0,
             about: Arc::new(Default::default),
             data: folder.path().into(),
+            models: None,
         };
         let store = Store::open(folder.path(), &workspace);
         let (jobs, received) = mpsc::channel();

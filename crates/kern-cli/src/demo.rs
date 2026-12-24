@@ -50,6 +50,7 @@ pub fn run(config: &Config) -> Result<ExitCode, String> {
         settings: kern_core::Config::default(),
         about: Arc::new(move || (d().name.into(), (d().details)(&shown))),
         prepare: Arc::new(|_| Ok(())),
+        models: None,
     };
     tui::run(shared, &project, config.mouse)
 }

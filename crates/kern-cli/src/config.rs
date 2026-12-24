@@ -2,10 +2,9 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use directories::ProjectDirs;
-use kern_llm::ServerOptions;
 use serde::Deserialize;
 
 use crate::language::t;
@@ -30,32 +29,19 @@ impl Default for Config {
     }
 }
 
-/// With a model set, Kern starts and stops `llama-server` by itself.
-#[derive(Debug, Deserialize)]
+/// How to start `llama-server`. What is not here, Kern decides by itself.
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
     pub model: Option<PathBuf>,
     pub binary: PathBuf,
-    pub context: usize,
+    pub context: Option<usize>,
     pub args: Vec<String>,
 }
 
 impl Default for Server {
     fn default() -> Self {
-        Self { model: None, binary: "llama-server".into(), context: 8192, args: Vec::new() }
-    }
-}
-
-impl Server {
-    /// How to start the server, or `None` when the person starts it.
-    pub fn options(&self, data: &Path) -> Option<ServerOptions> {
-        Some(ServerOptions {
-            binary: self.binary.clone(),
-            model: self.model.clone()?,
-            context: self.context,
-            args: self.args.clone(),
-            log: data.join("llama-server.log"),
-        })
+        Self { model: None, binary: "llama-server".into(), context: None, args: Vec::new() }
     }
 }
 

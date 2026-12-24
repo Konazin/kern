@@ -12,6 +12,8 @@ pub enum Kind {
     Files,
     Languages,
     Projects,
+    Models,
+    ModelFolder,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +46,8 @@ impl Picker {
             Kind::Files => t().find_file,
             Kind::Languages => t().find_language,
             Kind::Projects => t().find_project,
+            Kind::Models => t().find_model,
+            Kind::ModelFolder => t().find_model_folder,
         }
     }
 
@@ -67,7 +71,7 @@ impl Picker {
     /// Goes into the chosen folder, as Tab does in a shell.
     pub fn complete(&mut self) {
         let Some(item) = self.found().get(self.selected).map(|item| (*item).clone()) else { return };
-        if let Action::OpenTab(path) = &item.action {
+        if let Action::OpenTab(path) | Action::ModelFolder(path) = &item.action {
             let written = if self.lists_paths { item.label } else { crate::projects::shown(path) };
             self.query = format!("{}{MAIN_SEPARATOR}", written.trim_end_matches(['/', MAIN_SEPARATOR]));
             self.selected = 0;

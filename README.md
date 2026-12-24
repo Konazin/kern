@@ -80,7 +80,21 @@ Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interr
 
 ## Configurar
 
-`kern status` mostra onde fica o `config.toml`. Tudo é opcional:
+Na primeira vez, o Kern mostra os modelos GGUF que achou no computador e diz se cada um cabe na placa de vídeo ou na RAM. Ele também recomenda um para baixar. Depois, `/modelo` troca quando você quiser, e a escolha fica guardada. O `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), precisa estar instalado.
+
+O contexto e o uso da placa saem do tamanho do modelo e da memória do computador. As recomendações seguem esta tabela, com 3 GB ou mais de RAM livres para o resto do sistema:
+
+| Computador | Recomendado | Arquivo |
+| --- | --- | --- |
+| Até uns 6 GB de RAM, sem placa | Qwen3.5 2B | 1,3 GB |
+| 8 a 16 GB de RAM, sem placa | Qwen3.5 4B | 3,0 GB |
+| Placa de 4 a 6 GB | Qwen3.5 4B | 3,0 GB |
+| Placa de 8 a 12 GB | Qwen3.5 9B | 6,2 GB |
+| 32 GB de RAM, ou placa de 16 GB ou mais | Qwen3.6 35B A3B | 20,5 GB |
+
+Só o 4B foi medido com o Kern até agora. Os outros saem do tamanho e do que os autores publicam.
+
+`kern status` mostra o que ele viu do seu computador e onde fica o `config.toml`. Tudo ali é opcional e vale mais que as escolhas do Kern:
 
 ```toml
 max_output = 2048
@@ -89,7 +103,7 @@ thinking = false
 # Desligado, o terminal volta a cuidar do mouse e a selecionar texto sem Shift.
 mouse = true
 
-# Com um modelo aqui, o Kern abre e fecha o llama-server sozinho.
+# Sem isto, valem o modelo escolhido em /modelo e o que o Kern calculou.
 [server]
 model = "/caminho/modelo.gguf"
 context = 8192

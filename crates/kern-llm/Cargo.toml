@@ -11,3 +11,9 @@ serde_json.workspace = true
 regex.workspace = true
 # The model server is on this machine, so TLS stays out of the binary.
 ureq = { version = "3", default-features = false, features = ["json"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+tempfile.workspace = true
