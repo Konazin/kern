@@ -1,6 +1,6 @@
 //! Starts `llama-server` for one model and stops it when Kern is done.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -85,11 +85,9 @@ impl LocalServer {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            if let Ok(Some(status)) = server.child.try_wait() {
-                return Err(Error::Unreachable(format!(
-                    "llama-server stopped while loading ({status}); see {}",
-                    options.log.display()
-                )));
+            if let Ok(Some(_)) = server.child.try_wait() {
+                let reason = fs::read(&options.log).ok().and_then(|log| why(&String::from_utf8_lossy(&log)));
+                return Err(Error::NotOpened { reason, log: options.log.clone() });
             }
             if started.elapsed() > LOAD_TIMEOUT {
                 return Err(Error::Unreachable("the model took more than 5 minutes to load".into()));
@@ -109,6 +107,17 @@ impl Drop for LocalServer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The reason in the server's log. It repeats the same error at each level, and the first one says the most.
+fn why(log: &str) -> Option<String> {
+    const MARKS: [&str; 3] = ["error loading model: ", "unable to allocate ", "error: "];
+    MARKS.iter().find_map(|mark| {
+        let (start, _) = log.match_indices(mark).next()?;
+        let from = if mark.starts_with("unable") { start } else { start + mark.len() };
+        let line = log[from..].lines().next()?.trim();
+        (!line.is_empty()).then(|| line.chars().take(200).collect())
+    })
 }
 
 fn free_port() -> io::Result<u16> {
@@ -132,6 +141,16 @@ mod tests {
         let command = command(&options, 8099);
         assert!(command.get_envs().any(|(name, value)| name == KEEP_MODEL_ON_CARD && value == Some("1".as_ref())));
         assert_eq!(command.get_args().last(), Some("99".as_ref()));
+    }
+
+    #[test]
+    fn the_log_says_why_a_model_does_not_open() {
+        let log = "0.00 I srv load_model: loading model 'x.gguf'\n\
+                   0.21 E llama_model_load: error loading model: unknown model architecture: 'new'\n\
+                   0.21 E llama_model_load_from_file_impl: failed to load model\n";
+        assert_eq!(why(log).unwrap(), "unknown model architecture: 'new'");
+        assert_eq!(why("ggml: unable to allocate Vulkan0 buffer\n").unwrap(), "unable to allocate Vulkan0 buffer");
+        assert_eq!(why("nothing useful"), None);
     }
 
     #[test]

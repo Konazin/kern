@@ -8,6 +8,7 @@ mod server;
 mod text;
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -164,6 +165,12 @@ pub enum Error {
     Cancelled,
     /// Nothing is answering at the address.
     Unreachable(String),
+    /// `llama-server` started, but could not open the model.
+    NotOpened {
+        /// What it said, when the log tells.
+        reason: Option<String>,
+        log: PathBuf,
+    },
     /// The server answered with an error status.
     Server {
         status: u16,
@@ -178,6 +185,12 @@ impl fmt::Display for Error {
         match self {
             Self::Cancelled => write!(f, "cancelled"),
             Self::Unreachable(detail) => write!(f, "the model server is not answering ({detail})"),
+            Self::NotOpened { reason: Some(reason), .. } => {
+                write!(f, "llama-server could not open the model: {reason}")
+            }
+            Self::NotOpened { reason: None, log } => {
+                write!(f, "llama-server could not open the model; see {}", log.display())
+            }
             Self::Server { status, message } => write!(f, "the model server answered {status}: {message}"),
             Self::Broken(detail) => write!(f, "the reply was interrupted ({detail})"),
         }
