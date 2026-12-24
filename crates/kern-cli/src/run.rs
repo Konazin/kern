@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::approve::{self, Commands, Rules};
 use crate::config::{self, Config};
 use crate::explain::{describe, explain, explain_model};
+use crate::extras::Catalog;
 use crate::language::{ENGLISH, t};
 use crate::models::Models;
 
@@ -41,6 +42,9 @@ pub struct Options {
     /// Approves exactly this command (can be repeated)
     #[arg(long, value_name = "COMMAND")]
     allow_command: Vec<String>,
+    /// Allows this tool of an MCP server, with any arguments (can be repeated)
+    #[arg(long, value_name = "NAME")]
+    allow_tool: Vec<String>,
     /// Allows committing
     #[arg(long, requires = "write")]
     allow_commit: bool,
@@ -77,11 +81,14 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
         only: options.only.clone(),
         commands: options.commands,
         allowed: options.allow_command.clone(),
+        tools: options.allow_tool.clone(),
         commit: options.allow_commit,
         denied: Mutex::default(),
     });
     let access = if options.write { Access::Full } else { Access::Read };
     let mut tools = Toolbox::new(project, &data, access, rules.clone()).map_err(|error| error.to_string())?;
+    tools.set_extras(Catalog::new(config, &data, Vec::new()).open(tools.workspace().root()));
+    tools.set_sandbox(config.sandbox(&data)?);
     if options.no_verify {
         tools.set_verify_command(None);
     }
@@ -166,7 +173,7 @@ fn show(event: &Event) {
         }
         Event::VerifySkipped => eprintln!("  {}", texts.did_not_run),
         Event::Compacted { before, after } => eprintln!("{}", (texts.context_shortened)(*before, *after)),
-        Event::ToolsLeftOut(names) => eprintln!("{}", (texts.tools_left_out)(&names.join(", "))),
+        Event::ExtraFailed { name, error } => eprintln!("{}", (texts.extra_failed)(name, error)),
         Event::Thinking { .. } | Event::Text(_) | Event::TextReplaced(_) => {}
     }
 }
@@ -183,6 +190,7 @@ fn print_answer(result: &Result<Answer, Error>, report: &Report, denied: &[Appro
                 Stop::Finished => {}
                 Stop::RoundLimit => warn(texts.round_limit),
                 Stop::Repeating => warn(texts.repeating),
+                Stop::Refused => warn(texts.refused_a_lot),
                 Stop::CutOff => warn(texts.cut_off),
             }
         }
@@ -212,6 +220,7 @@ fn as_json(result: &Result<Answer, Error>, report: &Report, denied: &[Approval],
         Stop::Finished => "finished",
         Stop::RoundLimit => "round_limit",
         Stop::Repeating => "repeating",
+        Stop::Refused => "refused",
         Stop::CutOff => "cut_off",
     });
     // Scripts read this, so it does not change with the person's language.

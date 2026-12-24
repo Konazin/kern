@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use kern_llm::Cancel;
 
-use crate::process::{self, Limits, Output};
+use crate::process::{self, Limits, Output, Place};
 use crate::workspace::Workspace;
 
 /// Options placed before the action; they win over the repository's own config.
@@ -37,7 +37,8 @@ fn run_up_to(output: usize, workspace: &Workspace, args: &[&str], hooks: bool, t
     argv.extend(args);
     let argv: Vec<String> = argv.into_iter().map(String::from).collect();
     let limits = Limits { timeout: Duration::from_secs(timeout), output };
-    process::run(&argv, workspace.root(), &ENVIRONMENT, &limits, &Cancel::default()).map_err(|e| e.to_string())
+    process::run(&argv, workspace.root(), &Place::Free, &ENVIRONMENT, &limits, &Cancel::default())
+        .map_err(|e| e.to_string())
 }
 
 /// Where a repository stands. The counts are of files, and of commits for `ahead` and `behind`.

@@ -1,0 +1,60 @@
+# Uma tag vX.Y.Z compila as versões e deixa um rascunho em Releases. Ninguém baixa nada até alguém publicar.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, file: kern-linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, file: kern-linux-aarch64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, file: kern-windows-x86_64.exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      # O exe do Windows não depende de instalar o Visual C++.
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: A tag é a versão do Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - run: cargo test --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: |
+          mkdir out
+          cp target/${{ matrix.target }}/release/kern${{ matrix.os == 'windows-latest' && '.exe' || '' }} out/${{ matrix.file }}
+          out/${{ matrix.file }} --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: out/
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - run: |
+          cd out
+          echo "${GITHUB_REF_NAME#v}" > VERSION
+          sha256sum kern-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Kern ${GITHUB_REF_NAME#v}" --generate-notes *
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -30,8 +30,9 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 
 pub use self::tabs::Shared;
-use self::tabs::Tabs;
+use self::tabs::{MakeSandbox, Tabs};
 use crate::config::{self, Config};
+use crate::extras::Catalog;
 use crate::language::t;
 use crate::models::Models;
 
@@ -53,22 +54,29 @@ pub fn open(project: &Path, config: &Config) -> Result<ExitCode, String> {
     settings.thinking = config.thinking.or(settings.thinking);
     let (models, file) = (Arc::new(Models::new(config, &data)), config::file()?);
     let described = models.clone();
+    let held = config.sandbox_state();
     let about = Arc::new(move || {
         let (name, source) = described.about();
-        (name, format!("{source}\n{}", (t().config_at)(&file.display().to_string())))
+        (name, format!("{source}\n{held}\n{}", (t().config_at)(&file.display().to_string())))
     });
     let lazy = Arc::new(LazyModel::new(models.clone()));
     let shared = Shared {
-        data,
         model: lazy.clone(),
         settings,
         cut: config.cut(),
-        external: Vec::new(),
+        sandbox: sandbox(config, &data),
+        extras: Arc::new(Catalog::new(config, &data, Vec::new())),
         about,
         models: Some(models),
         prepare: Arc::new(move |cancel| lazy.prepare(cancel)),
+        data,
     };
     run(shared, project, config.mouse)
+}
+
+pub fn sandbox(config: &Config, data: &Path) -> MakeSandbox {
+    let (config, data) = (config.clone(), data.to_path_buf());
+    Box::new(move || config.sandbox(&data))
 }
 
 pub fn run(shared: Shared, project: &Path, mouse: bool) -> Result<ExitCode, String> {

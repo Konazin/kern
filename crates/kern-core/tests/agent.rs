@@ -256,16 +256,12 @@ impl ExternalTool for Outside {
 #[test]
 fn outside_tools_never_take_more_than_their_share() {
     let mut run = Run::new(vec![say("um"), say("dois")], 4096);
-    // The share is 614 tokens, so only one of the long ones fits.
-    for (name, words) in [("short", 10), ("long", 200), ("longer", 300), ("last", 10)] {
-        let tool = Outside { name, description: "palavra ".repeat(words) };
-        run.agent.tools().add_external(Arc::new(tool)).unwrap();
+    run.ask("oi").unwrap();
+    let before = run.script.tools.lock().unwrap().len();
+    for name in ["one", "two", "three"] {
+        run.agent.tools().extras().add(Arc::new(Outside { name, description: "palavra ".repeat(300) }));
     }
     run.ask("oi").unwrap();
-    run.ask("oi").unwrap();
     let sent = run.script.tools.lock().unwrap().clone();
-    assert!(sent.contains(&"read_file".to_string()));
-    assert_eq!(sent[sent.len() - 3..], ["short", "long", "last"]);
-    let told: Vec<_> = run.events.iter().filter(|event| matches!(event, Event::ToolsLeftOut(_))).collect();
-    assert_eq!(told, [&Event::ToolsLeftOut(vec!["longer".into()])], "once, not on every request");
+    assert_eq!(sent[before..], ["load_extra", "use_extra"], "however many there are");
 }

@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use self::texts::d;
 use crate::config::{self, Config};
+use crate::extras::Catalog;
 use crate::language::Language;
 use crate::sessions::{Session, Store, now};
 use crate::tui::{self, Shared};
@@ -44,14 +45,15 @@ pub fn run(config: &Config) -> Result<ExitCode, String> {
     prepare(&data, &folder, &project).map_err(|error| format!("{}: {error}", data.display()))?;
     let shown = folder.display().to_string();
     let shared = Shared {
-        data,
         model: Arc::new(Script),
-        external: vec![Arc::new(Weather)],
+        sandbox: tui::sandbox(config, &data),
+        extras: Arc::new(Catalog::new(&Config::default(), &data, vec![Arc::new(Weather)])),
         settings: kern_core::Config::default(),
         cut: config.cut(),
         about: Arc::new(move || (d().name.into(), (d().details)(&shown))),
         prepare: Arc::new(|_| Ok(())),
         models: None,
+        data,
     };
     tui::run(shared, &project, config.mouse)
 }
@@ -299,7 +301,11 @@ impl Script {
         }
         if has(WEATHER) {
             return match results.len() {
-                0 => Reply::Use("", vec![("weather", json!({"city": "Fortaleza"}))]),
+                0 => Reply::Use("", vec![("load_extra", json!({"name": "weather"}))]),
+                1 => {
+                    let arguments = json!({"name": "weather", "arguments": {"city": "Fortaleza"}});
+                    Reply::Use("", vec![("use_extra", arguments)])
+                }
                 _ => Reply::Say((texts.weather_said)(last)),
             };
         }

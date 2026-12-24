@@ -6,6 +6,8 @@ use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf};
 use directories::BaseDirs;
 
 const FILE: &str = "projects";
+/// The latest group of tabs, each with its conversation.
+const TABS: &str = "tabs";
 /// Projects remembered from other days.
 const REMEMBERED: usize = 20;
 /// Folders listed at once.
@@ -69,6 +71,20 @@ pub fn remember(data: &Path, project: &Path) {
     let _ = fs::write(data.join(FILE), lines.join("\n"));
 }
 
+/// Each project that was open with others, and its conversation.
+pub fn last_tabs(data: &Path) -> Vec<(PathBuf, Option<u64>)> {
+    let text = fs::read_to_string(data.join(TABS)).unwrap_or_default();
+    let tabs = text.lines().filter_map(|line| line.split_once(' '));
+    tabs.map(|(id, path)| (PathBuf::from(path), id.parse().ok())).filter(|(path, _)| path.is_dir()).collect()
+}
+
+pub fn save_tabs(data: &Path, tabs: &[(PathBuf, Option<u64>)]) {
+    let line = |(path, id): &(PathBuf, Option<u64>)| {
+        format!("{} {}\n", id.map_or("-".into(), |id| id.to_string()), path.display())
+    };
+    let _ = fs::write(data.join(TABS), tabs.iter().map(line).collect::<String>());
+}
+
 fn folders(parent: &Path, hidden: bool) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(parent) else { return Vec::new() };
     let visible = |path: &PathBuf| hidden || !name(path).starts_with('.');
@@ -128,6 +144,16 @@ mod tests {
         remember(folder.path(), &b);
         remember(folder.path(), &c);
         assert_eq!(suggestions(folder.path(), &a), [c, b]);
+    }
+
+    #[test]
+    fn the_tabs_of_last_time_come_back_while_their_folders_exist() {
+        let folder = tempfile::tempdir().unwrap();
+        let with_space = folder.path().join("my shop");
+        fs::create_dir(&with_space).unwrap();
+        let tabs = [(with_space, Some(7)), (folder.path().to_path_buf(), None)];
+        save_tabs(folder.path(), &[tabs[0].clone(), (folder.path().join("gone"), None), tabs[1].clone()]);
+        assert_eq!(last_tabs(folder.path()), tabs);
     }
 
     #[test]

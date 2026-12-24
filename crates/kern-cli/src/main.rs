@@ -3,6 +3,7 @@ mod config;
 mod demo;
 mod download;
 mod explain;
+mod extras;
 mod judge;
 mod language;
 mod models;
@@ -10,15 +11,17 @@ mod projects;
 mod run;
 mod sessions;
 mod tui;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use kern_llm::{Backend, HttpBackend};
-use kern_tools::{Journal, Workspace};
+use kern_tools::{Extra, Journal, Workspace};
 
 use crate::config::Config;
+use crate::extras::Catalog;
 use crate::language::{Language, t};
 use crate::models::Models;
 
@@ -44,6 +47,8 @@ enum Command {
     Undo,
     /// Shows whether the model is ready and what the settings are
     Status,
+    /// Installs the latest version of Kern
+    Update,
     /// Opens the interface on a made-up project, with ready answers in place of the model
     Demo,
 }
@@ -63,7 +68,8 @@ fn main() -> ExitCode {
             None => tui::open(&cli.project, &config),
             Some(Command::Run(options)) => run::run(&cli.project, &config, &options),
             Some(Command::Undo) => undo(&cli.project),
-            Some(Command::Status) => status(&config),
+            Some(Command::Status) => status(&cli.project, &config),
+            Some(Command::Update) => update::run(),
             Some(Command::Demo) => demo::run(&config),
         }
     });
@@ -99,11 +105,22 @@ fn undo(project: &Path) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn status(config: &Config) -> Result<ExitCode, String> {
+fn status(project: &Path, config: &Config) -> Result<ExitCode, String> {
     let texts = t();
     let line = |name: &str, value: &str| println!("{:<14}{value}", format!("{name}:"));
     line(texts.status_config, &config::file()?.display().to_string());
-    let models = Models::new(config, &config::data_folder()?);
+    line("sandbox", config.sandbox_state());
+    let data = config::data_folder()?;
+    let catalog = Catalog::new(config, &data, Vec::new());
+    for extra in catalog.list(project) {
+        let state = if catalog.is_on(&extra) { "" } else { texts.extra_off };
+        match &extra {
+            Extra::Skill { name, .. } => line("skill", &format!("{name}{state}")),
+            Extra::Server { name, tools: 0 } => line("mcp", &format!("{name}{state}")),
+            Extra::Server { name, tools } => line("mcp", &format!("{name}, {}{state}", (texts.tools)(*tools))),
+        }
+    }
+    let models = Models::new(config, &data);
     let machine = models.machine();
     line(texts.status_computer, &models::computer(machine));
     let best = models::recommend(machine);

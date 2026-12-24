@@ -98,6 +98,55 @@ const GIT_ASK: &[&str] = &[
 ];
 const GIT_READ: &[&str] = &["status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "shortlog", "describe"];
 
+/// Their whole point is outside the project: another computer, an account, the system's services.
+const OUTSIDE: &[&str] = &[
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "gh",
+    "docker",
+    "podman",
+    "kubectl",
+    "helm",
+    "terraform",
+    "systemctl",
+    "service",
+    "crontab",
+    "at",
+    "kill",
+    "pkill",
+    "killall",
+];
+const GIT_REMOTE: &[&str] = &["push", "pull", "fetch", "clone", "remote", "submodule"];
+
+/// What an approved command gets, when there is a sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Project,
+    /// The project and the internet.
+    Internet,
+    /// No sandbox. These always go to a person, who sees it.
+    Computer,
+}
+
+pub fn reach(argv: &[String]) -> Reach {
+    let name = program_name(argv);
+    let name = name.as_str();
+    let word = |list: &[&str]| argv.iter().skip(1).any(|arg| list.contains(&arg.as_str()));
+    if OUTSIDE.contains(&name) || (name == "git" && word(GIT_REMOTE)) {
+        Reach::Computer
+    } else if NETWORK.contains(&name)
+        || INSTALLERS.contains(&name)
+        || (MANAGERS.contains(&name) && word(MANAGER_ACTIONS))
+        || (name.starts_with("py") && word(&["pip"]))
+    {
+        Reach::Internet
+    } else {
+        Reach::Project
+    }
+}
+
 /// Program name without folder or Windows extension, in lower case.
 pub fn program_name(argv: &[String]) -> String {
     let name = argv.first().map(String::as_str).unwrap_or_default();

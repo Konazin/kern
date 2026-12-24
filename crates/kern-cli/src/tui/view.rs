@@ -445,10 +445,17 @@ fn question_lines(question: &Question, width: usize) -> Vec<Line<'static>> {
         Approval::Write { diff, .. } => text::diff(diff, width),
         Approval::Command { command } | Approval::Verify { command } => {
             let mut lines = pad(text::plain(command, inner, Style::new().fg(YELLOW)));
-            if question.risky {
+            if !question.note.is_empty() {
                 lines.push(Line::default());
-                lines.extend(pad(text::plain(t().risky, inner, Style::new().fg(RED))));
+                let color = if question.risky { RED } else { MUTED };
+                lines.extend(pad(text::plain(question.note, inner, Style::new().fg(color))));
             }
+            lines
+        }
+        Approval::Internet { command } => {
+            let mut lines = pad(text::plain(command, inner, Style::new().fg(YELLOW)));
+            lines.push(Line::default());
+            lines.extend(pad(text::plain(t().internet_why, inner, Style::new().fg(MUTED))));
             lines
         }
         Approval::External { source, arguments, .. } => {
@@ -478,6 +485,7 @@ fn ask(frame: &mut Frame, question: &mut Question, hits: &mut Vec<(Rect, Hit)>, 
             title.extend([span(format!(" +{added}"), GREEN), span(format!(" −{removed}"), RED)]);
         }
         Approval::Command { .. } => title.push(bold(t().run_this, TEXT)),
+        Approval::Internet { .. } => title.push(bold(t().ask_internet, TEXT)),
         Approval::Verify { .. } => title.push(bold(t().run_tests, TEXT)),
         Approval::External { tool, .. } => title.push(bold((t().use_tool)(tool), TEXT)),
         Approval::Commit { .. } => title.push(bold(t().commit_this, TEXT)),
@@ -517,7 +525,9 @@ fn keys(question: &Question, width: usize) -> (Line<'static>, Vec<(u16, u16, Cho
     }
     let (yes, always) = match question.request {
         Approval::Write { .. } => (texts.apply, Some(texts.apply_all)),
-        Approval::Command { .. } | Approval::Verify { .. } => (texts.run, Some(texts.always_here)),
+        Approval::Command { .. } | Approval::Verify { .. } | Approval::Internet { .. } => {
+            (texts.run, Some(texts.always_here))
+        }
         Approval::External { .. } => (texts.use_it, Some(texts.always_tool)),
         Approval::Commit { .. } => (texts.commit, None),
     };

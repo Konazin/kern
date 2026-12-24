@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use kern_llm::Cancel;
 
+use crate::sandbox::Sandbox;
+
 const POLL: Duration = Duration::from_millis(15);
 
 /// Variables a build or test normally needs. Everything else, API keys included, stays out.
@@ -77,9 +79,21 @@ pub fn find_program(name: &str, cwd: &Path) -> Option<PathBuf> {
     find(name).or_else(|| if name == "python" { find("python3") } else { None })
 }
 
+/// Where a command runs: free, or inside the sandbox with or without internet.
+pub enum Place<'a> {
+    Free,
+    Inside {
+        sandbox: &'a Sandbox,
+        /// Read here too, besides those of the sandbox.
+        folders: &'a [PathBuf],
+        internet: bool,
+    },
+}
+
 pub fn run(
     argv: &[String],
     cwd: &Path,
+    place: &Place,
     extra_env: &[(&str, &str)],
     limits: &Limits,
     cancel: &Cancel,
@@ -88,12 +102,22 @@ pub fn run(
     let program = find_program(name, cwd)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("program not found: {name}")))?;
     let (reader, writer) = io::pipe()?;
-    let mut command = Command::new(program);
+    let mut environment = environment();
+    let mut command = match place {
+        Place::Free => {
+            let mut command = Command::new(program);
+            command.args(args);
+            command
+        }
+        Place::Inside { sandbox, folders, internet } => {
+            environment.insert("TMPDIR".into(), "/tmp".into());
+            sandbox.wrap(&program, args, cwd, folders, *internet)
+        }
+    };
     command
-        .args(args)
         .current_dir(cwd)
         .env_clear()
-        .envs(environment())
+        .envs(environment)
         .envs(extra_env.iter().copied())
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
@@ -143,13 +167,13 @@ fn drain(mut reader: impl Read, sink: &Mutex<Capture>) {
 }
 
 #[cfg(unix)]
-fn stop_tree(child: &mut Child) {
+pub fn stop_tree(child: &mut Child) {
     // SAFETY: the child was started as the leader of its own group, so this only reaches its descendants.
     unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
 }
 
 #[cfg(windows)]
-fn stop_tree(child: &mut Child) {
+pub fn stop_tree(child: &mut Child) {
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &child.id().to_string()])
         .stdout(Stdio::null())
@@ -227,7 +251,7 @@ mod tests {
 
         fn sh(script: &str, timeout: Duration, cancel: &Cancel) -> Output {
             let argv = ["sh", "-c", script].map(String::from);
-            run(&argv, Path::new("/tmp"), &[], &Limits { timeout, output: 4000 }, cancel).unwrap()
+            run(&argv, Path::new("/tmp"), &Place::Free, &[], &Limits { timeout, output: 4000 }, cancel).unwrap()
         }
 
         #[test]
