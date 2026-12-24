@@ -64,6 +64,10 @@ pub enum Action {
     StopModel,
     FindModelFolder,
     ModelFolder(PathBuf),
+    /// The list of context sizes.
+    Contexts,
+    /// `None` lets Kern choose.
+    UseContext(Option<usize>),
     Projects,
     OpenTab(PathBuf),
     Reopen,
@@ -76,7 +80,7 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 17] = [
+pub const COMMANDS: [(Action, &str); 18] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Plan, "Shift+Tab"),
@@ -90,6 +94,7 @@ pub const COMMANDS: [(Action, &str); 17] = [
     (Action::Reopen, ""),
     (Action::CloseTab, ""),
     (Action::Models, ""),
+    (Action::Contexts, ""),
     (Action::Extras, ""),
     (Action::Status, ""),
     (Action::Languages, ""),
@@ -568,6 +573,14 @@ impl App {
     /// Keeps the list of projects in step with what is being written.
     fn suggest(&mut self) {
         let Some(picker) = &self.picker else { return };
+        if picker.kind == Kind::Contexts {
+            let written = picker.query.text().trim().parse().ok().filter(|tokens| *tokens >= models::LEAST_CONTEXT);
+            let items = self.contexts(written);
+            if let Some(picker) = &mut self.picker {
+                picker.items = items;
+            }
+            return;
+        }
         let action = match picker.kind {
             Kind::Projects => Action::OpenTab,
             Kind::ModelFolder => Action::ModelFolder,
@@ -874,6 +887,22 @@ impl App {
                 None => self.act(Action::Status),
             },
             Action::UseModel(path) => self.use_model(&path),
+            Action::Contexts => match self.info.models.as_ref().and_then(|models| models.fixed_context()) {
+                Some(tokens) => self.tell((t().context_is_fixed)(tokens)),
+                None => match self.contexts(None) {
+                    items if items.is_empty() => self.act(Action::Models),
+                    items => self.picker = Some(Picker::new(Kind::Contexts, items)),
+                },
+            },
+            Action::UseContext(context) => {
+                let Some(models) = self.info.models.clone() else { return };
+                let Some(path) = models.chosen() else { return };
+                match (models.set_context(&path, context), models.options()) {
+                    (Err(error), _) => self.tell((t().not_saved)(&error.to_string())),
+                    (Ok(()), options) => self.tell((t().context_chosen)(options.map_or(0, |options| options.context))),
+                }
+                self.context = None;
+            }
             Action::GetModel(model) => {
                 let Some(models) = &self.info.models else { return };
                 let folder = projects::shown(&models.home(model));
@@ -951,6 +980,36 @@ impl App {
         };
         let add = Item { label: t().add_extra.into(), detail: String::new(), action: Action::HowToAddExtras };
         self.info.extras.list(&self.info.root).into_iter().map(item).chain([add]).collect()
+    }
+
+    /// The sizes that the chosen model accepts, with a number that the person wrote.
+    fn contexts(&self, written: Option<usize>) -> Vec<Item> {
+        let Some(models) = &self.info.models else { return Vec::new() };
+        let Some(path) = models.chosen() else { return Vec::new() };
+        let Some(model) = ModelFile::read(&path) else { return Vec::new() };
+        let (machine, chosen) = (models.machine(), models.context(&path));
+        let mark = |on: bool| if on { "● " } else { "" };
+        let automatic = machine.plan(&model);
+        let first = Item {
+            label: format!("{}{}", mark(chosen.is_none()), t().automatic),
+            detail: format!("{} · {}", automatic.context, models::place(automatic.place)),
+            action: Action::UseContext(None),
+        };
+        let mut sizes: Vec<usize> = [4096, 8192, 16384, 24576, 32768, 49152, 65536, 131_072].into();
+        sizes.extend(chosen);
+        sizes.extend(written);
+        sizes.retain(|size| *size <= model.context);
+        sizes.sort_unstable();
+        sizes.dedup();
+        let item = |size: usize| {
+            let place = machine.plan_for(&model, size).place;
+            (place != Place::TooBig).then(|| Item {
+                label: format!("{}{size} tokens", mark(chosen == Some(size))),
+                detail: models::place(place).into(),
+                action: Action::UseContext(Some(size)),
+            })
+        };
+        [first].into_iter().chain(sizes.into_iter().filter_map(item)).collect()
     }
 
     /// Once is enough: choosing and downloading models come one after the other.
@@ -1352,6 +1411,15 @@ mod tests {
         press(&mut app, "y");
         assert_eq!(answer.try_recv(), Ok(Decision::Yes));
         assert_eq!(app.editor.text(), "mai");
+    }
+
+    #[test]
+    fn a_whole_command_opens_itself() {
+        let (_folder, mut app, _jobs) = app();
+        for ((action, _), (_, slash)) in COMMANDS.iter().zip(t().commands) {
+            press(&mut app, slash);
+            assert_eq!(app.picker.take().unwrap().chosen().as_ref(), Some(action), "{slash}");
+        }
     }
 
     #[test]

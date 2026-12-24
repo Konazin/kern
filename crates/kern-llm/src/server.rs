@@ -12,7 +12,7 @@ use crate::{Cancel, Error, HttpBackend};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ServerOptions {
     /// Name on PATH or full path of `llama-server`.
     pub binary: PathBuf,
@@ -20,6 +20,8 @@ pub struct ServerOptions {
     pub context: usize,
     /// Extra arguments, such as `--device Vulkan0 -ngl 99`.
     pub args: Vec<String>,
+    /// Keeps the context at 8 bits.
+    pub compact: bool,
     /// Megabytes of system memory for conversations that left the slot. llama.cpp would take up to 8 GB.
     pub saved: u64,
     /// Receives the server's own output, so a failed load can be explained.
@@ -42,6 +44,8 @@ const SHARED_SLOTS: [(&str, &str); 2] = [("LLAMA_ARG_KV_UNIFIED", "1"), ("LLAMA_
 const FEW_COPIES: [(&str, &str); 2] =
     [("LLAMA_ARG_CTX_CHECKPOINTS", "8"), ("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT", "256")];
 
+const EIGHT_BITS: [(&str, &str); 2] = [("LLAMA_ARG_CACHE_TYPE_K", "q8_0"), ("LLAMA_ARG_CACHE_TYPE_V", "q8_0")];
+
 fn command(options: &ServerOptions, port: u16) -> Command {
     let mut command = Command::new(&options.binary);
     command
@@ -49,6 +53,7 @@ fn command(options: &ServerOptions, port: u16) -> Command {
         .envs(SHARED_SLOTS)
         .envs(FEW_COPIES)
         .env("LLAMA_ARG_CACHE_RAM", options.saved.to_string())
+        .envs(options.compact.then_some(EIGHT_BITS).into_iter().flatten())
         .arg("--model")
         .arg(&options.model)
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
@@ -65,6 +70,21 @@ pub struct LocalServer {
 
 impl LocalServer {
     pub fn start(options: &ServerOptions, cancel: &Cancel) -> Result<Self, Error> {
+        match Self::open(options, cancel) {
+            // Not every model and card can keep the context at 8 bits. Without `-ngl`, llama.cpp puts on the card
+            // only what fits.
+            Err(Error::NotOpened { .. }) if options.compact => {
+                let mut plain = ServerOptions { compact: false, ..options.clone() };
+                if let Some(place) = plain.args.iter().position(|arg| arg == "-ngl") {
+                    plain.args.drain(place..(place + 2).min(plain.args.len()));
+                }
+                Self::open(&plain, cancel)
+            }
+            result => result,
+        }
+    }
+
+    fn open(options: &ServerOptions, cancel: &Cancel) -> Result<Self, Error> {
         let failed = |what: &str, error: io::Error| Error::Unreachable(format!("{what}: {error}"));
         if !options.model.is_file() {
             return Err(Error::Unreachable(format!("model not found: {}", options.model.display())));
@@ -135,6 +155,7 @@ mod tests {
             model: "model.gguf".into(),
             context: 8192,
             args: vec!["-ngl".into(), "99".into()],
+            compact: false,
             saved: 0,
             log: "server.log".into(),
         };
@@ -160,6 +181,7 @@ mod tests {
             model: "model.gguf".into(),
             context: 8192,
             args: Vec::new(),
+            compact: false,
             saved: 0,
             log: "server.log".into(),
         };

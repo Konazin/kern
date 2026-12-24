@@ -19,6 +19,8 @@ const COPIES: u64 = 400 * MIB;
 /// Saving less than this does not hold one long conversation.
 const LEAST_SAVED: u64 = GIB;
 const MOST_SAVED: u64 = 2 * GIB;
+/// A context where most work fits without shortening.
+const ENOUGH: usize = 16384;
 /// Drivers sometimes take long to wake up a second card.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -57,6 +59,8 @@ pub struct Plan {
     pub place: Place,
     pub context: usize,
     pub args: Vec<String>,
+    /// Keeps the context at 8 bits instead of 16: half the memory, for almost the same answers.
+    pub compact: bool,
     /// Megabytes of system memory to keep other conversations ready; 0 when there is no room.
     pub saved: u64,
 }
@@ -96,10 +100,27 @@ impl Machine {
     /// The longest context that does not push the model to a worse place.
     pub fn plan(&self, model: &ModelFile) -> Plan {
         // Without a card, reading a long context takes minutes.
-        let sizes: &[usize] = if self.card.is_some() { &[4096, 8192, 16384] } else { &[4096, 8192] };
-        let at = |context: usize| self.place(Self::needed(model.size, model.cache, context));
-        let place = at(sizes[0]);
-        let context = sizes.iter().copied().rfind(|size| at(*size) == place && place < Place::Tight);
+        let sizes: &[usize] =
+            if self.card.is_some() { &[4096, 8192, 12288, 16384, 24576, 32768] } else { &[4096, 8192] };
+        let place = |context, compact| self.place(Self::memory(model, context, compact));
+        let longest = |compact, place_wanted: Place| {
+            sizes.iter().copied().rfind(|size| place(*size, compact) == place_wanted && place_wanted < Place::Tight)
+        };
+        let context = match (longest(false, Place::Card), longest(true, Place::Card)) {
+            // Up to here a longer context is worth more than its last bits.
+            (plain, Some(compact)) if plain.unwrap_or(0) < ENOUGH => compact.min(ENOUGH),
+            (Some(plain), _) => plain,
+            _ => longest(false, place(sizes[0], false)).unwrap_or(sizes[0]).min(ENOUGH),
+        };
+        self.plan_for(model, context)
+    }
+
+    /// How to open the model with a context that the person chose.
+    pub fn plan_for(&self, model: &ModelFile, context: usize) -> Plan {
+        let context = context.min(model.context);
+        let plain = self.place(Self::memory(model, context, false));
+        let compact = self.card.is_some() && plain != Place::Card;
+        let place = self.place(Self::memory(model, context, compact));
         let mut args = Vec::new();
         if let Some(card) = &self.card {
             // Otherwise llama.cpp shares the model with the slow graphics inside the processor.
@@ -108,13 +129,18 @@ impl Machine {
                 args.extend(["-ngl".into(), "99".into()]);
             }
         }
-        let context = context.unwrap_or(sizes[0]).min(model.context);
-        let in_memory = if place == Place::Card { 0 } else { Self::needed(model.size, model.cache, context) };
+        let in_memory = if place == Place::Card { 0 } else { Self::memory(model, context, compact) };
         let saved = match self.spare().saturating_sub(in_memory) / 2 {
             room if room < LEAST_SAVED => 0,
             room => room.min(MOST_SAVED) / MIB,
         };
-        Plan { place, context, args, saved }
+        Plan { place, context, args, compact, saved }
+    }
+
+    fn memory(model: &ModelFile, context: usize, compact: bool) -> u64 {
+        // 8 bits and the scale of each block, against 16 bits.
+        let cache = if compact { model.cache * 17 / 32 } else { model.cache };
+        Self::needed(model.size, cache, context)
     }
 }
 
@@ -215,8 +241,8 @@ mod tests {
         assert_eq!(plan(machine(8, 0), 2600), (Place::Memory, 8192));
         assert_eq!(plan(machine(8, 0), 5000), (Place::Tight, 4096));
         assert_eq!(plan(machine(8, 0), 9000), (Place::TooBig, 4096));
-        assert_eq!(plan(machine(16, 8), 2600), (Place::Card, 16384));
-        assert_eq!(plan(machine(16, 8), 6400), (Place::Card, 4096));
+        assert_eq!(plan(machine(16, 8), 2600), (Place::Card, 32768));
+        assert_eq!(plan(machine(16, 8), 6400), (Place::Card, 8192));
         assert_eq!(plan(machine(16, 4), 5900), (Place::Split, 16384));
         assert_eq!(plan(machine(0, 0), 2600), (Place::Tight, 4096));
     }
@@ -234,6 +260,20 @@ mod tests {
         assert_eq!(machine(0, 0).plan(&model(2900)).saved, 0);
         assert_eq!(machine(16, 0).plan(&model(2900)).saved, 2048);
         assert_eq!(machine(16, 8).plan(&model(2900)).saved, 2048);
+    }
+
+    #[test]
+    fn an_8b_on_an_8_gb_card_gets_a_useful_context() {
+        // Qwen3 8B: 36 layers, 147 KB of context for each token.
+        let model = ModelFile { size: 4910 * MIB, cache: 147_456, context: 262_144, ..model(0) };
+        let card = machine(16, 8);
+        let plan = card.plan(&model);
+        assert_eq!((plan.place, plan.context, plan.compact), (Place::Card, 16384, true));
+        let asked = card.plan_for(&model, 32768);
+        assert_eq!((asked.place, asked.context), (Place::Split, 32768));
+        assert!(!asked.args.contains(&"-ngl".into()));
+        assert!(!card.plan_for(&model, 4096).compact);
+        assert!(!machine(16, 0).plan(&model).compact);
     }
 
     #[test]

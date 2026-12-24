@@ -15,6 +15,10 @@ use crate::language::t;
 use crate::projects;
 
 const CHOICE: &str = "model";
+/// Contexts chosen by the person, one `tokens<tab>model` in each line.
+const CONTEXTS: &str = "contexts";
+/// Less than this does not hold the instructions and one file.
+pub const LEAST_CONTEXT: usize = 4096;
 const FOLDERS: &str = "model-folders";
 /// Folders inside folders, as in the cache of Hugging Face.
 const DEPTH: usize = 6;
@@ -201,17 +205,48 @@ impl Models {
     /// How to open the chosen model, or `None` when the person starts the server.
     pub fn options(&self) -> Option<ServerOptions> {
         let path = self.chosen()?;
-        let plan = ModelFile::read(&path).map(|model| self.machine().plan(&model));
-        let (context, args, saved) =
-            plan.map_or((WORKING_CONTEXT, Vec::new(), 0), |plan| (plan.context, plan.args, plan.saved));
+        let asked = self.fixed_context().or_else(|| self.context(&path));
+        let plan = ModelFile::read(&path).map(|model| match asked {
+            Some(context) => self.machine().plan_for(&model, context),
+            None => self.machine().plan(&model),
+        });
+        let (context, args, compact, saved) = plan
+            .map_or((asked.unwrap_or(WORKING_CONTEXT), Vec::new(), false, 0), |plan| {
+                (plan.context, plan.args, plan.compact, plan.saved)
+            });
+        let own = !self.server.args.is_empty();
         Some(ServerOptions {
             binary: self.server.binary.clone(),
             model: path,
-            context: self.server.context.unwrap_or(context),
-            args: if self.server.args.is_empty() { args } else { self.server.args.clone() },
+            context,
+            args: if own { self.server.args.clone() } else { args },
+            compact: compact && !own,
             saved,
             log: self.data.join("llama-server.log"),
         })
+    }
+
+    /// The context written in the settings, which wins over the one chosen on the screen.
+    pub fn fixed_context(&self) -> Option<usize> {
+        self.server.context
+    }
+
+    /// The context that the person chose for this model.
+    pub fn context(&self, model: &Path) -> Option<usize> {
+        let text = fs::read_to_string(self.data.join(CONTEXTS)).ok()?;
+        let (tokens, _) =
+            text.lines().filter_map(|line| line.split_once('\t')).find(|(_, path)| Path::new(path) == model)?;
+        tokens.parse().ok().filter(|tokens| *tokens >= LEAST_CONTEXT)
+    }
+
+    /// `None` goes back to what Kern calculates.
+    pub fn set_context(&self, model: &Path, context: Option<usize>) -> std::io::Result<()> {
+        let text = fs::read_to_string(self.data.join(CONTEXTS)).unwrap_or_default();
+        let others =
+            text.lines().filter(|line| line.split_once('\t').is_some_and(|(_, path)| Path::new(path) != model));
+        let mut lines: Vec<String> = others.map(String::from).collect();
+        lines.extend(context.map(|context| format!("{context}\t{}", model.display())));
+        fs::write(self.data.join(CONTEXTS), lines.join("\n"))
     }
 
     /// Models on this computer: the recommended one first, then the ones that fit better.
@@ -478,5 +513,21 @@ mod tests {
         assert_eq!((options.model, options.context), ("b.gguf".into(), 1000));
         fs::remove_file(&file).unwrap();
         assert_eq!(Models::new(&Config::default(), data.path()).chosen(), None);
+    }
+
+    #[test]
+    fn each_model_remembers_its_context() {
+        let data = tempfile::tempdir().unwrap();
+        let (a, b) = (data.path().join("a.gguf"), data.path().join("b.gguf"));
+        let models = Models::new(&Config::default(), data.path());
+        models.set_context(&a, Some(24576)).unwrap();
+        models.set_context(&b, Some(8192)).unwrap();
+        models.set_context(&a, Some(23000)).unwrap();
+        assert_eq!((models.context(&a), models.context(&b)), (Some(23000), Some(8192)));
+        fs::write(&a, "").unwrap();
+        models.choose(&a).unwrap();
+        assert_eq!(models.options().unwrap().context, 23000);
+        models.set_context(&a, None).unwrap();
+        assert_eq!((models.context(&a), models.context(&b)), (None, Some(8192)));
     }
 }
