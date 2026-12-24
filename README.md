@@ -1,6 +1,6 @@
 # Kern
 
-Agente de código para modelos locais pequenos em PCs fracos, escrito em Rust. Lê o projeto, edita arquivos, roda testes e usa git, sempre com as permissões decididas pelo código, não pelo modelo.
+Agente de código para modelos locais pequenos em PCs fracos, escrito em Rust. O alvo é um computador com 8 GB de RAM e sem placa de vídeo. Lê o projeto, edita arquivos, roda testes e usa git, sempre com as permissões decididas pelo código, não pelo modelo.
 
 Estado: em desenvolvimento, ainda sem versão pública. O núcleo, o `kern run` e a interface de terminal funcionam com modelos reais no Linux. MCP, Skills, sandbox e os apps de PC e de Android ainda não existem, e o `kern.exe` nunca foi usado num Windows de verdade.
 
@@ -17,7 +17,7 @@ Em 24 de dezembro de 2026, o Kern enfrentou o [Pi](https://github.com/earendil-w
 
 "8 mil" e "16 mil" são o tamanho do contexto, em tokens. O little-coder só aparece em 16 mil porque o prompt dele enche a janela de 8 mil.
 
-**O que isso não prova.** As 11 tarefas foram escolhidas por quem fez o Kern, com um modelo só. Diferença de um ou dois acertos é sorte. E há uma tarefa em que o Kern perde feio: corrigir dois bugs em módulos diferentes, 2 de 5 contra 5 de 5 do Pi.
+**O que isso não prova.** As 11 tarefas foram escolhidas por quem fez o Kern, e ele já tinha sido ajustado com elas, com um modelo só. Tudo rodou com placa de vídeo, então ainda falta medir num PC sem uma, que é para quem o Kern existe. Diferença de um ou dois acertos é sorte. E há uma tarefa em que o Kern perde feio: corrigir dois bugs em módulos diferentes, 2 de 5 contra 5 de 5 do Pi.
 
 <details>
 <summary>Acertos por tarefa, contexto de 8 mil</summary>
@@ -47,6 +47,8 @@ O tempo é a mediana das 5 tentativas.
 - Um verificador conferiu o resultado de cada tarefa, e o acerto só conta se o agente também terminou direito.
 - O Pi correu com uma configuração ajustada para janela pequena. Ele desconta 4.096 tokens da resposta, e sem o ajuste quase não sobraria espaço.
 - Cada tentativa esperou a placa esfriar, fora do tempo medido.
+- A memória é o pico somado de todos os processos do agente (PSS), sem o `llama-server`. O pico mais alto foi de 15 MB no Kern, 169 MB no Pi e 328 MB no little-coder; a tabela mostra a mediana.
+- O cache do servidor não foi limpo entre tentativas, e os tokens lidos não contam o que já estava nele. Num primeiro uso, com o cache vazio, um prompt grande custa mais do que a tabela mostra.
 
 Para repetir no Linux, com o bubblewrap instalado:
 
