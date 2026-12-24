@@ -4,6 +4,60 @@ Agente de código para modelos locais pequenos em PCs fracos, escrito em Rust. L
 
 Estado: em desenvolvimento, ainda sem versão pública. O núcleo, o `kern run` e a interface de terminal funcionam com modelos reais no Linux. MCP, Skills, sandbox e os apps de PC e de Android ainda não existem, e o `kern.exe` nunca foi usado num Windows de verdade.
 
+## Comparado com outros agentes
+
+Em 24 de dezembro de 2026, o Kern enfrentou o [Pi](https://github.com/earendil-works/pi) 1.11.0 e o [little-coder](https://github.com/itayinbarr/little-coder) 1.20.0 em 11 tarefas de código, todos com o mesmo modelo, um Qwen3.5 de 4B. Empatou em acertos e gastou menos tempo, tokens e memória.
+
+| | Kern, 8 mil | Pi, 8 mil | Kern, 16 mil | little-coder, 16 mil |
+| --- | --- | --- | --- | --- |
+| Acertos | 48 de 55 | 47 de 55 | 17 de 22 | 17 de 22 |
+| Tempo mediano por tarefa | 7,9 s | 11,4 s | 8,5 s | 17,2 s |
+| Tokens lidos no total | 112 mil | 150 mil | 41 mil | 95 mil |
+| Memória, sem o modelo | 6 MB | 106 MB | 6 MB | 301 MB |
+
+"8 mil" e "16 mil" são o tamanho do contexto, em tokens. O little-coder só aparece em 16 mil porque o prompt dele enche a janela de 8 mil.
+
+**O que isso não prova.** As 11 tarefas foram escolhidas por quem fez o Kern, com um modelo só. Diferença de um ou dois acertos é sorte. E há uma tarefa em que o Kern perde feio: corrigir dois bugs em módulos diferentes, 2 de 5 contra 5 de 5 do Pi.
+
+<details>
+<summary>Acertos por tarefa, contexto de 8 mil</summary>
+
+| Tarefa | Kern | Pi | Tempo do Kern | Tempo do Pi |
+| --- | --- | --- | --- | --- |
+| Dois bugs em módulos diferentes | 2 de 5 | 5 de 5 | 39,2 s | 36,0 s |
+| Renomear classe em 5 arquivos | 3 de 5 | 4 de 5 | 17,1 s | 23,4 s |
+| Achar a causa em uma dependência | 4 de 5 | 4 de 5 | 19,4 s | 21,8 s |
+| Achar uma mudança no git | 4 de 5 | 3 de 5 | 1,4 s | 4,7 s |
+| Extrair função para outro módulo | 5 de 5 | 3 de 5 | 11,9 s | 22,7 s |
+| Responder sobre vários arquivos | 5 de 5 | 3 de 5 | 5,1 s | 11,3 s |
+| Criar função com teste | 5 de 5 | 5 de 5 | 10,3 s | 14,7 s |
+| Rodar os testes e corrigir | 5 de 5 | 5 de 5 | 7,8 s | 11,3 s |
+| Editar no meio de um arquivo longo | 5 de 5 | 5 de 5 | 7,7 s | 7,1 s |
+| Dizer o estado do git | 5 de 5 | 5 de 5 | 3,1 s | 3,5 s |
+| Fazer commit de um arquivo só | 5 de 5 | 5 de 5 | 1,6 s | 2,6 s |
+
+O tempo é a mediana das 5 tentativas.
+
+</details>
+
+**Como foi feito**
+
+- Modelo Qwen3.5-4B-Heretic em Q4_K_M, no llama.cpp com Vulkan, numa RX 5700 de 8 GB limitada a 110 W.
+- Os agentes se revezaram na mesma tarefa, com o mesmo pedido, cada tentativa num projeto novo e dentro de uma sandbox (bubblewrap). Foram 5 repetições contra o Pi e 2 contra o little-coder.
+- Um verificador conferiu o resultado de cada tarefa, e o acerto só conta se o agente também terminou direito.
+- O Pi correu com uma configuração ajustada para janela pequena. Ele desconta 4.096 tokens da resposta, e sem o ajuste quase não sobraria espaço.
+- Cada tentativa esperou a placa esfriar, fora do tempo medido.
+
+Para repetir no Linux, com o bubblewrap instalado:
+
+```bash
+GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM=1 llama-server -m modelo.gguf --port 8080 -c 8192 -np 1 --jinja \
+  --device Vulkan0 -ngl 99 --cache-ram 1024 --metrics --slots --chat-template-kwargs '{"enable_thinking":false}'
+
+npm install --prefix PASTA --ignore-scripts @earendil-works/pi-coding-agent@1.11.0 little-coder@1.20.0
+python3 bench/duel.py --tools PASTA --label duelo --agents kern pi --repetitions 5
+```
+
 ## Usar
 
 `kern demo` abre a interface num projeto de mentira, com respostas prontas e sem modelo.
@@ -40,6 +94,8 @@ context = 8192
 args = ["--device", "Vulkan0", "-ngl", "99"]
 ```
 
+Ao abrir o modelo, o Kern liga `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM`. Em placas sem Resizable BAR, o Vulkan do llama.cpp pode deixar parte do modelo na RAM comum: na RX 5700, a geração foi de 30 para 81 tokens por segundo com essa opção. Se você abre o `llama-server` por conta própria, ligue a variável nele.
+
 Se o projeto tiver `KERN.md`, `AGENTS.md` ou `CLAUDE.md`, as primeiras 2.000 letras entram no prompt.
 
 ## Idiomas
@@ -71,4 +127,4 @@ Precisa de Rust 1.89 ou mais novo, Python 3 e git, que os testes usam.
 
 O CI repete isso no Linux e no Windows a cada push (`.github/workflows/ci.yml`).
 
-`python3 bench/bench.py --label nome` mede as 11 tarefas difíceis no modelo que estiver aberto. `--check` confere só as tarefas, sem modelo. `bench/duel.py` põe o Kern contra o Pi e o little-coder nas mesmas tarefas.
+`python3 bench/bench.py --label nome` mede as 11 tarefas difíceis no modelo que estiver aberto. `--check` confere só as tarefas, sem modelo. `bench/duel.py` faz a comparação com o Pi e o little-coder; com `--sensor`, espera a placa esfriar antes de cada tentativa.
