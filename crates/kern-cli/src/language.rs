@@ -74,7 +74,7 @@ type Count = fn(usize) -> String;
 
 pub struct Texts {
     // Commands, in the order of `COMMANDS` in `tui::app`: name and slash name.
-    pub commands: [(&'static str, &'static str); 17],
+    pub commands: [(&'static str, &'static str); 18],
     pub find_command: &'static str,
     pub find_session: &'static str,
     pub find_file: &'static str,
@@ -305,6 +305,10 @@ pub struct Texts {
     pub no_version: With,
     pub wrong_version: &'static str,
     pub not_opened: With,
+    pub find_context: &'static str,
+    pub automatic: &'static str,
+    pub context_chosen: fn(usize) -> String,
+    pub context_is_fixed: fn(usize) -> String,
     /// `--help`, by subcommand and option. English is written next to the options themselves.
     pub help: &'static [(&'static str, &'static str)],
 }
@@ -328,6 +332,7 @@ pub static ENGLISH: Texts = Texts {
         ("Reopen the tabs of last time", "/reopen"),
         ("Close this tab", "/close"),
         ("Choose the model", "/model"),
+        ("Context size", "/context"),
         ("Skills and MCP", "/extras"),
         ("Settings", "/settings"),
         ("Language", "/language"),
@@ -579,6 +584,10 @@ pub static ENGLISH: Texts = Texts {
             "llama-server could not open this model: {reason}\nIt may need a newer or special llama.cpp, or more memory. `/model` picks another one"
         )
     },
+    find_context: "Pick a size, or write the number of tokens",
+    automatic: "Automatic",
+    context_chosen: |tokens| format!("Context of {tokens} tokens from the next message on"),
+    context_is_fixed: |tokens| format!("config.toml fixes the context at {tokens} tokens"),
     help: &[],
 };
 
@@ -597,6 +606,7 @@ pub static PORTUGUESE: Texts = Texts {
         ("Reabrir as abas da última vez", "/reabrir"),
         ("Fechar esta aba", "/fechar"),
         ("Escolher o modelo", "/modelo"),
+        ("Tamanho do contexto", "/contexto"),
         ("Skills e MCP", "/extras"),
         ("Configuração", "/config"),
         ("Idioma", "/idioma"),
@@ -857,6 +867,10 @@ pub static PORTUGUESE: Texts = Texts {
             "o llama-server não conseguiu abrir este modelo: {reason}\nEle pode pedir um llama.cpp mais novo ou especial, ou mais memória. `/modelo` escolhe outro"
         )
     },
+    find_context: "Escolhe um tamanho, ou escreve o número de tokens",
+    automatic: "Automático",
+    context_chosen: |tokens| format!("Contexto de {tokens} tokens a partir da próxima mensagem"),
+    context_is_fixed: |tokens| format!("O config.toml fixa o contexto em {tokens} tokens"),
     help: &[
         ("", "Agente de código para modelos locais. Sem comando, abre a interface"),
         ("/project", "Pasta do projeto"),
@@ -898,6 +912,7 @@ pub static SPANISH: Texts = Texts {
         ("Reabrir las pestañas de la última vez", "/reabrir"),
         ("Cerrar esta pestaña", "/cerrar"),
         ("Elegir el modelo", "/modelo"),
+        ("Tamaño del contexto", "/contexto"),
         ("Skills y MCP", "/extras"),
         ("Configuración", "/config"),
         ("Idioma", "/idioma"),
@@ -1158,6 +1173,10 @@ pub static SPANISH: Texts = Texts {
             "llama-server no pudo abrir este modelo: {reason}\nPuede necesitar un llama.cpp más nuevo o especial, o más memoria. `/modelo` elige otro"
         )
     },
+    find_context: "Elige un tamaño, o escribe el número de tokens",
+    automatic: "Automático",
+    context_chosen: |tokens| format!("Contexto de {tokens} tokens desde el próximo mensaje"),
+    context_is_fixed: |tokens| format!("config.toml fija el contexto en {tokens} tokens"),
     help: &[
         ("", "Agente de código para modelos locales. Sin comando, abre la interfaz"),
         ("/project", "Carpeta del proyecto"),

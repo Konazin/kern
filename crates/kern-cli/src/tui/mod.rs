@@ -13,13 +13,13 @@ mod view;
 mod worker;
 
 use std::io::{IsTerminal, stdin, stdout};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, io, panic};
 
-use kern_llm::{Backend, Cancel, Error, HttpBackend, LocalServer, Request, Turn};
+use kern_llm::{Backend, Cancel, Error, HttpBackend, LocalServer, Request, ServerOptions, Turn};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::cursor::Hide;
 use ratatui::crossterm::event::{
@@ -185,8 +185,8 @@ fn watch(terminal: &mut DefaultTerminal, tabs: &mut Tabs) -> io::Result<()> {
 /// Opens the model on the first request, so looking at an old conversation costs no memory.
 struct LazyModel {
     models: Arc<Models>,
-    /// With the file it has open.
-    server: Mutex<Option<(PathBuf, LocalServer)>>,
+    /// With how it was opened.
+    server: Mutex<Option<(ServerOptions, LocalServer)>>,
     backend: Mutex<Arc<HttpBackend>>,
 }
 
@@ -198,12 +198,13 @@ impl LazyModel {
 
     fn prepare(&self, cancel: &Cancel) -> Result<(), Error> {
         let mut server = self.server.lock().unwrap();
-        let chosen = self.models.chosen();
-        if server.as_ref().map(|(path, _)| path) != chosen.as_ref() || !self.backend().healthy() {
+        let options = self.models.options();
+        if server.as_ref().map(|(options, _)| options) != options.as_ref() || !self.backend().healthy() {
             // Stops one that no longer answers, or has another model, before opening the next: both may not fit.
             *server = None;
-            if let Some(options) = self.models.options() {
-                *server = Some((options.model.clone(), LocalServer::start(&options, cancel)?));
+            if let Some(options) = options {
+                let opened = LocalServer::start(&options, cancel)?;
+                *server = Some((options, opened));
             }
         }
         let url = server.as_ref().map_or(self.models.url(), |(_, server)| server.url());

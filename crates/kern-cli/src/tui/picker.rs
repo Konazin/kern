@@ -15,6 +15,7 @@ pub enum Kind {
     Projects,
     Models,
     ModelFolder,
+    Contexts,
     Extras,
 }
 
@@ -50,6 +51,7 @@ impl Picker {
             Kind::Projects => t().find_project,
             Kind::Models => t().find_model,
             Kind::ModelFolder => t().find_model_folder,
+            Kind::Contexts => t().find_context,
             Kind::Extras => t().find_extra,
         }
     }
@@ -57,13 +59,20 @@ impl Picker {
     /// Items with every word of the query, in any order and without caring for accents.
     pub fn found(&self) -> Vec<&Item> {
         let query = simple(self.query.text());
-        self.items
+        let mut found: Vec<&Item> = self
+            .items
             .iter()
             .filter(|item| {
                 let text = simple(&format!("{} {}", item.label, item.detail));
                 query.split_whitespace().all(|word| text.contains(word))
             })
-            .collect()
+            .collect();
+        // Whoever writes `/context` wants that command, not the first one that speaks of context.
+        let command = format!("/{}", query.trim());
+        if command.len() > 1 {
+            found.sort_by_key(|item| !item.detail.split_whitespace().any(|word| simple(word).starts_with(&command)));
+        }
+        found
     }
 
     pub fn write(&mut self, text: &str) {
