@@ -90,6 +90,10 @@ pub enum Hit {
     /// Covers what is behind the search window.
     Nothing,
     ClosePicker,
+    /// What is written in the search window; this row of it is shown.
+    Query {
+        row: usize,
+    },
     /// Item of the search window.
     Pick(usize),
     /// Conversation of the opening screen.
@@ -392,6 +396,11 @@ impl App {
         match hit {
             Hit::Nothing => {}
             Hit::ClosePicker => self.picker = None,
+            Hit::Query { row } => {
+                if let Some(picker) = &mut self.picker {
+                    picker.query.click(width.into(), row, column.into());
+                }
+            }
             Hit::Pick(index) => {
                 if let Some(picker) = &mut self.picker {
                     picker.selected = index;
@@ -504,7 +513,15 @@ impl App {
             KeyCode::Down => picker.step(1),
             // Erasing past the start closes it, as if the `/` had been erased.
             KeyCode::Backspace if picker.query.is_empty() => self.picker = None,
-            KeyCode::Backspace => picker.erase(),
+            KeyCode::Backspace if ctrl => picker.rewrite(Editor::delete_word),
+            KeyCode::Backspace => picker.rewrite(Editor::backspace),
+            KeyCode::Delete => picker.rewrite(Editor::delete),
+            KeyCode::Char('u') if ctrl => picker.rewrite(Editor::clear),
+            KeyCode::Char('w' | 'h') if ctrl => picker.rewrite(Editor::delete_word),
+            KeyCode::Left => return picker.query.left(),
+            KeyCode::Right => return picker.query.right(),
+            KeyCode::Home => return picker.query.home(),
+            KeyCode::End => return picker.query.end(),
             KeyCode::Tab if matches!(picker.kind, Kind::Projects | Kind::ModelFolder) => picker.complete(),
             KeyCode::Enter | KeyCode::Tab => return self.pick(),
             KeyCode::Char(letter) if !ctrl => picker.write(letter.encode_utf8(&mut [0; 4])),
@@ -521,13 +538,13 @@ impl App {
             Kind::ModelFolder => Action::ModelFolder,
             _ => return,
         };
-        let path = projects::is_path(&picker.query);
+        let path = projects::is_path(picker.query.text());
         if !path && !picker.lists_paths {
             return;
         }
         let item = |(label, path)| Item { label, detail: String::new(), action: action(path) };
         let items = if path {
-            projects::complete(&picker.query).into_iter().map(item).collect()
+            projects::complete(picker.query.text()).into_iter().map(item).collect()
         } else if picker.kind == Kind::ModelFolder {
             Vec::new()
         } else {

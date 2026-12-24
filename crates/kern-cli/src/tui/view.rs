@@ -656,10 +656,13 @@ fn search(frame: &mut Frame, picker: &Picker, hits: &mut Vec<(Rect, Hit)>) {
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
 
-    let query = if picker.query.is_empty() { span(picker.title(), MUTED) } else { span(picker.query.clone(), TEXT) };
+    // A long text shows only the part where the cursor is.
+    let writing = Rect { x: inner.x + 2, width: inner.width.saturating_sub(2), height: 1, ..inner };
+    let (rows, (place, column)) = picker.query.rows(writing.width.into());
+    let query = if picker.query.is_empty() { span(picker.title(), MUTED) } else { span(rows[place].clone(), TEXT) };
+    hits.push((writing, Hit::Query { row: place }));
     frame.render_widget(Line::from(vec![bold("› ", ACCENT), query]), row(inner, 0, 1));
-    let typed = Span::raw(&picker.query).width() as u16;
-    frame.set_cursor_position((inner.x + 2 + typed.min(inner.width.saturating_sub(3)), inner.y));
+    frame.set_cursor_position((writing.x + column as u16, writing.y));
 
     let list = Rect { y: inner.y + 2, height: inner.height.saturating_sub(2), ..inner };
     if found.is_empty() {

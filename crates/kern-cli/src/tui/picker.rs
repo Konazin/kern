@@ -1,8 +1,9 @@
 //! The search window, shared by commands, conversations and files.
 
-use std::path::MAIN_SEPARATOR;
+use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 
 use super::app::Action;
+use super::editor::Editor;
 use crate::language::t;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +28,7 @@ pub struct Item {
 #[derive(Debug)]
 pub struct Picker {
     pub kind: Kind,
-    pub query: String,
+    pub query: Editor,
     pub selected: usize,
     pub items: Vec<Item>,
     /// The items are folders of a path being written.
@@ -36,7 +37,7 @@ pub struct Picker {
 
 impl Picker {
     pub fn new(kind: Kind, items: Vec<Item>) -> Self {
-        Self { kind, query: String::new(), selected: 0, items, lists_paths: false }
+        Self { kind, query: Editor::default(), selected: 0, items, lists_paths: false }
     }
 
     pub fn title(&self) -> &'static str {
@@ -53,7 +54,7 @@ impl Picker {
 
     /// Items with every word of the query, in any order and without caring for accents.
     pub fn found(&self) -> Vec<&Item> {
-        let query = simple(&self.query);
+        let query = simple(self.query.text());
         self.items
             .iter()
             .filter(|item| {
@@ -64,7 +65,14 @@ impl Picker {
     }
 
     pub fn write(&mut self, text: &str) {
-        self.query.extend(text.chars().filter(|c| !c.is_control()));
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        // Nobody wants a whole path inside the folder that was offered as a start.
+        let start = self.query.text().strip_prefix('~').is_some_and(|rest| rest == MAIN_SEPARATOR_STR);
+        let drive = text.as_bytes().get(1) == Some(&b':');
+        if start && (drive || text.starts_with(['~', '/', MAIN_SEPARATOR])) {
+            self.query.clear();
+        }
+        self.query.insert(&text);
         self.selected = 0;
     }
 
@@ -73,13 +81,15 @@ impl Picker {
         let Some(item) = self.found().get(self.selected).map(|item| (*item).clone()) else { return };
         if let Action::OpenTab(path) | Action::ModelFolder(path) = &item.action {
             let written = if self.lists_paths { item.label } else { crate::projects::shown(path) };
-            self.query = format!("{}{MAIN_SEPARATOR}", written.trim_end_matches(['/', MAIN_SEPARATOR]));
+            self.query.clear();
+            self.query.insert(&format!("{}{MAIN_SEPARATOR}", written.trim_end_matches(['/', MAIN_SEPARATOR])));
             self.selected = 0;
         }
     }
 
-    pub fn erase(&mut self) {
-        self.query.pop();
+    /// Changes what is written, such as erasing a letter.
+    pub fn rewrite(&mut self, change: fn(&mut Editor)) {
+        change(&mut self.query);
         self.selected = 0;
     }
 
@@ -114,4 +124,34 @@ fn simple(text: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_path_takes_the_place_of_the_offered_start() {
+        let written = |parts: &[&str]| {
+            let mut picker = Picker::new(Kind::ModelFolder, Vec::new());
+            parts.iter().for_each(|part| picker.write(part));
+            picker.query.text().to_string()
+        };
+        let start = format!("~{MAIN_SEPARATOR}");
+        assert_eq!(written(&[&start, "/mnt/models"]), "/mnt/models");
+        assert_eq!(written(&[&start, "/", "m", "n", "t", "/"]), "/mnt/");
+        assert_eq!(written(&[&start, "ia"]), format!("{start}ia"));
+        assert_eq!(written(&[&start, "D:\\ia"]), "D:\\ia");
+    }
+
+    #[test]
+    fn the_middle_of_the_text_can_be_corrected() {
+        let mut picker = Picker::new(Kind::Projects, Vec::new());
+        picker.write("/mtn/x");
+        (0..2).for_each(|_| picker.query.left());
+        picker.rewrite(Editor::backspace);
+        picker.query.left();
+        picker.write("n");
+        assert_eq!(picker.query.text(), "/mnt/x");
+    }
 }
