@@ -102,6 +102,11 @@ impl Abilities {
         self.switch || !self.efforts.is_empty()
     }
 
+    /// The effort is part of the instructions, instead of a switch at the end of the prompt.
+    pub fn effort_in_prompt(&self) -> bool {
+        !self.switch && !self.efforts.is_empty()
+    }
+
     /// The levels that make a difference.
     pub fn levels(&self) -> &'static [Thinking] {
         match self.thinks() {
@@ -172,6 +177,14 @@ mod tests {
             assert_eq!(asked("reasoning_effort", level), json!({"chat_template_kwargs": {"reasoning_effort": effort}}));
         }
         assert_eq!(asked("plain", Thinking::High), json!({"chat_template_kwargs": {}}));
+    }
+
+    #[test]
+    fn only_an_effort_without_a_switch_lives_in_the_instructions() {
+        for (template, there) in [("reasoning_effort", true), ("enable_thinking reasoning_effort", false), ("x", false)]
+        {
+            assert_eq!(Abilities::read(&json!({"chat_template": template})).unwrap().effort_in_prompt(), there);
+        }
     }
 
     #[test]

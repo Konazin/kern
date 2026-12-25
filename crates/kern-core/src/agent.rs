@@ -278,7 +278,7 @@ impl Agent {
                 if empty > 2 {
                     return Err(Error::Empty { cut_off: turn.cut_off() });
                 }
-                thinking = Thinking::Off;
+                thinking = self.quieter(thinking);
                 budget::shorten_old_results(current);
                 continue;
             }
@@ -336,7 +336,16 @@ impl Agent {
             }
 
             if self.report.stats.tool_rounds >= self.config.max_rounds {
-                return self.wrap_up(Stop::RoundLimit, unchecked, &system, current, &schemas, cancel, listen);
+                return self.wrap_up(
+                    Stop::RoundLimit,
+                    unchecked,
+                    &system,
+                    current,
+                    &schemas,
+                    self.quieter(thinking),
+                    cancel,
+                    listen,
+                );
             }
 
             self.report.stats.tool_rounds += 1;
@@ -360,10 +369,28 @@ impl Agent {
                 current.push(Message::tool(call, done.text));
             }
             if refusals >= REFUSALS {
-                return self.wrap_up(Stop::Refused, unchecked, &system, current, &schemas, cancel, listen);
+                return self.wrap_up(
+                    Stop::Refused,
+                    unchecked,
+                    &system,
+                    current,
+                    &schemas,
+                    self.quieter(thinking),
+                    cancel,
+                    listen,
+                );
             }
             if circles.stuck() {
-                return self.wrap_up(Stop::Repeating, unchecked, &system, current, &schemas, cancel, listen);
+                return self.wrap_up(
+                    Stop::Repeating,
+                    unchecked,
+                    &system,
+                    current,
+                    &schemas,
+                    self.quieter(thinking),
+                    cancel,
+                    listen,
+                );
             }
         }
     }
@@ -402,6 +429,7 @@ impl Agent {
         system: &str,
         current: &mut Vec<Message>,
         schemas: &[Value],
+        thinking: Thinking,
         cancel: &Cancel,
         listen: Listener,
     ) -> Result<Answer, Error> {
@@ -417,13 +445,20 @@ impl Agent {
                     and what you would try next.";
         current.push(Message::user(request));
         // The tools stay in the request: without them the server would have to read the whole prompt again.
-        let text = match self.next_turn(system, current, schemas, Thinking::Off, false, cancel, listen) {
+        let text = match self.next_turn(system, current, schemas, thinking, false, cancel, listen) {
             Ok(turn) => turn.content.trim().to_string(),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             // The work is already done, so a failure here only costs the explanation.
             Err(_) => String::new(),
         };
         Ok(Answer { text, stop })
+    }
+
+    /// For a reply that does not need thinking. Some models read their effort in the first lines of the prompt, and
+    /// changing it there would make the server read everything again.
+    fn quieter(&self, thinking: Thinking) -> Thinking {
+        let fixed = self.backend.abilities().is_some_and(|model| model.effort_in_prompt());
+        if fixed { thinking } else { Thinking::Off }
     }
 
     /// Kern's tools, plus the ones that reach the extras.

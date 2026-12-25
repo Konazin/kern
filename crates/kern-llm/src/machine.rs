@@ -21,6 +21,9 @@ const LEAST_SAVED: u64 = GIB;
 const MOST_SAVED: u64 = 2 * GIB;
 /// A context where most work fits without shortening.
 const ENOUGH: usize = 16384;
+/// Tokens read at a time when part of the model is in system memory. The default is 512, and each batch pays again for
+/// taking that part to the card.
+const SHARED_BATCH: &str = "1024";
 /// Drivers sometimes take long to wake up a second card.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -127,6 +130,8 @@ impl Machine {
             args.extend(["--device".into(), card.id.clone()]);
             if place == Place::Card {
                 args.extend(["-ngl".into(), "99".into()]);
+            } else if place == Place::Split {
+                args.extend(["--ubatch-size".into(), SHARED_BATCH.into()]);
             }
         }
         let in_memory = if place == Place::Card { 0 } else { Self::memory(model, context, compact) };
@@ -250,7 +255,7 @@ mod tests {
     #[test]
     fn only_a_model_that_fits_is_forced_onto_the_card() {
         assert_eq!(machine(16, 8).plan(&model(2600)).args, ["--device", "Vulkan0", "-ngl", "99"]);
-        assert_eq!(machine(16, 4).plan(&model(5900)).args, ["--device", "Vulkan0"]);
+        assert_eq!(machine(16, 4).plan(&model(5900)).args, ["--device", "Vulkan0", "--ubatch-size", "1024"]);
         assert!(machine(16, 0).plan(&model(2600)).args.is_empty());
     }
 
