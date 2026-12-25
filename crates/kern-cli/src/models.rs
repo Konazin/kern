@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::{env, fs, thread};
 
 use directories::BaseDirs;
-use kern_llm::{HttpBackend, Machine, ModelFile, Place, ServerOptions};
+use kern_llm::{HttpBackend, Machine, ModelFile, Place, ServerOptions, newest_server};
 
 use crate::config::{Config, Server};
 use crate::download::{self, Download, Problem, Progress, Source};
@@ -146,9 +146,15 @@ pub struct Models {
     /// The person asked for this address, so there is nothing to choose.
     fixed_url: bool,
     chosen: Mutex<Option<PathBuf>>,
-    machine: Arc<OnceLock<Machine>>,
+    machine: Arc<OnceLock<(PathBuf, Machine)>>,
     /// One at a time, shared by every tab.
     download: Mutex<Option<(&'static Suggestion, Download)>>,
+}
+
+fn measure(binary: &Path) -> (PathBuf, Machine) {
+    let binary = newest_server(binary);
+    let machine = Machine::measure(&binary);
+    (binary, machine)
 }
 
 impl Models {
@@ -164,7 +170,7 @@ impl Models {
         if !fixed_url {
             let (machine, binary) = (machine.clone(), config.server.binary.clone());
             thread::spawn(move || {
-                machine.get_or_init(|| Machine::measure(&binary));
+                machine.get_or_init(|| measure(&binary));
             });
         }
         Self {
@@ -179,7 +185,16 @@ impl Models {
     }
 
     pub fn machine(&self) -> &Machine {
-        self.machine.get_or_init(|| Machine::measure(&self.server.binary))
+        &self.found().1
+    }
+
+    /// The `llama-server` that opens the models.
+    pub fn binary(&self) -> &Path {
+        &self.found().0
+    }
+
+    fn found(&self) -> &(PathBuf, Machine) {
+        self.machine.get_or_init(|| measure(&self.server.binary))
     }
 
     pub fn chosen(&self) -> Option<PathBuf> {
@@ -216,7 +231,7 @@ impl Models {
             });
         let own = !self.server.args.is_empty();
         Some(ServerOptions {
-            binary: self.server.binary.clone(),
+            binary: self.binary().into(),
             model: path,
             context,
             args: if own { self.server.args.clone() } else { args },

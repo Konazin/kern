@@ -110,7 +110,10 @@ fn status(project: &Path, config: &Config) -> Result<ExitCode, String> {
     line(texts.status_computer, &models::computer(machine));
     let best = models::recommend(machine);
     line(texts.status_advice, &format!("{} ({})", best.name, best.page));
-    if !machine.server {
+    if machine.server {
+        let build = kern_llm::build(models.binary()).map(|number| format!(" (build {number})")).unwrap_or_default();
+        line("llama-server", &format!("{}{build}", models.binary().display()));
+    } else {
         line("llama-server", texts.no_server);
     }
     if let Some(options) = models.options() {

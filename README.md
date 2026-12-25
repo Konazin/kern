@@ -205,7 +205,7 @@ O Kern fala a versão 2026-07-28 do protocolo e as anteriores desde 2024-11-05. 
 
 ## Configurar
 
-Na primeira vez, o Kern mostra os modelos GGUF que achou no computador e diz se cada um cabe na placa de vídeo ou na RAM. Ele também recomenda um e baixa por você, se você quiser: mostra o progresso, pode parar e continuar outro dia, e confere se o arquivo é o certo. O download usa o `curl`, que já vem no Windows, no macOS e em quase todo Linux; sem ele, o Kern diz de onde baixar. Depois, `/modelo` troca quando você quiser, e a escolha fica guardada. O `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), precisa estar instalado.
+Na primeira vez, o Kern mostra os modelos GGUF que achou no computador e diz se cada um cabe na placa de vídeo ou na RAM. Ele também recomenda um e baixa por você, se você quiser: mostra o progresso, pode parar e continuar outro dia, e confere se o arquivo é o certo. O download usa o `curl`, que já vem no Windows, no macOS e em quase todo Linux; sem ele, o Kern diz de onde baixar. Depois, `/modelo` troca quando você quiser, e a escolha fica guardada. O `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), precisa estar instalado. Se houver mais de um no computador, como o que o Unsloth traz, o Kern usa o mais novo; `kern status` mostra qual.
 
 O contexto e o uso da placa saem do tamanho do modelo e da memória do computador. `/contexto` mostra os tamanhos que o modelo aceita, diz onde cada um cabe e guarda a sua escolha para aquele modelo; também dá para escrever um número. Quando o contexto não cabe inteiro na placa, o Kern o guarda em 8 bits em vez de 16, o que usa metade da memória. O que ainda passar da placa vai para a RAM e deixa tudo mais lento. As recomendações seguem esta tabela, com 3 GB ou mais de RAM livres para o resto do sistema:
 
@@ -245,7 +245,9 @@ context = 8192
 args = ["--device", "Vulkan0", "-ngl", "99"]
 ```
 
-Ao abrir o modelo, o Kern liga `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM`. Em placas sem Resizable BAR, o Vulkan do llama.cpp pode deixar parte do modelo na RAM comum: na RX 5700, a geração foi de 30 para 81 tokens por segundo com essa opção. Se você abre o `llama-server` por conta própria, ligue a variável nele.
+Mantenha o `llama-server` em dia. Em uma RX 5700 de 8 GB, o GPT OSS 20B, que não cabe inteiro na placa, foi de 6 para 24 tokens por segundo só com a troca de uma versão de outubro (build 11681) pela de dezembro (13656). Para fixar um programa, escreva `binary = "/caminho/llama-server"` em `[server]`.
+
+Em placas sem Resizable BAR, o Vulkan do llama.cpp pode deixar parte do modelo na RAM comum: na RX 5700, a geração foi de 30 para 81 tokens por segundo com `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM`. O Kern liga essa variável quando a placa precisa ou quando não dá para saber. Se você abre o `llama-server` por conta própria, ligue nele.
 
 Se o projeto tiver `KERN.md`, `AGENTS.md` ou `CLAUDE.md`, as primeiras 2.000 letras entram no prompt.
 

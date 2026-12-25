@@ -106,32 +106,30 @@ export component Button inherits Press {
     }
 }
 
-// The K of the logo. The gap opens and closes while Kern thinks.
+// The logo: a K with a planet in its arms, which goes around while Kern thinks.
 export component Mark inherits Rectangle {
     in property <bool> moving;
     in property <color> ink: Look.accent;
-    property <float> beat: moving ? abs(sin(animation-tick() / 5ms * 1deg)) : 0;
+    property <angle> turn: moving ? animation-tick() / 5ms * 1deg : 0deg;
     height: 26px;
-    width: 26px;
+    width: 32px;
     Path {
         x: 0;
         y: 0;
-        width: root.height * 579.488 / 700;
+        width: root.height * 584 / 700;
         height: root.height;
-        viewbox-width: 579.488;
+        viewbox-width: 584;
         viewbox-height: 700;
         fill: root.ink;
-        commands: "M148 0L148 700L0 700L0 0Z";
+        commands: "M148 0L148 700L0 700L0 0ZM401 700L188 387L188 313L401 0L579 0L341 350L579 700Z";
     }
-    Path {
-        x: root.beat * root.height * 0.1;
-        y: 0;
-        width: root.height * 579.488 / 700;
-        height: root.height;
-        viewbox-width: 579.488;
-        viewbox-height: 700;
-        fill: root.ink;
-        commands: "M401 700L188 387L188 313L401 0L579 0L341 350L579 700Z";
+    Rectangle {
+        width: root.height * 172 / 700;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.height * (412 + 90 * (1 - cos(root.turn))) / 700;
+        y: root.height * (264 + 70 * sin(root.turn)) / 700;
+        background: root.ink;
     }
 }
 
@@ -144,7 +142,7 @@ export component Name inherits Rectangle {
         viewbox-width: 2380;
         viewbox-height: 700;
         fill: Look.accent;
-        commands: "M148 700L0 700L0 0L148 0ZM188 387L188 313L401 0L579 0L341 350L579 700L401 700Z";
+        commands: "M148 700L0 700L0 0L148 0ZM188 387L188 313L401 0L579 0L341 350L579 700L401 700ZM584 350A86 86 0 1 1 412 350A86 86 0 1 1 584 350Z";
     }
     Path {
         width: 100%;
