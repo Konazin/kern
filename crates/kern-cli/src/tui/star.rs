@@ -72,7 +72,7 @@ impl Stage {
     }
 
     /// From the darkest to the brightest part.
-    fn colors(self) -> [Rgb; 4] {
+    pub fn colors(self) -> [Rgb; 4] {
         const NIGHT: Rgb = hex(0x050304);
         match self {
             Self::Void => [NIGHT, hex(0x2a1a22), hex(0x593343), hex(0xbda5af)],
@@ -140,7 +140,7 @@ pub fn paint(buffer: &mut Buffer, area: Rect, stage: Stage, time: f32) {
 }
 
 /// Brightness at a point, counted from the middle of the star. The shapes go about 6 to each side.
-fn glow(stage: Stage, x: f32, y: f32, time: f32) -> f32 {
+pub fn glow(stage: Stage, x: f32, y: f32, time: f32) -> f32 {
     let (r, angle) = (x.hypot(y), y.atan2(x));
     let wave = |rays: f32, turns: f32| (rays * angle + TAU * turns * time).sin();
     // A disk with a soft edge and light around it.

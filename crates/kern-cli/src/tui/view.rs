@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block as Box, BorderType, Clear, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use super::app::{App, Block, Choice, Entry, Hit, Question, StepState, Work};
+use super::app::{App, Block, Choice, Entry, Hit, Question, StepState, Work, step_name};
 use super::art::{self, Hole, Mood};
 use super::picker::{Kind, Picker};
 use super::tabs::{Mark, Signal};
@@ -413,19 +413,6 @@ fn block_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
             lines
         }
     }
-}
-
-fn step_name(name: &str, state: StepState) -> String {
-    let Some((_, [doing, done, not_done])) = t().steps.iter().find(|(tool, _)| *tool == name) else {
-        return name.into(); // from outside Kern
-    };
-    match state {
-        StepState::Running => doing,
-        StepState::Done => done,
-        // "Edited" would be a lie when the edit was refused.
-        StepState::Denied | StepState::Failed => not_done,
-    }
-    .to_string()
 }
 
 // -------------------------------------------------------------------- approval

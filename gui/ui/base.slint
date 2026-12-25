@@ -1,0 +1,157 @@
+import "fonts/SchibstedGrotesk.ttf";
+import "fonts/JetBrainsMono.ttf";
+
+export global Look {
+    in property <color> accent: #ff4a95;
+    in property <color> soft: #ff8fbd;
+    out property <color> night: #050304;
+    out property <color> side: #0d070a;
+    out property <color> panel: #1a1015;
+    out property <color> raised: #301a24;
+    out property <color> line: #593343;
+    out property <color> text: #ffffff;
+    out property <color> body: #d9c8d0;
+    out property <color> muted: #bda5af;
+    out property <color> green: #7be0a4;
+    out property <color> red: #ff9a7a;
+    out property <color> yellow: #ffd9a0;
+    out property <string> mono: "JetBrains Mono";
+}
+
+// What the window says, in the person's language.
+export global Say {
+    in property <string> new-chat;
+    in property <string> search;
+    in property <string> extras;
+    in property <string> open-folder;
+    in property <string> settings;
+    in property <string> cite-file;
+    in property <string> context;
+    in property <string> free-space;
+    in property <string> context-size;
+    in property <string> queued;
+    in property <string> send-now;
+    in property <string> undo;
+    in property <string> commit;
+    in property <string> change;
+    in property <string> refuse;
+    in property <string> stop;
+    in property <string> send;
+    in property <string> copy;
+    in property <string> see-change;
+    in property <string> see;
+    in property <string> made-with;
+    in property <string> your-computer;
+    in property <string> nothing-found;
+    in property <string> weight;
+    in property <string> weight-about;
+    in property <string> no-extras;
+    in property <string> how-to-add;
+    in property <string> pin;
+    in property <string> comment;
+}
+
+export component Icon inherits Path {
+    in property <color> ink: Look.muted;
+    width: 18px;
+    height: 18px;
+    viewbox-width: 18;
+    viewbox-height: 18;
+    stroke: ink;
+    stroke-width: 1.6px;
+}
+
+// A place to press, which lights up under the pointer.
+export component Press inherits Rectangle {
+    in property <color> back: transparent;
+    in property <string> label;
+    in property <bool> on: true;
+    callback clicked;
+    out property <bool> has-hover: touch.has-hover;
+    border-radius: 10px;
+    background: touch.has-hover && on ? Look.raised : back;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        enabled: root.on;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    @children
+}
+
+export component Button inherits Press {
+    in property <string> text;
+    in property <bool> main;
+    in property <color> ink: Look.text;
+    label: text;
+    min-width: 60px;
+    horizontal-stretch: 1;
+    height: 44px;
+    border-radius: 12px;
+    back: Look.raised;
+    background: root.main ? (root.has-hover ? Look.soft : Look.accent) : (root.has-hover ? Look.line : root.back);
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            color: root.main ? #1a0410 : root.ink;
+            font-weight: root.main ? 700 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// The K of the logo. The gap opens and closes while Kern thinks.
+export component Mark inherits Rectangle {
+    in property <bool> moving;
+    in property <color> ink: Look.accent;
+    property <float> beat: moving ? abs(sin(animation-tick() / 5ms * 1deg)) : 0;
+    height: 26px;
+    width: 26px;
+    Path {
+        x: 0;
+        y: 0;
+        width: root.height * 579.488 / 700;
+        height: root.height;
+        viewbox-width: 579.488;
+        viewbox-height: 700;
+        fill: root.ink;
+        commands: "M148 0L148 700L0 700L0 0Z";
+    }
+    Path {
+        x: root.beat * root.height * 0.1;
+        y: 0;
+        width: root.height * 579.488 / 700;
+        height: root.height;
+        viewbox-width: 579.488;
+        viewbox-height: 700;
+        fill: root.ink;
+        commands: "M401 700L188 387L188 313L401 0L579 0L341 350L579 700Z";
+    }
+}
+
+export component Name inherits Rectangle {
+    height: 19px;
+    width: self.height * 2380 / 700;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 2380;
+        viewbox-height: 700;
+        fill: Look.accent;
+        commands: "M148 700L0 700L0 0L148 0ZM188 387L188 313L401 0L579 0L341 350L579 700L401 700Z";
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 2380;
+        viewbox-height: 700;
+        fill: Look.text;
+        commands: "M630 700L630 552L1100 552L1100 700ZM630 276L1030 276L1030 424L630 424ZM630 0L1100 0L1100 148L630 148Z M1534 700L1414 514L1475 514L1509 512L1545 505L1577 494L1709 700ZM1160 700L1160 0L1308 0L1308 700ZM1519 5L1549 13L1578 24L1592 32L1617 49L1641 69L1661 93L1678 118L1686 132L1697 161L1705 191L1708 206L1710 237L1708 268L1705 283L1697 313L1692 328L1678 356L1670 369L1661 381L1641 405L1617 425L1605 434L1578 450L1564 456L1549 461L1519 469L1489 474L1348 474L1348 326L1479 326L1490 324L1507 319L1517 314L1532 304L1547 286L1557 266L1560 254L1562 237L1561 225L1557 208L1547 188L1536 174L1527 166L1507 155L1490 150L1479 148L1348 148L1348 0L1489 0Z M1928 700L1780 700L1780 0L1928 0ZM2192 393L2192 680L1968 307L1968 20ZM2232 0L2380 0L2380 700L2232 700Z";
+    }
+}

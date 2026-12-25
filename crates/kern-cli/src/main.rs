@@ -1,29 +1,14 @@
-mod approve;
-mod config;
-mod demo;
-mod download;
-mod explain;
-mod extras;
-mod judge;
-mod language;
-mod models;
-mod projects;
-mod run;
-mod sessions;
-mod tui;
-mod update;
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use kern_cli::config::{self, Config};
+use kern_cli::extras::Catalog;
+use kern_cli::language::{Language, t};
+use kern_cli::models::{self, Models};
+use kern_cli::{demo, run, tui, update};
 use kern_llm::{Backend, HttpBackend};
 use kern_tools::{Extra, Journal, Workspace};
-
-use crate::config::Config;
-use crate::extras::Catalog;
-use crate::language::{Language, t};
-use crate::models::Models;
 
 /// Coding agent for local models. Without a command, opens the interface
 #[derive(Parser)]

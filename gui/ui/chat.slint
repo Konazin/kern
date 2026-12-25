@@ -1,0 +1,210 @@
+import { Look, Say, Icon, Press, Button, Mark } from "base.slint";
+
+export enum PieceKind { user, answer, code, step, note, error }
+
+export struct Piece {
+    kind: PieceKind,
+    rich: styled-text,
+    text: string,
+    target: string,
+    result: string,
+    color: color,
+    changes: bool,
+}
+
+export struct DiffLine { number: string, sign: string, code: string }
+
+export component Chat inherits Rectangle {
+    in property <[Piece]> pieces;
+    in property <string> doing;
+    in property <string> ask;
+    in property <string> ask-about;
+    in property <bool> seeing;
+    callback changes(int);
+    callback copy(string);
+    callback see-question;
+    property <bool> follow: true;
+    clip: true;
+
+    function to-end() {
+        if (follow) { flick.content-y = min(0px, flick.height - flick.content-height); }
+    }
+    public function go-to-end() { follow = true; to-end(); }
+
+    flick := Flickable {
+        content-height: all.preferred-height;
+        flicked => { root.follow = self.content-y <= self.height - self.content-height + 8px; }
+        changed content-height => { root.to-end(); }
+        changed height => { root.to-end(); }
+        all := VerticalLayout {
+            x: max(24px, (flick.width - 700px) / 2);
+            width: min(700px, flick.width - 48px);
+            alignment: start;
+            padding-top: 28px;
+            padding-bottom: 20px;
+            spacing: 14px;
+            for piece[i] in root.pieces: VerticalLayout {
+                if piece.kind == PieceKind.user: HorizontalLayout {
+                    alignment: end;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    Rectangle {
+                        max-width: all.width * 0.84;
+                        background: Look.raised;
+                        border-radius: 16px;
+                        border-bottom-right-radius: 4px;
+                        VerticalLayout { padding: 10px; padding-left: 16px; padding-right: 16px; Text { text: piece.text; color: Look.text; wrap: word-wrap; } }
+                    }
+                }
+                if piece.kind == PieceKind.answer: StyledText { text: piece.rich; default-color: Look.text; default-font-size: 16px; }
+                if piece.kind == PieceKind.code: Rectangle {
+                    background: Look.side;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Look.raised;
+                    VerticalLayout { padding: 14px; padding-right: 48px; Text { text: piece.text; color: Look.yellow; font-family: Look.mono; font-size: 13px; wrap: char-wrap; } }
+                    Press { x: parent.width - 40px; y: 6px; width: 34px; height: 34px; label: Say.copy; clicked => { root.copy(piece.text); } Icon { width: 15px; height: 15px; commands: "M 6 6 H 15 V 15 H 6 Z M 12 6 V 3 H 3 V 12 H 6"; } }
+                }
+                if piece.kind == PieceKind.step: Press {
+                    on: piece.changes;
+                    height: 28px;
+                    label: piece.text;
+                    clicked => { root.changes(i); }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: piece.color; } }
+                        Text { text: piece.text; color: Look.muted; font-size: 14px; vertical-alignment: center; }
+                        Text { text: piece.target; color: Look.text; font-family: Look.mono; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 40px; }
+                        Text { text: piece.result; color: piece.color; font-size: 14px; vertical-alignment: center; }
+                    }
+                }
+                if piece.kind == PieceKind.note || piece.kind == PieceKind.error: Text { text: piece.text; color: piece.kind == PieceKind.error ? Look.red : Look.muted; font-size: 14px; wrap: word-wrap; }
+            }
+            if root.ask != "": Press {
+                height: 64px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Look.accent;
+                back: Look.panel;
+                label: root.ask;
+                clicked => { root.see-question(); }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: root.ask; color: Look.text; font-weight: 600; overflow: elide; }
+                        if root.ask-about != "": Text { text: root.ask-about; color: Look.muted; font-size: 14px; overflow: elide; }
+                    }
+                    if !root.seeing: Text { text: Say.see; color: Look.soft; font-size: 14px; vertical-alignment: center; }
+                }
+            }
+            if root.doing != "": HorizontalLayout {
+                height: 44px;
+                spacing: 16px;
+                alignment: start;
+                VerticalLayout { alignment: center; Mark { moving: true; } }
+                Text { text: root.doing; color: Look.muted; vertical-alignment: center; }
+            }
+        }
+    }
+    if flick.content-height > flick.height: Rectangle {
+        x: parent.width - 8px;
+        width: 4px;
+        border-radius: 2px;
+        height: max(30px, flick.height * (flick.height / flick.content-height));
+        y: (parent.height - self.height) * (-flick.content-y / (flick.content-height - flick.height));
+        background: Look.line;
+    }
+}
+
+// The change that waits for an answer, or the one that was made.
+export component Changes inherits Rectangle {
+    in property <string> title;
+    in property <string> path;
+    in property <string> added;
+    in property <string> removed;
+    in property <[DiffLine]> lines;
+    in property <string> text;
+    in property <string> note;
+    in property <bool> risky;
+    in property <bool> asking;
+    in property <bool> can-undo;
+    in property <string> yes;
+    in property <string> always;
+    in property <bool> can-change;
+    callback close;
+    callback answer(int);
+    callback comment(string);
+    callback undo;
+    callback commit;
+    background: #120a0e;
+    TouchArea { }
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 18px;
+            Text { text: root.title; color: Look.text; font-size: 17px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Press { width: 36px; height: 36px; label: "×"; clicked => { root.close(); } Icon { width: 14px; height: 14px; commands: "M 2 2 L 16 16 M 16 2 L 2 16"; } }
+        }
+        if root.path != "": HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-bottom: 12px;
+            spacing: 10px;
+            Text { text: root.path; color: Look.text; font-family: Look.mono; font-size: 13px; overflow: elide; horizontal-stretch: 1; }
+            Text { text: root.added; color: Look.green; font-size: 14px; }
+            Text { text: root.removed; color: Look.red; font-size: 14px; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Look.night;
+            clip: true;
+            flick := Flickable {
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: flick.width;
+                    alignment: start;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    for line in root.lines: Rectangle {
+                        property <bool> new: line.sign == "+";
+                        property <bool> old: line.sign == "-";
+                        background: new ? #10341f : old ? #44200f : transparent;
+                        touch := TouchArea { clicked => { root.comment(line.number); } }
+                        if touch.has-hover: Rectangle { x: 0; width: 3px; background: Look.accent; }
+                        HorizontalLayout {
+                            padding-right: 16px;
+                            Text { width: 48px; text: line.number + "  "; color: #8d7680; horizontal-alignment: right; font-family: Look.mono; font-size: 13px; }
+                            Text { width: 18px; text: line.sign; color: line.sign == "+" ? Look.green : Look.red; font-family: Look.mono; font-size: 13px; }
+                            Text { text: line.code; color: line.sign == " " ? Look.body : Look.text; font-family: Look.mono; font-size: 13px; wrap: char-wrap; horizontal-stretch: 1; min-height: 22px; }
+                        }
+                    }
+                    if root.text != "": HorizontalLayout { padding: 18px; padding-top: 6px; Text { text: root.text; color: Look.yellow; font-family: Look.mono; font-size: 13px; wrap: char-wrap; } }
+                    if root.note != "": HorizontalLayout { padding: 18px; padding-top: 6px; Text { text: root.note; color: root.risky ? Look.red : Look.muted; font-size: 14px; wrap: word-wrap; } }
+                }
+            }
+        }
+        if root.asking: VerticalLayout {
+            padding: 18px;
+            padding-top: 14px;
+            spacing: 8px;
+            Button { main: true; text: root.yes; clicked => { root.answer(0); } }
+            HorizontalLayout {
+                spacing: 8px;
+                if root.always != "": Button { horizontal-stretch: 2; text: root.always; clicked => { root.answer(1); } }
+                if root.can-change: Button { text: Say.change; clicked => { root.answer(3); } }
+                Button { text: Say.refuse; clicked => { root.answer(2); } }
+            }
+        }
+        if !root.asking && root.can-undo: HorizontalLayout {
+            padding: 18px;
+            padding-top: 14px;
+            spacing: 8px;
+            Button { text: Say.undo; clicked => { root.undo(); } }
+            Button { text: Say.commit; clicked => { root.commit(); } }
+        }
+    }
+}

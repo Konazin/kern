@@ -1,0 +1,26 @@
+[package]
+name = "kern-gui"
+description = "Kern in a window."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+
+# On its own, so that whoever only wants the terminal never builds a window.
+[workspace]
+
+[dependencies]
+kern-cli = { path = "../crates/kern-cli" }
+kern-llm = { path = "../crates/kern-llm" }
+kern-tools = { path = "../crates/kern-tools" }
+fontdue = "0.9"
+# Drawn by the processor: no graphics card is needed, and the memory stays low.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

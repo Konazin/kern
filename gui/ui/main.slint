@@ -1,0 +1,471 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look, Say, Icon, Press, Button, Mark, Name } from "base.slint";
+import { Side, Row, RowKind } from "side.slint";
+import { Chat, Changes, Piece, PieceKind, DiffLine } from "chat.slint";
+import { Composer, Mode } from "composer.slint";
+
+export { Look, Say, Row, RowKind, Piece, PieceKind, DiffLine, Mode }
+
+export enum View { home, chat, extras }
+export struct Bit { x: length, y: length, letter: string, color: color, opacity: float }
+export struct Choice { label: string, detail: string }
+export struct Extra { name: string, kind: string, about: string, weight: string, size: length, on: bool }
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <string> label;
+    callback toggled;
+    width: 52px;
+    height: 44px;
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checked: on;
+    accessible-action-default => { root.toggled(); }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+    Rectangle {
+        width: 44px;
+        height: 26px;
+        border-radius: 13px;
+        background: root.on ? Look.accent : Look.raised;
+        Rectangle { x: root.on ? 21px : 3px; width: 20px; height: 20px; border-radius: 10px; background: root.on ? #1a0410 : Look.muted; animate x { duration: 140ms; } }
+    }
+}
+
+component Extras inherits ScrollView {
+    in property <[Extra]> list;
+    in property <image> disc;
+    in property <float> turn;
+    in property <string> weight;
+    out property <bool> holding: orbit.has-hover;
+    callback toggle(int);
+    callback add;
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    VerticalLayout {
+        alignment: start;
+        padding-left: max(28px, (root.visible-width - 860px) / 2);
+        padding-right: self.padding-left;
+        padding-top: 8px;
+        padding-bottom: 40px;
+        spacing: 8px;
+        Text { text: Say.extras; color: Look.text; font-size: 34px; font-weight: 700; }
+        sky := Rectangle {
+            height: 300px;
+            for ring in [0.253, 0.337, 0.46]: Path {
+                property <float> across: self.width / 1px * ring * 0.94;
+                property <float> down: self.height / 1px * ring * 0.82;
+                width: sky.width;
+                height: sky.height;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                stroke: #3b2230;
+                stroke-width: 1px;
+                MoveTo { x: parent.width / 2px - parent.across; y: parent.height / 2px; }
+                ArcTo { x: parent.width / 2px + parent.across; y: parent.height / 2px; radius-x: parent.across; radius-y: parent.down; sweep: true; }
+                ArcTo { x: parent.width / 2px - parent.across; y: parent.height / 2px; radius-x: parent.across; radius-y: parent.down; sweep: true; }
+            }
+            Image { source: root.disc; width: 288px; height: 130px; }
+            orbit := TouchArea { }
+            for extra[i] in root.list: Press {
+                property <float> ring: !extra.on ? 0.46 : extra.size > 14px ? 0.253 : 0.337;
+                property <angle> at: (root.turn + i / root.list.length) * 360deg;
+                animate ring { duration: 700ms; easing: ease-out; }
+                width: dot.width + tag.preferred-width + 30px;
+                height: 44px;
+                border-radius: 22px;
+                x: min(sky.width + sky.x - self.width, sky.width * (0.5 + ring * 0.94 * cos(at)) - 22px);
+                y: sky.height * (0.5 + ring * 0.82 * sin(at)) - 22px;
+                label: extra.name;
+                clicked => { root.toggle(i); }
+                dot := Rectangle { x: 10px; width: extra.size; height: extra.size; border-radius: self.width / 2; background: extra.on ? Look.soft : #8d7680; }
+                tag := Text { x: dot.width + 19px; text: extra.name; color: extra.on ? Look.text : Look.muted; font-size: 14px; }
+            }
+        }
+        if root.list.length > 0: HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Text { text: root.weight; color: Look.text; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+            Text { text: Say.weight-about; color: Look.muted; font-size: 14px; vertical-alignment: center; }
+        }
+        if root.list.length == 0: Text { text: Say.no-extras; color: Look.muted; wrap: word-wrap; }
+        for extra[i] in root.list: VerticalLayout {
+            Rectangle { height: 1px; background: Look.raised; }
+            HorizontalLayout {
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    HorizontalLayout { spacing: 10px; alignment: start; Text { text: extra.name; color: Look.text; font-weight: 600; } Text { text: extra.kind; color: Look.muted; font-size: 14px; vertical-alignment: center; } }
+                    if extra.about != "": Text { text: extra.about; color: Look.body; font-size: 14px; wrap: word-wrap; }
+                }
+                Text { text: extra.weight; color: Look.muted; font-size: 14px; vertical-alignment: center; }
+                VerticalLayout { alignment: center; Switch { on: extra.on; label: extra.name; toggled => { root.toggle(i); } } }
+            }
+        }
+        HorizontalLayout { padding-top: 10px; alignment: start; Button { text: Say.how-to-add; clicked => { root.add(); } } }
+        Text { text: Say.made-with; color: Look.muted; font-size: 13px; }
+    }
+}
+
+export component Main inherits Window {
+    title: "Kern";
+    icon: @image-url("kern.png");
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 420px;
+    min-height: 480px;
+    background: Look.night;
+    default-font-family: "Schibsted Grotesk";
+    default-font-size: 15px;
+
+    in property <View> view: View.home;
+    in property <[Row]> rows;
+    in property <string> extras-on;
+    in property <string> model;
+    in property <string> memory;
+    in property <float> memory-used;
+    in property <string> heading;
+    in property <string> place;
+    in property <string> question;
+    in property <[string]> ideas;
+    in property <string> notice;
+
+    in property <image> name;
+    in property <image> disc;
+    in property <length> hole-x;
+    in property <length> hole-y;
+    in property <length> hole-width;
+    in property <[Bit]> bits;
+    in property <image> small-disc;
+    in property <float> turn;
+    out property <bool> holding;
+
+    in property <[Piece]> pieces;
+    in property <string> doing;
+    in property <string> ask;
+    in property <string> ask-about;
+
+    in-out property <bool> panel;
+    in property <bool> has-panel;
+    in property <string> panel-title;
+    in property <string> panel-path;
+    in property <string> panel-added;
+    in property <string> panel-removed;
+    in property <[DiffLine]> panel-lines;
+    in property <string> panel-text;
+    in property <string> panel-note;
+    in property <bool> panel-risky;
+    in property <bool> panel-asking;
+    in property <bool> panel-undo;
+    in property <string> panel-yes;
+    in property <string> panel-always;
+    in property <bool> panel-change;
+
+    in-out property <string> draft;
+    in property <string> hint;
+    in property <[Mode]> modes;
+    in property <int> mode;
+    in property <bool> busy;
+    in property <string> queued;
+    in property <string> context;
+    in property <float> context-used;
+    in property <string> context-about;
+
+    in property <bool> picking;
+    in property <string> pick-hint;
+    in property <string> pick-top;
+    in-out property <string> query;
+    in property <[Choice]> choices;
+    in property <int> chosen;
+
+    in property <[Extra]> extras;
+    in property <string> extras-weight;
+
+    callback new-chat;
+    callback search;
+    callback open-extras;
+    callback pick-row(int);
+    callback more-row(int);
+    callback open-folder;
+    callback open-models;
+    callback replay;
+    callback sky-size(length, length);
+    callback sky-pull(length, length);
+    callback sky-release;
+    callback idea(int);
+    callback changes(int);
+    callback copy(string);
+    callback answer(int);
+    callback comment(string);
+    callback undo;
+    callback commit;
+    callback send;
+    callback stop;
+    callback cite;
+    callback set-mode(int);
+    callback send-now;
+    callback drop-queued;
+    callback free;
+    callback context-size;
+    callback typed(string);
+    callback pick(int);
+    callback pick-step(int);
+    callback pick-complete;
+    callback pick-close;
+    callback toggle-extra(int);
+    callback add-extra;
+    callback shortcut(string) -> bool;
+
+    public function focus-box() { composer.focus-box(); }
+    public function put(text: string) { composer.put(text); }
+    public function to-end() { chat.go-to-end(); }
+    public function copy-text(text: string) { copied.text = text; copied.select-all(); copied.copy(); }
+    property <bool> narrow: root.width < 760px;
+    property <bool> tight: root.width < 1100px;
+
+    // Only a text field can reach the clipboard.
+    copied := TextInput { visible: false; width: 0px; height: 0px; single-line: false; }
+
+    changed narrow => { side.wide = !root.narrow; }
+    init => { side.wide = !root.narrow; }
+
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (event.modifiers.control && !event.modifiers.shift && root.shortcut(event.text)) { return accept; }
+            if (event.text == Key.Escape && !root.picking && root.busy) { root.stop(); return accept; }
+            return reject;
+        }
+        HorizontalLayout {
+            // With a place of its own, the content does not decide the size of the window.
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            side := Side {
+                rows: root.rows;
+                at-home: root.view == View.home;
+                at-extras: root.view == View.extras;
+                extras-on: root.extras-on;
+                model: root.model;
+                memory: root.memory;
+                used: root.memory-used;
+                new-chat => { root.new-chat(); }
+                search => { root.search(); }
+                extras => { root.open-extras(); }
+                pick(i) => { root.pick-row(i); }
+                more(i) => { root.more-row(i); }
+                open-folder => { root.open-folder(); }
+                models => { root.open-models(); }
+                settings => { root.search(); }
+                replay => { root.replay(); }
+            }
+            stage := Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    padding-right: root.panel && root.has-panel && root.view == View.chat && !root.tight ? changes.width : 0px;
+                    if root.view != View.home: HorizontalLayout {
+                        height: 48px;
+                        padding-left: 20px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text { text: root.heading; color: Look.text; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                        Text { text: root.place; color: Look.muted; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        if root.has-panel && !root.panel && root.view == View.chat: VerticalLayout { alignment: center; Press { width: see.preferred-width + 24px; height: 34px; back: Look.panel; label: Say.see-change; clicked => { root.panel = true; } see := Text { text: Say.see-change; color: Look.text; font-size: 14px; } } }
+                    }
+                    if root.view == View.home: sky := Rectangle {
+                        vertical-stretch: 1;
+                        changed width => { root.sky-size(self.width, self.height); }
+                        changed height => { root.sky-size(self.width, self.height); }
+                        init => { root.sky-size(self.width, self.height); }
+                        clip: true;
+                        Image { source: root.name; width: 100%; height: 100%; image-fit: fill; accessible-role: image; accessible-label: "Kern"; }
+                        for bit in root.bits: Text { x: bit.x - 4px; y: bit.y - 8px; text: bit.letter; color: bit.color; opacity: bit.opacity; font-family: Look.mono; font-size: 11px; }
+                        Image { source: root.disc; x: root.hole-x - self.width / 2; y: root.hole-y - self.height / 2; width: root.hole-width; height: self.width * 56 / 124; image-fit: fill; }
+                        touch := TouchArea {
+                            moved => { root.sky-pull(self.mouse-x, self.mouse-y); }
+                            changed mouse-x => { if (self.has-hover) { root.sky-pull(self.mouse-x, self.mouse-y); } }
+                            changed mouse-y => { if (self.has-hover) { root.sky-pull(self.mouse-x, self.mouse-y); } }
+                            changed has-hover => { if (!self.has-hover) { root.sky-release(); } }
+                        }
+                    }
+                    if root.view == View.home: Text { height: 48px; text: root.question; color: Look.text; font-size: 26px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+                    chat := Chat {
+                        visible: root.view == View.chat;
+                        vertical-stretch: root.view == View.chat ? 1 : 0;
+                        max-height: root.view == View.chat ? 100000px : 0px;
+                        pieces: root.pieces;
+                        doing: root.doing;
+                        ask: root.ask;
+                        ask-about: root.ask-about;
+                        seeing: root.panel;
+                        changes(i) => { root.changes(i); }
+                        copy(text) => { root.copy(text); }
+                        see-question => { root.panel = true; }
+                    }
+                    if root.view == View.extras: Extras {
+                        vertical-stretch: 1;
+                        list: root.extras;
+                        disc: root.small-disc;
+                        turn: root.turn;
+                        weight: root.extras-weight;
+                        changed holding => { root.holding = self.holding; }
+                        toggle(i) => { root.toggle-extra(i); }
+                        add => { root.add-extra(); }
+                    }
+                    VerticalLayout {
+                        visible: root.view != View.extras;
+                        vertical-stretch: 0;
+                        max-height: root.view != View.extras ? 100000px : 0px;
+                        padding-left: max(24px, (stage.width - (root.panel && root.has-panel && root.view == View.chat && !root.tight ? changes.width : 0px) - 740px) / 2);
+                        padding-right: self.padding-left;
+                        padding-bottom: root.view != View.extras ? 18px : 0px;
+                        spacing: 14px;
+                        composer := Composer {
+                            vertical-stretch: 0;
+                            draft <=> root.draft;
+                            hint: root.hint;
+                            modes: root.modes;
+                            mode: root.mode;
+                            busy: root.busy;
+                            queued: root.queued;
+                            context: root.context;
+                            context-used: root.context-used;
+                            context-about: root.context-about;
+                            send => { root.send(); }
+                            stop => { root.stop(); }
+                            cite => { root.cite(); }
+                            set-mode(i) => { root.set-mode(i); }
+                            send-now => { root.send-now(); }
+                            drop-queued => { root.drop-queued(); }
+                            free => { root.free(); }
+                            context-size => { root.context-size(); }
+                            commands => { root.search(); }
+                        }
+                        if root.view == View.home: HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            for text[i] in root.ideas: Press { min-width: 60px; preferred-width: tip.preferred-width + 28px; height: 38px; border-radius: 19px; back: Look.panel; label: text; clicked => { root.idea(i); } tip := Text { width: min(self.preferred-width, parent.width - 20px); text: text; color: Look.text; font-size: 14px; overflow: elide; } }
+                        }
+                    }
+                }
+                changes := Changes {
+                    visible: root.panel && root.has-panel && root.view == View.chat;
+                    x: self.visible ? parent.width - self.width : parent.width;
+                    animate x { duration: 220ms; easing: ease-out; }
+                    width: root.tight ? min(480px, parent.width) : min(492px, max(400px, root.width * 0.37));
+                    height: 100%;
+                    title: root.panel-title;
+                    path: root.panel-path;
+                    added: root.panel-added;
+                    removed: root.panel-removed;
+                    lines: root.panel-lines;
+                    text: root.panel-text;
+                    note: root.panel-note;
+                    risky: root.panel-risky;
+                    asking: root.panel-asking;
+                    can-undo: root.panel-undo;
+                    yes: root.panel-yes;
+                    always: root.panel-always;
+                    can-change: root.panel-change;
+                    close => { root.panel = false; }
+                    answer(i) => { root.answer(i); }
+                    comment(line) => { root.comment(line); }
+                    undo => { root.undo(); }
+                    commit => { root.commit(); }
+                }
+                if root.notice != "": Rectangle {
+                    x: (parent.width - (changes.visible && !root.tight ? changes.width : 0px) - self.width) / 2;
+                    y: 10px;
+                    width: min(parent.width - 40px, said.preferred-width + 36px);
+                    height: said.height + 20px;
+                    border-radius: 12px;
+                    background: Look.raised;
+                    said := Text { width: min(self.preferred-width, stage.width - 76px); text: root.notice; color: Look.text; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; }
+                }
+            }
+        }
+    }
+
+    if root.picking: Rectangle {
+        background: #050304b8;
+        TouchArea { clicked => { root.pick-close(); } }
+        Rectangle {
+            y: min(84px, parent.height * 0.1);
+            width: min(660px, parent.width - 32px);
+            height: min(parent.height - self.y - 16px, 62px + (root.pick-top == "" ? 0px : 34px) + 12px + max(1, root.choices.length) * 46px);
+            border-radius: 18px;
+            border-width: 1px;
+            border-color: Look.line;
+            background: Look.panel;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: 1px;
+                HorizontalLayout {
+                    height: 60px;
+                    padding: 8px;
+                    padding-left: 20px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        if root.query == "": Text { x: 0; text: root.pick-hint; color: Look.muted; font-size: 17px; }
+                        find := TextInput {
+                            text <=> root.query;
+                            color: Look.text;
+                            font-size: 17px;
+                            single-line: true;
+                            vertical-alignment: center;
+                            selection-background-color: Look.accent;
+                            accessible-label: root.pick-hint;
+                            init => { self.focus(); self.set-selection-offsets(100000, 100000); }
+                            edited => { root.typed(self.text); }
+                            key-pressed(event) => {
+                                if (event.text == Key.Escape || (event.text == Key.Backspace && self.text == "")) { root.pick-close(); return accept; }
+                                if (event.text == Key.UpArrow) { root.pick-step(-1); return accept; }
+                                if (event.text == Key.DownArrow) { root.pick-step(1); return accept; }
+                                if (event.text == Key.Tab) { root.pick-complete(); self.set-selection-offsets(100000, 100000); return accept; }
+                                if (event.text == Key.Return) { root.pick(root.chosen); return accept; }
+                                return reject;
+                            }
+                        }
+                    }
+                    Press { width: 44px; label: "×"; clicked => { root.pick-close(); } Icon { width: 14px; height: 14px; commands: "M 2 2 L 16 16 M 16 2 L 2 16"; } }
+                }
+                Rectangle { height: 1px; background: Look.raised; }
+                if root.pick-top != "": HorizontalLayout { height: 34px; padding-left: 20px; padding-right: 20px; Text { text: root.pick-top; color: Look.muted; font-size: 14px; vertical-alignment: center; overflow: elide; } }
+                found := Flickable {
+                    vertical-stretch: 1;
+                    property <int> at: root.chosen;
+                    content-height: max(1, root.choices.length) * 46px + 12px;
+                    changed at => {
+                        if (at * 46px + self.content-y < 0px) { self.content-y = -at * 46px; }
+                        if ((at + 1) * 46px + 12px + self.content-y > self.height) { self.content-y = self.height - (at + 1) * 46px - 12px; }
+                    }
+                    if root.choices.length == 0: Text { x: 20px; y: 16px; text: Say.nothing-found; color: Look.muted; }
+                    for choice[i] in root.choices: Press {
+                        x: 6px;
+                        y: 6px + i * 46px;
+                        width: found.width - 12px;
+                        height: 46px;
+                        back: i == root.chosen ? Look.raised : transparent;
+                        label: choice.label;
+                        clicked => { root.pick(i); }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 14px;
+                            Text { text: choice.label; color: Look.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            Text { text: choice.detail; color: Look.muted; font-size: 14px; vertical-alignment: center; overflow: elide; max-width: 330px; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

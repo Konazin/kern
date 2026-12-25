@@ -33,7 +33,7 @@ const SHORT_DIFF: usize = 14;
 /// Lines that one turn of the wheel moves.
 const WHEEL: usize = 3;
 /// Keys typed just before a question appears were meant for the message box.
-const TYPING: Duration = Duration::from_millis(600);
+pub const TYPING: Duration = Duration::from_millis(600);
 const NOTICE: Duration = Duration::from_secs(4);
 /// The opening animation rests after a while, to leave the processor alone.
 const RESTLESS: Duration = Duration::from_secs(30);
@@ -317,6 +317,10 @@ impl App {
         self.rules.lock().unwrap().level
     }
 
+    pub fn set_level(&mut self, level: Level) {
+        self.rules.lock().unwrap().level = level;
+    }
+
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_ref().filter(|(_, since)| since.elapsed() < NOTICE).map(|(text, _)| text.as_str())
     }
@@ -571,7 +575,7 @@ impl App {
     }
 
     /// Keeps the list of projects in step with what is being written.
-    fn suggest(&mut self) {
+    pub fn suggest(&mut self) {
         let Some(picker) = &self.picker else { return };
         if picker.kind == Kind::Contexts {
             let written = picker.query.text().trim().parse().ok().filter(|tokens| *tokens >= models::LEAST_CONTEXT);
@@ -612,7 +616,7 @@ impl App {
         projects::suggestions(&self.info.data, &self.info.root).into_iter().map(item).collect()
     }
 
-    fn pick(&mut self) {
+    pub fn pick(&mut self) {
         if let Some(action) = self.picker.as_ref().and_then(Picker::chosen) {
             self.picker = None;
             self.act(action);
@@ -646,7 +650,7 @@ impl App {
         }
     }
 
-    fn choose(&mut self, choice: Choice) {
+    pub fn choose(&mut self, choice: Choice) {
         let Some(question) = &mut self.question else { return };
         match choice {
             Choice::Yes => self.answer(Decision::Yes),
@@ -737,7 +741,7 @@ impl App {
         &self.sessions[..self.sessions.len().min(3)]
     }
 
-    fn submit(&mut self) {
+    pub fn submit(&mut self) {
         if self.editor.text().trim().is_empty() {
             if self.at_home()
                 && let Some(session) = self.recent().get(self.home_choice)
@@ -747,7 +751,7 @@ impl App {
             return;
         }
         let text = self.editor.send();
-        if self.question.is_some() {
+        if self.question.as_ref().is_some_and(Question::explainable) {
             self.answer(Decision::No { reason: Some(text) });
         } else if self.busy() {
             // Only one can wait, so a second one joins it.
@@ -783,7 +787,7 @@ impl App {
         self.send(Job::Ask { text, cancel });
     }
 
-    fn open_commands(&mut self) {
+    pub fn open_commands(&mut self) {
         let items = COMMANDS.iter().zip(t().commands).map(|((action, shortcut), (name, slash))| Item {
             label: name.into(),
             detail: format!("{shortcut:<11}{slash:>12}"),
@@ -1314,6 +1318,20 @@ impl App {
         }
         self.sessions = self.store.list();
     }
+}
+
+/// What a tool did, in words.
+pub fn step_name(name: &str, state: StepState) -> String {
+    let Some((_, [doing, done, not_done])) = t().steps.iter().find(|(tool, _)| *tool == name) else {
+        return name.into(); // from outside Kern
+    };
+    match state {
+        StepState::Running => doing,
+        StepState::Done => done,
+        // "Edited" would be a lie when the edit was refused.
+        StepState::Denied | StepState::Failed => not_done,
+    }
+    .to_string()
 }
 
 /// The models of this computer, then the ones worth getting.

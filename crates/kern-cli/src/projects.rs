@@ -57,7 +57,8 @@ pub fn suggestions(data: &Path, current: &Path) -> Vec<PathBuf> {
     unique
 }
 
-fn remembered(data: &Path) -> Vec<PathBuf> {
+/// The projects already used, the latest first.
+pub fn remembered(data: &Path) -> Vec<PathBuf> {
     let text = fs::read_to_string(data.join(FILE)).unwrap_or_default();
     text.lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect()
 }
