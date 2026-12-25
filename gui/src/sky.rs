@@ -10,7 +10,7 @@ use crate::disc::{Disc, Ramp, WIDTH, mix};
 const CODE: &[u8] = b"fn{}=>let;if()match&self.0x1f[]<T>::mut|return";
 /// One letter of the code, in points of the screen.
 const CELL: (f32, f32) = (6.0, 10.0);
-/// How often the code takes a step towards the hole.
+/// How long the code takes to move by one letter towards the hole.
 const FLOW: Duration = Duration::from_millis(260);
 pub const SPIN: Duration = Duration::from_secs(7);
 const FALLING: usize = 16;
@@ -54,7 +54,8 @@ pub struct Sky {
     cell: (usize, usize),
     bits: Vec<Bit>,
     clock: Duration,
-    drawn: Option<Duration>,
+    /// How far the code had moved when it was last drawn, in pixels.
+    drawn: Option<usize>,
     seed: u32,
 }
 
@@ -163,11 +164,19 @@ impl Sky {
         self.at = (self.at.0 + left.0 * pull, self.at.1 + left.1 * pull);
         self.fall(seconds);
         let moving = changing || left.0.hypot(left.1) > 0.4;
-        let due = self.drawn.is_none_or(|drawn| self.clock - drawn >= FLOW);
-        if moving || due {
-            self.drawn = Some(self.clock);
-        }
+        let flowed = self.flowed();
+        let due = self.drawn != Some(flowed);
+        self.drawn = Some(flowed);
         moving || due
+    }
+
+    /// Whether the name is still arriving or leaving.
+    pub fn changing(&self) -> bool {
+        self.leaving || self.grown < 1.0
+    }
+
+    fn flowed(&self) -> usize {
+        (self.clock.as_secs_f64() / FLOW.as_secs_f64() * self.cell.0 as f64) as usize
     }
 
     fn random(&mut self) -> f32 {
@@ -227,9 +236,10 @@ impl Sky {
         let (body, reach) = (self.body(), self.radius * 1.55);
         let k = self.grown;
         let grow = if self.leaving { k * k } else { 1.0 - (1.0 - ((k - 0.22) / 0.78).max(0.0)).powi(3) };
-        let flow = (self.clock.as_millis() / FLOW.as_millis()) as usize;
         let shade = mix(&self.ramp, 0.19);
         let (cw, ch) = self.cell;
+        // Whole letters, and the pixels that are left.
+        let (flow, slide) = (self.flowed() / cw, self.flowed() % cw);
         for row in 0..(h as usize).div_ceil(ch) {
             for column in 0..(w as usize).div_ceil(cw) {
                 let x = (column as f32 + 0.5) * cw as f32 / self.scale;
@@ -244,13 +254,18 @@ impl Sky {
                 let (sin, cos) = ((1.0 - grow) * (3.2 + self.radius * 5.0 / r)).sin_cos();
                 let far = bend / grow.max(0.02);
                 let from = (self.at.0 + (dx * cos - dy * sin) * far, self.at.1 + (dx * sin + dy * cos) * far);
-                let dust = noise(column as i32, row as i32);
                 if self.inside(from.0, from.1) {
                     let near = (-(r - self.radius) / (self.radius * 2.6)).exp();
-                    let ink = mix(&self.ramp, (23.0 + near * 12.0 + dust * 5.0) / 40.0 + 0.08);
-                    let letter = (column + row * 17 + CODE.len() - flow % CODE.len()) % CODE.len();
-                    self.put(pixels, (column * cw, row * ch), shade, ink, &self.letters[letter]);
-                } else if dust > 0.988 - (1.0 - grow) * 0.05 {
+                    // The shape stays and the code runs inside it: each cell shows the end of one letter and the
+                    // start of the next.
+                    let turned = CODE.len() - flow % CODE.len();
+                    let letter = |back: usize| {
+                        let letter = &self.letters[(column + row * 17 + turned + CODE.len() - back) % CODE.len()];
+                        let dust = noise((column + (1 << 20)).wrapping_sub(flow + back) as i32, row as i32);
+                        (letter, mix(&self.ramp, (23.0 + near * 12.0 + dust * 5.0) / 40.0 + 0.08))
+                    };
+                    self.put(pixels, (column * cw, row * ch), shade, slide, [letter(1), letter(0)]);
+                } else if noise(column as i32, row as i32) > 0.988 - (1.0 - grow) * 0.05 {
                     let at = (row * ch + ch - 2) * w as usize + column * cw + cw / 2;
                     if let Some(pixel) = pixels.get_mut(at) {
                         *pixel = mix(&self.ramp, 0.3);
@@ -260,11 +275,21 @@ impl Sky {
         }
     }
 
-    fn put(&self, pixels: &mut [[u8; 3]], at: (usize, usize), back: [u8; 3], ink: [u8; 3], letter: &[u8]) {
+    /// Fills a cell with the letter that leaves it and the one that arrives, `slide` pixels ahead.
+    fn put(
+        &self,
+        pixels: &mut [[u8; 3]],
+        at: (usize, usize),
+        back: [u8; 3],
+        slide: usize,
+        letters: [(&Vec<u8>, [u8; 3]); 2],
+    ) {
         let (w, h) = self.size();
         for y in 0..self.cell.1.min((h as usize).saturating_sub(at.1)) {
             for x in 0..self.cell.0.min((w as usize).saturating_sub(at.0)) {
-                let k = u32::from(letter[y * self.cell.0 + x]);
+                let from = x + self.cell.0 - slide;
+                let (letter, ink) = letters[from / self.cell.0];
+                let k = u32::from(letter[y * self.cell.0 + from % self.cell.0]);
                 pixels[(at.1 + y) * w as usize + at.0 + x] =
                     std::array::from_fn(|i| ((u32::from(back[i]) * (255 - k) + u32::from(ink[i]) * k) / 255) as u8);
             }

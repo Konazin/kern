@@ -15,7 +15,7 @@ kern-llm = { path = "../crates/kern-llm" }
 kern-tools = { path = "../crates/kern-tools" }
 fontdue = "0.9"
 # Drawn by the processor: no graphics card is needed, and the memory stays low.
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
 
 [build-dependencies]
 slint-build = "1.19"

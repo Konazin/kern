@@ -21,7 +21,8 @@ pub fn mix(ramp: &[Rgb], light: f32) -> [u8; 3] {
 }
 
 const LEVELS: usize = 512;
-const TURN: usize = 1024;
+/// Steps of a turn. With few of them the hole would jump, now that it is drawn 60 times per second.
+const TURN: usize = 4096;
 /// Size of the scene; the hole has a radius of 13.
 pub const WIDTH: f32 = 124.0;
 pub const HEIGHT: f32 = 56.0;
