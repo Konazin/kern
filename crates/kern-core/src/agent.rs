@@ -5,13 +5,13 @@ use std::fmt;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-use kern_llm::{Backend, Cancel, Message, Request, ToolCall, Turn, estimate_tokens, tool_calls_from_text};
-use kern_tools::{Access, Status, Toolbox, Verification};
+use kern_llm::{Backend, Cancel, Message, Request, Role, ToolCall, Turn, estimate_tokens, tool_calls_from_text};
+use kern_tools::{Access, Status, ToolResult, Toolbox, Verification};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::budget::{self, Removed, one_line};
-use crate::{DEFAULT_PROMPT, Event, prompt};
+use crate::budget::{self, CUT_TEXT, Removed, one_line};
+use crate::{DEFAULT_PROMPT, Event, Exchange, prompt};
 
 /// The same call with the same result this many times among the recent ones means the model is going in circles.
 const REPEAT_LIMIT: usize = 3;
@@ -21,6 +21,21 @@ const RECENT_CALLS: usize = 8;
 const WARNINGS: usize = 2;
 const WARNING: &str = "\n\n[You already made this exact call and got this same result. Do not make it again. \
      Use what you have, or try something different: read another file, or make a different edit.]";
+/// Tools that only look. A request that used nothing else did not do anything.
+const LOOKING: [&str; 5] = ["list_files", "search_files", "read_file", "git", "load_extra"];
+const CLAIM_PROMPT: &str = include_str!("claim.txt");
+/// How sure the model must be that an answer says it did something. Measured with Qwen3-VL 8B: claims gave 1.0, and
+/// answers that only sound like one gave up to 0.98.
+const CLAIM: f64 = 0.99;
+/// Letters of the answer that are checked, because without a graphics card each hundred costs about a second.
+const CLAIM_LETTERS: usize = 400;
+const NOTHING_DONE: &str = "[You answered that this was done, but you used no tool for it, so nothing was \
+     done. Do it now with the tools. If it was done in an earlier request, or you only want to explain, answer again \
+     and say exactly that.]";
+/// Shorter answers, like "Done.", may well be the same twice.
+const SAME_ANSWER: usize = 80;
+const COPIED: &str = "This text is only the short form of an older call. Write the whole text.";
+const SAME: &str = "[You repeated your previous answer word for word. Read my message again and act on it.]";
 /// After this many refusals in a row the model is only bothering the person.
 const REFUSALS: usize = 4;
 /// Chances to fix the code after the project's tests fail.
@@ -77,6 +92,8 @@ pub enum Stop {
     Repeating,
     /// The person said no several times in a row.
     Refused,
+    /// The model says it did something, but it used no tool for that, even after being told.
+    NothingDone,
     /// The answer reached the output limit and may be incomplete.
     CutOff,
 }
@@ -167,8 +184,7 @@ pub struct Agent {
     backend: Arc<dyn Backend>,
     tools: Toolbox,
     config: Config,
-    /// Finished requests. Tool results are left out: files may have changed since.
-    history: Vec<(String, String)>,
+    history: Vec<Exchange>,
     removed: Removed,
     report: Report,
 }
@@ -187,13 +203,13 @@ impl Agent {
         &mut self.tools
     }
 
-    /// Finished questions and answers, for saving the conversation.
-    pub fn history(&self) -> &[(String, String)] {
+    /// Finished requests, for saving the conversation.
+    pub fn history(&self) -> &[Exchange] {
         &self.history
     }
 
     /// Continues a saved conversation, or starts over with an empty list.
-    pub fn set_history(&mut self, history: Vec<(String, String)>) {
+    pub fn set_history(&mut self, history: Vec<Exchange>) {
         self.history = history;
         self.removed = Removed::default();
     }
@@ -202,7 +218,7 @@ impl Agent {
     pub fn compact(&mut self) -> bool {
         let old = self.history.len().saturating_sub(1);
         let mut changed = false;
-        for text in self.history[..old].iter_mut().flat_map(|(question, answer)| [question, answer]) {
+        for text in self.history[..old].iter_mut().flat_map(|old| [&mut old.question, &mut old.answer]) {
             let short = one_line(text, 200);
             if short.len() < text.len() {
                 *text = short;
@@ -220,22 +236,28 @@ impl Agent {
         self.report = Report::default();
         self.tools.begin(request);
         self.removed.next_request();
-        let answer = self.work(request, cancel, listen)?;
-        self.history.push((request.to_string(), answer.text.clone()));
+        let mut current = vec![Message::user(request)];
+        let answer = self.work(&mut current, cancel, listen)?;
+        let mut finished = Exchange::finished(request, &current, &answer.text);
+        if answer.stop == Stop::NothingDone {
+            finished.mark_false();
+        }
+        self.history.push(finished);
         Ok(answer)
     }
 
-    fn work(&mut self, request: &str, cancel: &Cancel, listen: Listener) -> Result<Answer, Error> {
+    fn work(&mut self, current: &mut Vec<Message>, cancel: &Cancel, listen: Listener) -> Result<Answer, Error> {
         let system = prompt::build(&self.config.prompt, self.tools.workspace(), self.tools.access());
         for (name, error) in self.tools.extras().learn(cancel) {
             listen(Event::ExtraFailed { name, error });
         }
         let schemas = self.schemas();
-        let mut current = vec![Message::user(request)];
         let mut thinking = self.config.thinking;
         let (mut empty, mut unchecked, mut refusals, mut circles) = (0, false, 0, Circles::default());
+        let (mut acted, mut told_same, mut told_claim, mut must_act) = (false, false, false, false);
         loop {
-            let mut turn = self.next_turn(&system, &mut current, &schemas, thinking, cancel, listen)?;
+            let mut turn = self.next_turn(&system, current, &schemas, thinking, must_act, cancel, listen)?;
+            must_act = false;
             if turn.tool_calls.is_empty()
                 && let Some((text, calls)) = tool_calls_from_text(&turn.content)
             {
@@ -250,7 +272,7 @@ impl Agent {
                     return Err(Error::Empty { cut_off: turn.cut_off() });
                 }
                 thinking = Some(false);
-                budget::shorten_old_results(&mut current);
+                budget::shorten_old_results(current);
                 continue;
             }
             empty = 0;
@@ -266,12 +288,39 @@ impl Agent {
                         continue;
                     }
                 }
-                let stop = if turn.cut_off() { Stop::CutOff } else { Stop::Finished };
+                let same = |old: &Exchange| old.answer.trim() == turn.content.trim();
+                if !told_same && turn.content.len() > SAME_ANSWER && self.history.last().is_some_and(same) {
+                    told_same = true;
+                    self.answer_again(turn, SAME, current, listen);
+                    continue;
+                }
+                let mut stop = if turn.cut_off() { Stop::CutOff } else { Stop::Finished };
+                if !acted && self.claims_work(&turn.content, cancel) {
+                    // It may be talking about an earlier request that did do something.
+                    let before = self.history.iter().flat_map(|old| &old.steps).any(|step| acts(&step.tool));
+                    if !told_claim {
+                        told_claim = true;
+                        must_act = !before && self.tools.access() != Access::Read;
+                        if !before {
+                            self.mark_false_answers(cancel);
+                        }
+                        listen(Event::TextReplaced(String::new()));
+                        // The false answer stays out, because the model would copy it.
+                        match current.last_mut() {
+                            Some(last) if last.role == Role::User => last.content += &format!("\n\n{NOTHING_DONE}"),
+                            _ => current.push(Message::user(NOTHING_DONE)),
+                        }
+                        continue;
+                    }
+                    if !before {
+                        stop = Stop::NothingDone;
+                    }
+                }
                 return Ok(Answer { text: turn.content.trim().to_string(), stop });
             }
 
             if self.report.stats.tool_rounds >= self.config.max_rounds {
-                return self.wrap_up(Stop::RoundLimit, unchecked, &system, &mut current, &schemas, cancel, listen);
+                return self.wrap_up(Stop::RoundLimit, unchecked, &system, current, &schemas, cancel, listen);
             }
 
             self.report.stats.tool_rounds += 1;
@@ -282,6 +331,7 @@ impl Agent {
                 }
                 let mut done = self.run_tool(call, cancel, listen);
                 unchecked |= done.changed;
+                acted |= done.status == Status::Done && acts(&call.name);
                 refusals = if done.status == Status::Denied { refusals + 1 } else { 0 };
                 if circles.repeated(call, &done) {
                     done.text += WARNING;
@@ -289,12 +339,36 @@ impl Agent {
                 current.push(Message::tool(call, done.text));
             }
             if refusals >= REFUSALS {
-                return self.wrap_up(Stop::Refused, unchecked, &system, &mut current, &schemas, cancel, listen);
+                return self.wrap_up(Stop::Refused, unchecked, &system, current, &schemas, cancel, listen);
             }
             if circles.stuck() {
-                return self.wrap_up(Stop::Repeating, unchecked, &system, &mut current, &schemas, cancel, listen);
+                return self.wrap_up(Stop::Repeating, unchecked, &system, current, &schemas, cancel, listen);
             }
         }
+    }
+
+    /// Takes an answer off the screen and asks for another one.
+    fn answer_again(&self, turn: Turn, why: &str, current: &mut Vec<Message>, listen: Listener) {
+        listen(Event::TextReplaced(String::new()));
+        current.push(Message::assistant(turn.content, &[]));
+        current.push(Message::user(why));
+    }
+
+    /// After a few false answers in the conversation the model only writes more of them, even when told.
+    fn mark_false_answers(&mut self, cancel: &Cancel) {
+        for index in 0..self.history.len() {
+            if self.claims_work(&self.history[index].answer, cancel) {
+                self.history[index].mark_false();
+            }
+        }
+    }
+
+    /// Whether the answer says that work was done. Small models say so without having called anything.
+    fn claims_work(&self, answer: &str, cancel: &Cancel) -> bool {
+        let start: String = answer.trim().chars().take(CLAIM_LETTERS).collect();
+        let question = format!("Reply:\n{start}\n\nDoes the assistant say that it already did such work?");
+        let messages = [Message::system(CLAIM_PROMPT.trim()), Message::user(question)];
+        self.backend.yes_or_no(&messages, cancel).is_some_and(|yes| yes >= CLAIM)
     }
 
     /// Ends work that was cut short: checks what was edited and asks the model to say where it stopped,
@@ -322,7 +396,7 @@ impl Agent {
                     and what you would try next.";
         current.push(Message::user(request));
         // The tools stay in the request: without them the server would have to read the whole prompt again.
-        let text = match self.next_turn(system, current, schemas, Some(false), cancel, listen) {
+        let text = match self.next_turn(system, current, schemas, Some(false), false, cancel, listen) {
             Ok(turn) => turn.content.trim().to_string(),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             // The work is already done, so a failure here only costs the explanation.
@@ -340,12 +414,14 @@ impl Agent {
     }
 
     /// Fits the conversation into the window and gets one reply, trying again once if the connection breaks.
+    #[allow(clippy::too_many_arguments)]
     fn next_turn(
         &mut self,
         system: &str,
         current: &mut Vec<Message>,
         schemas: &[Value],
         thinking: Option<bool>,
+        must_act: bool,
         cancel: &Cancel,
         listen: Listener,
     ) -> Result<Turn, Error> {
@@ -362,7 +438,8 @@ impl Agent {
         if let Some(before) = fitted.before {
             listen(Event::Compacted { before, after: fitted.tokens });
         }
-        let request = Request { messages: &fitted.messages, tools: schemas, max_tokens: max_output as u32, thinking };
+        let request =
+            Request { messages: &fitted.messages, tools: schemas, max_tokens: max_output as u32, thinking, must_act };
         let mut retried = false;
         loop {
             if cancel.is_cancelled() {
@@ -397,7 +474,8 @@ impl Agent {
         let target = target(call);
         listen(Event::ToolStarted { name: call.name.clone(), target: target.clone() });
         let started = Instant::now();
-        let result = self.tools.run(call, cancel);
+        let result =
+            if copied_a_cut_text(call) { ToolResult::failed(COPIED.into()) } else { self.tools.run(call, cancel) };
         let stats = &mut self.report.stats;
         stats.tool_calls += 1;
         match result.status {
@@ -448,6 +526,16 @@ impl Agent {
         self.report.verification = Some(outcome);
         Ok(failure)
     }
+}
+
+fn acts(tool: &str) -> bool {
+    !LOOKING.contains(&tool)
+}
+
+/// The text of older calls is cut to save space, and a copy of that would replace a real file.
+fn copied_a_cut_text(call: &ToolCall) -> bool {
+    let arguments = call.arguments.as_ref().ok().and_then(Value::as_object);
+    arguments.is_some_and(|all| all.values().filter_map(Value::as_str).any(|text| text.trim_end().ends_with(CUT_TEXT)))
 }
 
 /// Short description of what a call touches.

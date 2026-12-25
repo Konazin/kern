@@ -45,7 +45,7 @@ fn serve(events: &'static [&'static str], pause: Duration) -> String {
 fn ask(url: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<kern_llm::Turn, Error> {
     let messages = [Message::user("oi")];
     HttpBackend::new(url).chat(
-        &Request { messages: &messages, tools: &[], max_tokens: 64, thinking: Some(false) },
+        &Request { messages: &messages, tools: &[], max_tokens: 64, thinking: Some(false), must_act: false },
         cancel,
         on_text,
     )
@@ -137,7 +137,7 @@ fn a_connection_closed_between_requests_loses_nothing() {
     let backend = HttpBackend::new(&url);
     let messages = [Message::user("oi")];
     for _ in 0..2 {
-        let request = Request { messages: &messages, tools: &[], max_tokens: 8, thinking: None };
+        let request = Request { messages: &messages, tools: &[], max_tokens: 8, thinking: None, must_act: false };
         backend.chat(&request, &Cancel::default(), &mut |_| {}).unwrap();
         thread::sleep(Duration::from_millis(100));
     }

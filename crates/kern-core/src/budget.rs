@@ -4,9 +4,13 @@
 use kern_llm::{Message, Role};
 use serde_json::Value;
 
+use crate::history::Exchange;
+
 /// Share of the budget that triggers shortening, before the prompt really overflows.
 const COMPACT_AT: f64 = 0.7;
 const SHORT_RESULT: usize = 240;
+/// Ends a text that was cut out of a call. A model that copies it must not write it to a file.
+pub const CUT_TEXT: &str = " characters in total]";
 
 /// Shortening goes down to this share of the budget. Whatever it changes has to be read again from there on, which takes
 /// a minute without a graphics card, so it must not happen at every step.
@@ -37,12 +41,12 @@ impl Removed {
     }
 }
 
-/// `history` holds finished question and answer pairs; `current` starts with the request being worked on.
+/// `history` holds finished requests; `current` starts with the request being worked on.
 /// Results shortened here stay short, so `current` changes in place.
 /// Returns `None` when even the smallest version does not fit.
 pub fn fit(
     system: &str,
-    history: &[(String, String)],
+    history: &[Exchange],
     current: &mut Vec<Message>,
     removed: &mut Removed,
     budget: usize,
@@ -82,20 +86,30 @@ pub fn fit(
 
 /// The notes about what was removed go with the first message after it. In the system prompt they would make the server
 /// read the instructions and the tools again.
-fn build(system: &str, history: &[(String, String)], current: &[Message], removed: &Removed) -> Vec<Message> {
+fn build(system: &str, history: &[Exchange], current: &[Message], removed: &Removed) -> Vec<Message> {
     let mut messages = vec![Message::system(system)];
-    for (question, answer) in &history[removed.turns..] {
-        messages.push(Message::user(question.clone()));
-        messages.push(Message::assistant(answer.clone(), &[]));
+    // The model copies the answers it sees, so a false one stays out and its question joins the next message.
+    let mut undone = String::new();
+    for (number, exchange) in history.iter().enumerate().skip(removed.turns) {
+        if exchange.is_false() {
+            undone += &format!("[Asked before, and still not done: {}]\n\n", exchange.question);
+            continue;
+        }
+        let next = messages.len();
+        messages.extend(exchange.messages(number));
+        messages[next].content.insert_str(0, &std::mem::take(&mut undone));
     }
     let request = messages.len();
     messages.extend_from_slice(current);
+    messages[request].content.insert_str(0, &undone);
     if !removed.steps.is_empty() {
         messages[request].content += &format!("\n\n[Steps you already took for this: {}]", removed.steps.join("; "));
     }
     if removed.turns > 0 {
         let mut note = String::from("[Earlier in this conversation, shortened:");
-        for (question, answer) in &history[removed.turns.saturating_sub(5)..removed.turns] {
+        for exchange in &history[removed.turns.saturating_sub(5)..removed.turns] {
+            let Exchange { question, answer, .. } = exchange;
+            let answer = if exchange.is_false() { "nothing was done" } else { answer };
             note += &format!("\n- asked: {} | answered: {}", one_line(question, 100), one_line(answer, 100));
         }
         messages[1].content.insert_str(0, &(note + "]\n\n"));
@@ -108,16 +122,23 @@ pub fn shorten_old_results(current: &mut [Message]) -> bool {
     let latest = current.iter().rposition(|m| !m.tool_calls.is_empty()).unwrap_or(0);
     let mut changed = false;
     for message in current[..latest].iter_mut().filter(|m| m.role == Role::Tool) {
-        if message.content.len() > SHORT_RESULT {
-            message.content = format!(
-                "[old result removed: {} lines, starting with: {}. Call the tool again if you need it]",
-                message.content.lines().count(),
-                one_line(&message.content, 80)
-            );
+        if let Some(short) = short_result(&message.content) {
+            message.content = short;
             changed = true;
         }
     }
     changed
+}
+
+/// One line in the place of a long result, or `None` when it is already short.
+pub fn short_result(text: &str) -> Option<String> {
+    (text.len() > SHORT_RESULT).then(|| {
+        format!(
+            "[old result removed: {} lines, starting with: {}. Call the tool again if you need it]",
+            text.lines().count(),
+            one_line(text, 80)
+        )
+    })
 }
 
 fn halve_largest_result(current: &mut [Message]) -> bool {
@@ -157,18 +178,27 @@ fn remove_oldest_step(current: &mut Vec<Message>, removed: &mut Vec<String>) -> 
 fn shorten_arguments(current: &mut [Message]) -> bool {
     let mut changed = false;
     for call in current.iter_mut().flat_map(|m| &mut m.tool_calls) {
-        let Ok(Value::Object(mut arguments)) = serde_json::from_str(&call.function.arguments) else { continue };
-        for value in arguments.values_mut() {
-            if let Value::String(text) = value
-                && text.len() > 2 * SHORT_RESULT
-            {
-                *text = format!("{} [{} characters in total]", one_line(text, 80), text.chars().count());
-                changed = true;
-            }
+        if let Some(short) = short_arguments(&call.function.arguments) {
+            call.function.arguments = short;
+            changed = true;
         }
-        call.function.arguments = Value::Object(arguments).to_string();
     }
     changed
+}
+
+/// The same call without its long texts, or `None` when it has none.
+pub fn short_arguments(json: &str) -> Option<String> {
+    let Ok(Value::Object(mut arguments)) = serde_json::from_str(json) else { return None };
+    let mut changed = false;
+    for value in arguments.values_mut() {
+        if let Value::String(text) = value
+            && text.len() > SHORT_RESULT
+        {
+            *text = format!("{} [{}{CUT_TEXT}", one_line(text, 80), text.chars().count());
+            changed = true;
+        }
+    }
+    changed.then(|| Value::Object(arguments).to_string())
 }
 
 pub fn one_line(text: &str, limit: usize) -> String {
@@ -215,13 +245,13 @@ mod tests {
     fn a_small_prompt_is_left_alone() {
         let mut current = vec![Message::user("oi")];
         let fitted =
-            fit("sys", &[("a".into(), "b".into())], &mut current, &mut Removed::default(), 100, &count).unwrap();
+            fit("sys", &[Exchange::new("a", "b")], &mut current, &mut Removed::default(), 100, &count).unwrap();
         assert_eq!((fitted.messages.len(), fitted.before), (4, None));
     }
 
     #[test]
     fn old_turns_go_first_and_leave_a_note() {
-        let history: Vec<_> = (0..8).map(|n| (format!("pergunta {n}"), "x".repeat(300))).collect();
+        let history: Vec<_> = (0..8).map(|n| Exchange::new(format!("pergunta {n}"), "x".repeat(300))).collect();
         let mut current = vec![Message::user("pedido atual")];
         let fitted = fit("sys", &history, &mut current, &mut Removed::default(), 1500, &count).unwrap();
         assert!(fitted.tokens <= 1500 && fitted.before.is_some());
@@ -250,7 +280,7 @@ mod tests {
     /// How much of the prompt the server has to read again, over a long piece of work.
     #[test]
     fn a_full_window_is_not_read_again_at_every_step() {
-        let history: Vec<_> = (0..4).map(|n| (format!("pergunta {n}"), "x".repeat(300))).collect();
+        let history: Vec<_> = (0..4).map(|n| Exchange::new(format!("pergunta {n}"), "x".repeat(300))).collect();
         let (mut current, mut removed) = (vec![Message::user("pedido atual")], Removed::default());
         let mut before: Vec<Message> = Vec::new();
         let (mut rereads, mut steps) = (0, 0);

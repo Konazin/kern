@@ -1045,6 +1045,7 @@ dependencies = [
  "kern-llm",
  "kern-tools",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
 ]

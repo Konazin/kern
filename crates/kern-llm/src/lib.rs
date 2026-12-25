@@ -158,6 +158,8 @@ pub struct Request<'a> {
     pub max_tokens: u32,
     /// `None` leaves the choice to the model's chat template.
     pub thinking: Option<bool>,
+    /// The reply has to be a tool call.
+    pub must_act: bool,
 }
 
 #[derive(Debug)]
