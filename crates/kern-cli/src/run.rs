@@ -191,6 +191,7 @@ fn print_answer(result: &Result<Answer, Error>, report: &Report, denied: &[Appro
                 Stop::RoundLimit => warn(texts.round_limit),
                 Stop::Repeating => warn(texts.repeating),
                 Stop::Refused => warn(texts.refused_a_lot),
+                Stop::NothingDone => warn(texts.nothing_done),
                 Stop::CutOff => warn(texts.cut_off),
             }
         }
@@ -221,6 +222,7 @@ fn as_json(result: &Result<Answer, Error>, report: &Report, denied: &[Approval],
         Stop::RoundLimit => "round_limit",
         Stop::Repeating => "repeating",
         Stop::Refused => "refused",
+        Stop::NothingDone => "nothing_done",
         Stop::CutOff => "cut_off",
     });
     // Scripts read this, so it does not change with the person's language.

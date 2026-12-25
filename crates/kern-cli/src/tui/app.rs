@@ -5,7 +5,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kern_core::{Answer, Error, Event, Stop};
+use kern_core::{Answer, Error, Event, Exchange, Stop};
 use kern_llm::{Cancel, Machine, ModelFile, Place};
 use kern_tools::{
     Approval, Decision, Extra, Reach, RepositoryState, Status, Workspace, command_words, needs_person, reach,
@@ -1075,7 +1075,7 @@ impl App {
     pub fn open(&mut self, id: u64) {
         let Some(session) = self.sessions.iter().find(|session| session.id == id).cloned() else { return };
         self.leave_conversation();
-        for (question, answer) in &session.turns {
+        for Exchange { question, answer, .. } in &session.turns {
             self.add(Block::User(question.clone()));
             self.add(Block::Answer(answer.clone()));
         }
@@ -1264,13 +1264,7 @@ impl App {
         }
     }
 
-    fn answered(
-        &mut self,
-        result: Result<Answer, Error>,
-        history: Vec<(String, String)>,
-        files: &[String],
-        tests_fail: bool,
-    ) {
+    fn answered(&mut self, result: Result<Answer, Error>, history: Vec<Exchange>, files: &[String], tests_fail: bool) {
         self.question = None;
         self.work = Work::Idle;
         self.finish_step(StepState::Denied, t().interrupted);
@@ -1281,6 +1275,7 @@ impl App {
                     Stop::RoundLimit => Some(t().round_limit),
                     Stop::Repeating => Some(t().repeating),
                     Stop::Refused => Some(t().refused_a_lot),
+                    Stop::NothingDone => Some(t().nothing_done),
                     Stop::CutOff => Some(t().cut_off),
                 };
                 if let Some(note) = note {
@@ -1309,7 +1304,7 @@ impl App {
         }
     }
 
-    fn save(&mut self, history: Vec<(String, String)>) {
+    fn save(&mut self, history: Vec<Exchange>) {
         let Some(session) = &mut self.session else { return };
         // The history may have been shortened to save context; the file keeps the full text.
         session.turns.extend(history.last().cloned());
@@ -1429,7 +1424,7 @@ mod tests {
         assert!(matches!(jobs.try_recv(), Ok(Job::Ask { text, .. }) if text == "um"));
         assert!(jobs.try_recv().is_err());
         let result = Ok(Answer { text: "oi".into(), stop: Stop::Finished });
-        let history = vec![("um".into(), "oi".into())];
+        let history = vec![Exchange::new("um", "oi")];
         app.receive(News::Answered { result, history, files: Vec::new(), tests_fail: false });
         assert!(matches!(jobs.try_recv(), Ok(Job::Ask { text, .. }) if text == "dois"));
         assert_eq!(app.store.list()[0].turns.len(), 1);

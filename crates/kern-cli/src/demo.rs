@@ -78,7 +78,7 @@ fn prepare(data: &Path, folder: &Path, project: &Path) -> std::io::Result<()> {
         let minutes = [25, 60 * 5, 60 * 30];
         for ((question, answer), minutes) in d().examples.into_iter().zip(minutes) {
             let time = now() - minutes * 60_000;
-            let turns = vec![(question.to_string(), answer.to_string())];
+            let turns = vec![kern_core::Exchange::new(question, answer)];
             store.save(&Session { id: time, updated: time, turns, ..Session::new(question) })?;
         }
     }

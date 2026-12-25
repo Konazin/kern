@@ -81,7 +81,7 @@ impl ToolResult {
         Self { status: Status::Denied, text, summary: Summary::Plain, changed: None }
     }
 
-    fn failed(reason: String) -> Self {
+    pub fn failed(reason: String) -> Self {
         let summary = reason.lines().next().unwrap_or_default().chars().take(100).collect::<String>();
         Self {
             status: Status::Failed,

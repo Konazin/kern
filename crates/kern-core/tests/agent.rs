@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use kern_core::{Agent, Answer, Config, Error, Event, Stop};
+use kern_core::{Agent, Answer, Config, Error, Event, Exchange, Stop};
 use kern_llm::{Backend, Cancel, Message, Request, Role, ToolCall, Turn};
 use kern_tools::{Access, Approval, ExternalTool, Toolbox};
 use serde_json::{Value, json};
@@ -16,12 +16,15 @@ struct Script {
     seen: Mutex<Vec<Vec<Message>>>,
     /// Names in the latest request.
     tools: Mutex<Vec<String>>,
+    /// Whether each request demanded a tool call.
+    must_act: Mutex<Vec<bool>>,
     window: usize,
 }
 
 impl Backend for Script {
     fn chat(&self, request: &Request, _: &Cancel, on_text: &mut dyn FnMut(&str)) -> Reply {
         self.seen.lock().unwrap().push(request.messages.to_vec());
+        self.must_act.lock().unwrap().push(request.must_act);
         let name = |tool: &Value| tool["function"]["name"].as_str().unwrap().to_string();
         *self.tools.lock().unwrap() = request.tools.iter().map(name).collect();
         let turn = self.replies.lock().unwrap().remove(0)?;
@@ -29,6 +32,11 @@ impl Backend for Script {
             on_text(&turn.content);
         }
         Ok(turn)
+    }
+
+    /// Stands for the question of whether an answer says that work was done.
+    fn yes_or_no(&self, messages: &[Message], _: &Cancel) -> Option<f64> {
+        Some(if messages.last()?.content.contains("Criei") { 1.0 } else { 0.0 })
     }
 
     fn count_prompt(&self, _: &[Message], _: &[Value]) -> Option<usize> {
@@ -73,8 +81,13 @@ impl Run {
         fs::write(root.join("calc.py"), "def double(n):\n    return n * 3\n").unwrap();
         let test = "import unittest\nfrom calc import double\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(double(2), 4)\n";
         fs::write(root.join("tests/test_calc.py"), test).unwrap();
-        let script =
-            Arc::new(Script { replies: Mutex::new(replies), seen: Mutex::default(), tools: Mutex::default(), window });
+        let script = Arc::new(Script {
+            replies: Mutex::new(replies),
+            seen: Mutex::default(),
+            tools: Mutex::default(),
+            must_act: Mutex::default(),
+            window,
+        });
         let tools =
             Toolbox::new(&root, Path::new(&base.path().join("data")), Access::Full, Arc::new(|_: &Approval| true))
                 .unwrap();
@@ -85,6 +98,11 @@ impl Run {
     fn ask(&mut self, text: &str) -> Result<Answer, Error> {
         let events = &mut self.events;
         self.agent.ask(text, &Cancel::default(), &mut |event| events.push(event))
+    }
+
+    /// Leaves the project with passing tests, for requests that are not about them.
+    fn fix(&self) {
+        fs::write(self.root.join("calc.py"), "def double(n):\n    return n * 2\n").unwrap();
     }
 
     fn calls_left(&self) -> usize {
@@ -224,6 +242,86 @@ fn only_finished_requests_enter_the_conversation() {
     let seen = run.script.seen.lock().unwrap();
     let texts: Vec<&str> = seen[2][1..].iter().map(|m| m.content.as_str()).collect();
     assert_eq!(texts, ["um", "primeira", "três"]);
+}
+
+#[test]
+fn the_next_request_sees_what_was_really_done() {
+    let mut run = Run::new(vec![edit("n * 3", "n * 2"), say("Corrigido."), say("De nada.")], 8192);
+    run.ask("conserta").unwrap();
+    run.ask("valeu").unwrap();
+    let seen = run.script.seen.lock().unwrap();
+    let last = &seen[2];
+    assert_eq!(last.len(), 6);
+    assert_eq!(last[2].tool_calls[0].function.name, "edit_file");
+    assert_eq!(last[3].tool_call_id.as_ref(), Some(&last[2].tool_calls[0].id));
+    assert_eq!(last[4].content, "Corrigido.");
+}
+
+#[test]
+fn an_answer_that_only_says_it_did_the_work_is_not_accepted() {
+    let create = || call("write_file", json!({"path": "novo.py", "content": "x = 1\n"}));
+    let mut run = Run::new(vec![say("Criei novo.py."), create(), say("Criei novo.py.")], 8192);
+    run.fix();
+    assert_eq!(run.ask("cria").unwrap().stop, Stop::Finished);
+    assert!(run.root.join("novo.py").exists());
+    assert!(run.events.contains(&Event::TextReplaced(String::new())), "the false answer leaves the screen");
+    let seen = run.script.seen.lock().unwrap();
+    assert!(seen[1].last().unwrap().content.contains("nothing was done"));
+    assert_eq!(*run.script.must_act.lock().unwrap(), [false, true, false]);
+}
+
+#[test]
+fn the_person_is_warned_when_the_model_insists() {
+    let read = || call("read_file", json!({"path": "calc.py"}));
+    let mut run = Run::new(vec![read(), say("Criei tudo."), say("Criei tudo sim."), say("ok")], 8192);
+    assert_eq!(run.ask("cria").unwrap().stop, Stop::NothingDone);
+    run.ask("e agora?").unwrap();
+    let seen = run.script.seen.lock().unwrap();
+    let last = &seen[3];
+    assert!(last[1].content.contains("still not done: cria") && last[1].content.ends_with("e agora?"));
+    assert!(!last.iter().any(|message| message.content.contains("Criei")), "the model must not learn from it");
+}
+
+#[test]
+fn false_answers_of_an_old_conversation_are_not_copied() {
+    let create = call("write_file", json!({"path": "novo.py", "content": "x = 1\n"}));
+    let mut run = Run::new(vec![say("Criei outra vez."), create, say("Pronto.")], 8192);
+    run.fix();
+    run.agent.set_history(vec![Exchange::new("nome?", "Kern."), Exchange::new("cria", "Criei novo.py.")]);
+    run.ask("cria de novo").unwrap();
+    let seen = run.script.seen.lock().unwrap();
+    assert!(!seen[1].iter().any(|message| message.content.contains("Criei")));
+    assert!(seen[1].iter().any(|message| message.content == "Kern."));
+}
+
+#[test]
+fn work_from_an_earlier_request_can_be_mentioned() {
+    let create = call("write_file", json!({"path": "novo.py", "content": "x = 1\n"}));
+    let replies = vec![create, say("Criei novo.py."), say("Criei na raiz."), say("Criei na raiz, em novo.py.")];
+    let mut run = Run::new(replies, 8192);
+    run.fix();
+    run.ask("cria").unwrap();
+    assert_eq!(run.ask("onde?").unwrap().stop, Stop::Finished);
+    assert!(!run.script.must_act.lock().unwrap().contains(&true));
+}
+
+#[test]
+fn a_copy_of_the_previous_answer_is_asked_again_once() {
+    let long = "Preciso saber mais sobre o projeto antes de seguir. ".repeat(3);
+    let mut run = Run::new(vec![say(&long), say(&long), say("Entendi, vou seguir.")], 8192);
+    run.ask("um").unwrap();
+    assert_eq!(run.ask("dois").unwrap().text, "Entendi, vou seguir.");
+    let mut run = Run::new(vec![say(&long), say(&long), say(&long)], 8192);
+    run.ask("um").unwrap();
+    assert_eq!(run.ask("dois").unwrap().text, long.trim());
+}
+
+#[test]
+fn the_short_form_of_an_old_call_never_becomes_a_file() {
+    let content = "# Plano [1100 characters in total]";
+    let mut run = Run::new(vec![call("write_file", json!({"path": "p.md", "content": content})), say("ok")], 8192);
+    run.ask("cria").unwrap();
+    assert!(!run.root.join("p.md").exists());
 }
 
 struct Outside {

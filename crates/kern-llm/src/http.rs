@@ -87,7 +87,7 @@ fn payload(request: &Request) -> Value {
     });
     if !request.tools.is_empty() {
         body["tools"] = json!(request.tools);
-        body["tool_choice"] = json!("auto");
+        body["tool_choice"] = json!(if request.must_act { "required" } else { "auto" });
     }
     if let Some(thinking) = request.thinking {
         body["chat_template_kwargs"] = json!({"enable_thinking": thinking});

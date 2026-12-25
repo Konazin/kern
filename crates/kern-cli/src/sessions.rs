@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kern_core::Exchange;
 use kern_tools::Workspace;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,7 @@ pub struct Session {
     /// Milliseconds since 1970 of the latest answer.
     pub updated: u64,
     pub title: String,
-    pub turns: Vec<(String, String)>,
+    pub turns: Vec<Exchange>,
 }
 
 impl Session {
@@ -95,7 +96,7 @@ mod tests {
         let open = |project: &tempfile::TempDir| Store::open(data.path(), &Workspace::new(project.path()).unwrap());
         let store = open(&shop);
         let session =
-            |id, updated| Session { id, updated, turns: vec![("oi".into(), "olá".into())], ..Session::new("oi") };
+            |id, updated| Session { id, updated, turns: vec![Exchange::new("oi", "olá")], ..Session::new("oi") };
         store.save(&session(1, 50)).unwrap();
         store.save(&session(2, 40)).unwrap();
         fs::write(store.folder.join("3.json"), "{quebrado").unwrap();

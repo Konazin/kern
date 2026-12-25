@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::turns::{Leaving, Place};
 use crate::judge;
-use kern_core::{Agent, Answer, Error, Event};
+use kern_core::{Agent, Answer, Error, Event, Exchange};
 use kern_llm::{Backend, Cancel};
 use kern_tools::{
     Access, Approval, Approver, Decision, Extras, RepositoryState, UndoReport, Verification, Workspace, can_be_judged,
@@ -23,7 +23,7 @@ pub enum Job {
     Undo,
     Test { cancel: Cancel },
     Plan(bool),
-    History(Vec<(String, String)>),
+    History(Vec<Exchange>),
     Extras(Extras),
     Compact,
 }
@@ -50,7 +50,7 @@ pub enum News {
     },
     Answered {
         result: Result<Answer, Error>,
-        history: Vec<(String, String)>,
+        history: Vec<Exchange>,
         files: Vec<String>,
         tests_fail: bool,
     },
