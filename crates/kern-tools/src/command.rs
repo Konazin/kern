@@ -1,6 +1,10 @@
 //! Turns the text of a command into a program and its arguments. There is no shell, on purpose:
 //! pipes and `&&` would hide what is really being approved.
 
+use std::path::Path;
+
+use crate::Workspace;
+
 const OPERATORS: [&str; 10] = ["&&", "||", "|", ";", ">", ">>", "<", "&", "2>", "2>/dev/null"];
 
 pub fn parse(command: &str) -> Result<Vec<String>, String> {
@@ -19,6 +23,26 @@ pub fn parse(command: &str) -> Result<Vec<String>, String> {
         return Err("commands always run in the project folder; use paths relative to it instead of cd".into());
     }
     Ok(argv)
+}
+
+/// Takes away a `cd folder &&` that changes nothing. Small models write it in every command, often with the folder of
+/// the exercises they learned from, such as `/testbed`, and repeat it no matter how the refusal is worded.
+pub fn without_cd<'a>(command: &'a str, workspace: &Workspace) -> Result<&'a str, String> {
+    let Some((before, rest)) = command.split_once("&&") else { return Ok(command) };
+    let folder = match split(before).as_deref() {
+        Some([cd, folder]) if cd == "cd" => folder.clone(),
+        _ => return Ok(command),
+    };
+    let rest = rest.trim_start();
+    match workspace.resolve(&folder) {
+        Ok(path) if path == workspace.root() => Ok(rest),
+        // Nothing is there, so it can only mean the project.
+        Err(_) if Path::new(&folder).is_absolute() && !Path::new(&folder).exists() => Ok(rest),
+        Ok(_) => Err(format!(
+            "commands always run in the project folder; leave out `cd {folder} &&` and write paths from there"
+        )),
+        Err(_) => Err(format!("commands always run in the project folder; leave out `cd {folder} &&`")),
+    }
 }
 
 #[cfg(unix)]
@@ -66,6 +90,28 @@ mod tests {
         for bad in ["a && b", "a | b", "a > b", "a; b", "cd src", "", "echo 'x"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_cd_that_changes_nothing_is_left_out() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join("sub")).unwrap();
+        let workspace = Workspace::new(folder.path()).unwrap();
+        let clean = |command: &str| without_cd(command, &workspace).map(str::to_string);
+        let here = workspace.root().display().to_string();
+        #[cfg(unix)]
+        assert_eq!(clean("cd /testbed && python -m pytest").unwrap(), "python -m pytest");
+        assert_eq!(clean(&format!("cd '{here}' && pytest 2>&1")).unwrap(), "pytest 2>&1");
+        assert_eq!(clean("cd . && pytest").unwrap(), "pytest");
+        for same in ["pytest", "a && b", "cd a b && c", "echo 'cd . && x'"] {
+            assert_eq!(clean(same).unwrap(), same);
+        }
+        assert!(clean("cd sub && pytest").unwrap_err().contains("cd sub &&"));
+        let outside = tempfile::tempdir().unwrap();
+        assert!(clean(&format!("cd '{}' && ls", outside.path().display())).is_err(), "a real folder elsewhere");
+        assert!(clean("cd .. && ls").is_err());
+        // Only the first one goes; the rest is still refused.
+        assert!(parse(&clean("cd . && a && b").unwrap()).is_err());
     }
 
     #[test]

@@ -118,6 +118,32 @@ fn a_blocked_command_is_never_offered_for_approval() {
 }
 
 #[test]
+fn a_useless_cd_is_left_out_before_asking() {
+    let mut setup = Setup::new(Access::Full, true, |_| {});
+    let result = setup.call("run_command", json!({"command": "cd . && git status 2>&1"}));
+    assert_ne!(result.status, Status::Failed, "{}", result.text);
+    let asked = setup.asked.lock().unwrap();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|request| !format!("{request:?}").contains("cd .")), "{asked:?}");
+}
+
+#[test]
+fn a_commit_asked_to_the_wrong_tool_names_the_right_one() {
+    let mut setup = Setup::new(Access::Full, true, repository);
+    let result = setup.call("git", json!({"action": "commit", "message": "x"}));
+    assert_eq!(result.status, Status::Failed);
+    assert!(result.text.contains("git_commit"), "{}", result.text);
+    for command in ["git commit -m x", "cd . && git add a.py && git commit -m x"] {
+        assert!(setup.call("run_command", json!({"command": command})).text.contains("git_commit"), "{command}");
+    }
+    assert!(setup.asked.lock().unwrap().is_empty());
+    let mut refusing = Setup::new(Access::Full, false, repository);
+    assert!(refusing.call("run_command", json!({"command": "git add a.py"})).text.contains("git_commit"));
+    let mut reading = Setup::new(Access::Read, true, repository);
+    assert!(reading.call("git", json!({"action": "commit"})).text.contains("read-only"));
+}
+
+#[test]
 fn a_commit_takes_only_the_listed_files() {
     let mut setup = Setup::new(Access::Full, true, |root| {
         repository(root);
