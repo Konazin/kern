@@ -17,6 +17,7 @@ use crate::{
     Approval, Approver, Decision, Journal, UndoReport, Workspace, command, files, git, leftovers, policy, schema,
 };
 
+const USE_GIT_COMMIT: &str = "to commit, call the tool git_commit with message and paths; it also adds the files";
 const WRITERS: [&str; 4] = ["edit_file", "write_file", "run_command", "git_commit"];
 
 /// Bytes of an answer from outside that reach the model.
@@ -336,6 +337,11 @@ impl Toolbox {
                 let text = files::read(workspace, args.text("path")?, args.number("start_line", 1)?.max(1), end)?;
                 Ok(count(text, "", Summary::Lines))
             }
+            // Without the name of the right tool, a small model tries the same call until it gives up.
+            "git" if self.git && ["commit", "add"].contains(&args.text("action")?) => Err(match self.access {
+                Access::Read => "this session is read-only, so there is nothing to commit".into(),
+                _ => USE_GIT_COMMIT.into(),
+            }),
             "git" if self.git => {
                 let limit = args.number("limit", 10)?.clamp(1, 50);
                 let text =
@@ -459,6 +465,14 @@ impl Toolbox {
     }
 
     fn command(&self, text: &str, cancel: &Cancel) -> Result<ToolResult, String> {
+        let text = command::without_cd(text, &self.workspace)?;
+        let staging = self.git && text.starts_with("git add ");
+        if self.git && (text.starts_with("git commit ") || staging && text.contains("git commit ")) {
+            // The tool shows the person what goes in. Rewriting an old commit is another matter.
+            if !text.contains("--amend") && !text.contains("--fixup") {
+                return Err(USE_GIT_COMMIT.into());
+            }
+        }
         let argv = command::parse(text)?;
         if let Some(reason) = policy::blocked(&argv, &self.workspace) {
             let text = format!("Blocked: {reason}. Nothing was run.");
@@ -466,7 +480,11 @@ impl Toolbox {
         }
         if let Decision::No { reason } = self.approver.approve(&Approval::Command { command: text.trim().to_string() })
         {
-            return Ok(ToolResult::denied("command", reason));
+            let mut denied = ToolResult::denied("command", reason);
+            if staging {
+                denied.text += &format!("\nIf the task is a commit: {USE_GIT_COMMIT}");
+            }
+            return Ok(denied);
         }
         let started = Instant::now();
         let is_test = self.is_test(&argv);
