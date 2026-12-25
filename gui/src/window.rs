@@ -16,6 +16,7 @@ use kern_cli::tui::worker::Level;
 use kern_cli::tui::{Shared, clock_time};
 use kern_llm::{Machine, Message, ModelFile, estimate_tokens};
 use kern_tools::{Approval, Extra as Addition};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
     TimerMode, VecModel,
@@ -30,6 +31,10 @@ use crate::{Bit, Choice, DiffLine, Extra, Look, Main, Mode, Piece, Row, RowKind,
 
 /// Enough for news and for a turn that looks smooth.
 const TICK: Duration = Duration::from_millis(40);
+/// While the black hole is on the screen.
+const SMOOTH: Duration = Duration::from_millis(16);
+/// The same, on a computer that cannot keep up.
+const MODEST: Duration = Duration::from_millis(33);
 const STAR: Duration = Duration::from_millis(120);
 const STAR_SIZE: u32 = 60;
 /// A full turn of the extensions around the hole.
@@ -107,6 +112,11 @@ pub struct Gui {
     star_at: Instant,
     born: Instant,
     last: Instant,
+    /// Whether the person is using this window and not another one.
+    active: bool,
+    /// Average time between two pictures of the hole.
+    pace: Duration,
+    modest: bool,
     /// Sent when the hole has taken the name away.
     leaving: Option<String>,
     /// Sent as soon as the current task stops.
@@ -218,6 +228,9 @@ impl Gui {
             star_at: now,
             born: now,
             last: now,
+            active: true,
+            pace: SMOOTH,
+            modest: false,
             leaving: None,
             next: None,
             shown: None,
@@ -480,6 +493,21 @@ impl Gui {
 
     // ---------------------------------------------------------------- time
 
+    /// Whether the hole is there to be seen. Behind another window it stops, unless the name is on its way.
+    fn animated(&self) -> bool {
+        let home = self.ui().get_view() == View::Home;
+        let changing = home && self.sky.as_ref().is_some_and(Sky::changing);
+        (home || self.at_extras) && (self.active || changing) && !self.ui().window().is_minimized()
+    }
+
+    fn wait(&self) -> Duration {
+        match (self.animated(), self.modest) {
+            (false, _) => TICK,
+            (true, false) => SMOOTH,
+            (true, true) => MODEST,
+        }
+    }
+
     fn tick(&mut self) {
         let passed = self.last.elapsed().min(Duration::from_millis(100));
         self.last = Instant::now();
@@ -499,6 +527,12 @@ impl Gui {
             self.turn_stars();
             self.show();
         }
+        if !self.animated() {
+            self.pace = SMOOTH;
+            return;
+        }
+        self.pace = (self.pace * 31 + passed) / 32;
+        self.modest |= self.pace > MODEST;
         if ui.get_view() == View::Home {
             self.animate_sky(passed);
         } else if self.at_extras {
@@ -1077,11 +1111,26 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
     on!(on_shortcut, |gui, key| gui.shortcut(&key));
 
     gui.borrow_mut().show();
-    let timer = Timer::default();
+    let watching = gui.clone();
+    ui.window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::Focused(active) = event
+            && let Ok(mut gui) = watching.try_borrow_mut()
+        {
+            gui.active = *active;
+        }
+        EventResult::Propagate
+    });
+    let timer = Rc::new(Timer::default());
     let ticking = gui.clone();
+    let clock = Rc::downgrade(&timer);
     timer.start(TimerMode::Repeated, TICK, move || {
         let mut gui = ticking.borrow_mut();
         gui.tick();
+        if let Some(clock) = clock.upgrade()
+            && clock.interval() != gui.wait()
+        {
+            clock.set_interval(gui.wait());
+        }
         if gui.tabs.app().quit {
             let _ = slint::quit_event_loop();
         }
