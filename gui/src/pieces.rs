@@ -46,11 +46,10 @@ pub fn parts(answer: &str) -> Vec<Part> {
             code.push_str(line);
         } else if trimmed.starts_with('#') {
             let title = trimmed.trim_start_matches('#').trim().replace("**", "");
-            finish(&mut text, &mut parts);
-            parts.push(Part::Text(format!("**{title}**")));
+            leave_air(&mut text);
+            text.push_str(&format!("**{title}**\n\n"));
         } else if trimmed.is_empty() {
-            // Each paragraph is a piece, so there is air between them.
-            finish(&mut text, &mut parts);
+            leave_air(&mut text);
         } else {
             text.push_str(line);
             text.push('\n');
@@ -62,9 +61,31 @@ pub fn parts(answer: &str) -> Vec<Part> {
     parts
 }
 
+/// The paragraphs stay together, so that the mouse can select them all. This empty one keeps them apart.
+const AIR: &str = "\n\u{a0}\n\n";
+
+fn leave_air(text: &mut String) {
+    if !text.is_empty() && !text.ends_with("\n\n") {
+        text.push_str(AIR);
+    }
+}
+
 fn rich(text: &str) -> StyledText {
-    // Whatever is not understood is shown as it was written.
-    StyledText::from_markdown(&tinted(text)).unwrap_or_else(|_| StyledText::from_plain_text(text))
+    let text = tinted(text);
+    StyledText::from_markdown(&text).unwrap_or_else(|_| {
+        // Only what is not understood is shown as it was written.
+        let paragraph = |part: &str| match StyledText::from_markdown(part) {
+            Ok(_) => part.to_string(),
+            Err(_) => plain(part),
+        };
+        let parts: Vec<String> = text.split("\n\n").map(paragraph).collect();
+        StyledText::from_markdown(&parts.join("\n\n")).unwrap_or_else(|_| StyledText::from_plain_text(&text))
+    })
+}
+
+/// Text in which nothing means anything to Markdown.
+fn plain(text: &str) -> String {
+    text.chars().flat_map(|c| c.is_ascii_punctuation().then_some('\\').into_iter().chain([c])).collect()
 }
 
 /// Code inside a sentence gets a color. As code, it would vanish where the system has no monospaced font.
@@ -81,8 +102,7 @@ fn tinted(text: &str) -> String {
             if index % 2 == 0 {
                 tinted += part;
             } else {
-                let plain = part.chars().flat_map(|c| c.is_ascii_punctuation().then_some('\\').into_iter().chain([c]));
-                tinted += &format!("<font color=\"#ffd9a0\">{}</font>", plain.collect::<String>());
+                tinted += &format!("<font color=\"#ffd9a0\">{}</font>", plain(part));
             }
         }
         lines.push(tinted);
@@ -91,7 +111,7 @@ fn tinted(text: &str) -> String {
 }
 
 fn piece(kind: PieceKind, text: &str) -> Piece {
-    Piece { kind, text: text.into(), color: PINK, ..Piece::default() }
+    Piece { kind, text: text.into(), rich: StyledText::from_plain_text(text), color: PINK, ..Piece::default() }
 }
 
 /// Lines of a file or of a thought that are seen while the model writes them.
@@ -117,13 +137,17 @@ fn tail(text: &str, most: usize) -> String {
 pub fn of(entry: &Entry) -> Vec<Piece> {
     match &entry.block {
         Block::User(text) => vec![piece(PieceKind::User, text)],
-        Block::Answer(text) => parts(text)
-            .into_iter()
-            .map(|part| match part {
+        Block::Answer(text) => {
+            let part = |part| match part {
                 Part::Text(text) => Piece { rich: rich(&text), ..piece(PieceKind::Answer, &text) },
                 Part::Code(code) => piece(PieceKind::Code, &code),
-            })
-            .collect(),
+            };
+            let mut pieces: Vec<Piece> = parts(text).into_iter().map(part).collect();
+            if let Some(last) = pieces.last_mut() {
+                last.end = true;
+            }
+            pieces
+        }
         Block::Thought { text, took: None, .. } => {
             let skipped = text.chars().count().saturating_sub(THOUGHT_LETTERS);
             let text: String = text.chars().skip(skipped).collect();
@@ -201,8 +225,8 @@ mod tests {
         let (text, code) = (|t: &str| Part::Text(t.into()), |t: &str| Part::Code(t.into()));
         assert_eq!(parts("Oi\n```rust\nfn a() {\n\n}\n```\nfim"), [text("Oi"), code("fn a() {\n\n}"), text("fim")]);
         assert_eq!(parts("Vai:\n```\nmeio"), [text("Vai:"), code("meio")]);
-        assert_eq!(parts("## Título\ntexto"), [text("**Título**"), text("texto")]);
-        assert_eq!(parts("um\ndois\n\ntrês"), [text("um\ndois"), text("três")]);
+        assert_eq!(parts("## Título\ntexto"), [text("**Título**\n\ntexto")]);
+        assert_eq!(parts("um\ndois\n\n\ntrês"), [text("um\ndois\n\n\u{a0}\n\ntrês")]);
         assert!(parts("\n\n").is_empty());
     }
 
@@ -213,6 +237,14 @@ mod tests {
         for text in ["usa `Vec<T>` e `a * b * c`", "**RATE** e `x`", "- `/desfazer` volta\n- `[a](b)`"] {
             assert!(StyledText::from_markdown(&tinted(text)).is_ok(), "{text}");
         }
+    }
+
+    #[test]
+    fn what_is_not_understood_does_not_spoil_the_rest() {
+        let odd = "| a | b |\n|---|---|\n| 1 | <b>2</b> |";
+        assert_eq!(rich(&format!("**um**\n\n{odd}\n\ndois")), {
+            StyledText::from_markdown(&format!("**um**\n\n{}\n\ndois", plain(odd))).unwrap()
+        });
     }
 
     #[test]

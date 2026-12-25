@@ -14,7 +14,8 @@ use crate::process::{self, Limits, Output, Place};
 use crate::sandbox::{Sandbox, wanted_internet};
 use crate::verify::{Verification, detect_command};
 use crate::{
-    Approval, Approver, Decision, Journal, UndoReport, Workspace, command, files, git, leftovers, policy, schema,
+    Approval, Approver, Decision, Journal, Moment, UndoReport, Workspace, command, files, git, leftovers, policy,
+    schema,
 };
 
 const USE_GIT_COMMIT: &str = "to commit, call the tool git_commit with message and paths; it also adds the files";
@@ -212,6 +213,17 @@ impl Toolbox {
     pub fn undo(&mut self) -> Result<Option<UndoReport>, String> {
         self.forget_tests();
         self.journal.undo(&self.workspace)
+    }
+
+    /// Puts back what a conversation changed from a moment on.
+    pub fn undo_since(&mut self, since: Moment) -> Result<Option<UndoReport>, String> {
+        self.forget_tests();
+        self.journal.undo_since(&self.workspace, since)
+    }
+
+    /// Says which conversation the next request belongs to.
+    pub fn set_moment(&mut self, moment: Moment) {
+        self.journal.set_moment(moment);
     }
 
     /// Overrides the detected test command; `None` turns the check off.

@@ -3,10 +3,11 @@ import { Look, Say, Icon, Press, Button, Mark, Name } from "base.slint";
 import { Side, Row, RowKind } from "side.slint";
 import { Chat, Changes, Piece, PieceKind, DiffLine } from "chat.slint";
 import { Composer, Mode } from "composer.slint";
+import { Settings, Setting } from "settings.slint";
 
-export { Look, Say, Row, RowKind, Piece, PieceKind, DiffLine, Mode }
+export { Look, Say, Row, RowKind, Piece, PieceKind, DiffLine, Mode, Setting }
 
-export enum View { home, chat, extras }
+export enum View { home, chat, extras, settings }
 export struct Bit { x: length, y: length, letter: string, color: color, opacity: float }
 export struct Choice { label: string, detail: string }
 export struct Extra { name: string, kind: string, about: string, weight: string, size: length, on: bool }
@@ -29,6 +30,14 @@ component Switch inherits Rectangle {
         background: root.on ? Look.accent : Look.raised;
         Rectangle { x: root.on ? 21px : 3px; width: 20px; height: 20px; border-radius: 10px; background: root.on ? #1a0410 : Look.muted; animate x { duration: 140ms; } }
     }
+}
+
+component Choose inherits Press {
+    in property <string> text;
+    in property <color> ink: Look.text;
+    label: text;
+    height: 38px;
+    Text { x: 12px; text: root.text; color: root.ink; }
 }
 
 component Extras inherits ScrollView {
@@ -182,12 +191,31 @@ export component Main inherits Window {
 
     in property <[Extra]> extras;
     in property <string> extras-weight;
+    in property <[Setting]> settings;
+    in property <string> about-kern;
+    in property <string> menu-title;
+    in property <bool> menu-pinned;
+    property <bool> menu-open;
+    property <length> menu-x;
+    property <length> menu-y;
+    // Nothing, a new name, or whether to delete.
+    property <int> asking-about: 0;
+    property <string> new-title;
+    property <bool> talking: root.view == View.home || root.view == View.chat;
 
     callback new-chat;
     callback search;
     callback open-extras;
     callback pick-row(int);
     callback more-row(int);
+    callback menu-row(int);
+    callback pin-row;
+    callback rename-row(string);
+    callback delete-row;
+    callback open-settings;
+    callback set-setting(int, int);
+    callback copy-whole(int);
+    callback go-back(int);
     callback open-folder;
     callback open-models;
     callback replay;
@@ -218,7 +246,8 @@ export component Main inherits Window {
     callback add-extra;
     callback shortcut(string) -> bool;
 
-    public function focus-box() { composer.focus-box(); }
+    // Something always has the focus, or the shortcuts would not be heard.
+    public function focus-box() { if (root.talking) { composer.focus-box(); } else { keys.focus(); } }
     public function put(text: string) { composer.put(text); }
     public function to-end() { chat.go-to-end(); }
     public function copy-text(text: string) { copied.text = text; copied.select-all(); copied.copy(); }
@@ -228,6 +257,8 @@ export component Main inherits Window {
     // Only a text field can reach the clipboard.
     copied := TextInput { visible: false; width: 0px; height: 0px; single-line: false; }
 
+    changed asking-about => { if (root.asking-about == 0) { root.focus-box(); } }
+    changed view => { root.focus-box(); }
     changed narrow => { side.wide = !root.narrow; }
     init => { side.wide = !root.narrow; }
 
@@ -247,6 +278,7 @@ export component Main inherits Window {
                 rows: root.rows;
                 at-home: root.view == View.home;
                 at-extras: root.view == View.extras;
+                at-settings: root.view == View.settings;
                 extras-on: root.extras-on;
                 model: root.model;
                 memory: root.memory;
@@ -258,7 +290,8 @@ export component Main inherits Window {
                 more(i) => { root.more-row(i); }
                 open-folder => { root.open-folder(); }
                 models => { root.open-models(); }
-                settings => { root.search(); }
+                settings => { root.open-settings(); }
+                menu(i, x, y) => { root.menu-row(i); root.menu-x = x; root.menu-y = y; root.menu-open = true; }
                 replay => { root.replay(); }
             }
             stage := Rectangle {
@@ -306,26 +339,19 @@ export component Main inherits Window {
                         ask-about: root.ask-about;
                         seeing: root.panel;
                         changes(i) => { root.changes(i); }
+                        busy: root.busy;
                         copy(text) => { root.copy(text); }
+                        copy-whole(i) => { root.copy-whole(i); }
+                        go-back(i) => { root.go-back(i); }
                         see-question => { root.panel = true; }
                     }
-                    if root.view == View.extras: Extras {
-                        vertical-stretch: 1;
-                        list: root.extras;
-                        disc: root.small-disc;
-                        turn: root.turn;
-                        weight: root.extras-weight;
-                        changed holding => { root.holding = self.holding; }
-                        toggle(i) => { root.toggle-extra(i); }
-                        add => { root.add-extra(); }
-                    }
                     VerticalLayout {
-                        visible: root.view != View.extras;
+                        visible: root.talking;
                         vertical-stretch: 0;
-                        max-height: root.view != View.extras ? 100000px : 0px;
+                        max-height: root.talking ? 100000px : 0px;
                         padding-left: max(24px, (stage.width - (root.panel && root.has-panel && root.view == View.chat && !root.tight ? changes.width : 0px) - 740px) / 2);
                         padding-right: self.padding-left;
-                        padding-bottom: root.view != View.extras ? 18px : 0px;
+                        padding-bottom: root.talking ? 18px : 0px;
                         spacing: 14px;
                         composer := Composer {
                             vertical-stretch: 0;
@@ -354,6 +380,24 @@ export component Main inherits Window {
                             for text[i] in root.ideas: Press { min-width: 60px; preferred-width: tip.preferred-width + 28px; height: 38px; border-radius: 19px; back: Look.panel; label: text; clicked => { root.idea(i); } tip := Text { width: min(self.preferred-width, parent.width - 20px); text: text; color: Look.text; font-size: 14px; overflow: elide; } }
                         }
                     }
+                }
+                if root.view == View.extras: Extras {
+                    y: 48px;
+                    height: parent.height - 48px;
+                    list: root.extras;
+                    disc: root.small-disc;
+                    turn: root.turn;
+                    weight: root.extras-weight;
+                    changed holding => { root.holding = self.holding; }
+                    toggle(i) => { root.toggle-extra(i); }
+                    add => { root.add-extra(); }
+                }
+                if root.view == View.settings: Settings {
+                    y: 48px;
+                    height: parent.height - 48px;
+                    list: root.settings;
+                    about: root.about-kern;
+                    set(i, option) => { root.set-setting(i, option); }
                 }
                 changes := Changes {
                     visible: root.panel && root.has-panel && root.view == View.chat;
@@ -388,6 +432,93 @@ export component Main inherits Window {
                     border-radius: 12px;
                     background: Look.raised;
                     said := Text { width: min(self.preferred-width, stage.width - 76px); text: root.notice; color: Look.text; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; }
+                }
+            }
+        }
+    }
+
+    if root.menu-open: Rectangle {
+        TouchArea { clicked => { root.menu-open = false; } }
+        Rectangle {
+            x: max(8px, min(root.menu-x, root.width - self.width - 8px));
+            y: min(root.menu-y + 2px, root.height - self.height - 8px);
+            width: 190px;
+            height: options.preferred-height;
+            background: Look.panel;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Look.line;
+            options := VerticalLayout {
+                padding: 6px;
+                Choose { text: root.menu-pinned ? Say.unpin : Say.pin; clicked => { root.menu-open = false; root.pin-row(); } }
+                Choose { text: Say.rename; clicked => { root.menu-open = false; root.asking-about = 1; } }
+                Choose { text: Say.delete; ink: Look.red; clicked => { root.menu-open = false; root.asking-about = 2; } }
+            }
+        }
+    }
+
+    if root.asking-about > 0: Rectangle {
+        background: #050304b8;
+        TouchArea { clicked => { root.asking-about = 0; } }
+        Rectangle {
+            width: min(460px, parent.width - 32px);
+            height: ask.preferred-height;
+            background: Look.panel;
+            border-radius: 18px;
+            border-width: 1px;
+            border-color: Look.line;
+            TouchArea { }
+            leave := FocusScope {
+                init => { if (root.asking-about == 2) { self.focus(); } }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) { root.asking-about = 0; return accept; }
+                    return reject;
+                }
+            }
+            ask := VerticalLayout {
+                padding: 22px;
+                spacing: 16px;
+                Text { text: root.asking-about == 1 ? Say.rename : Say.delete; color: Look.text; font-size: 20px; font-weight: 700; }
+                if root.asking-about == 1: Rectangle {
+                    height: 46px;
+                    background: Look.side;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Look.line;
+                    clip: true;
+                    title := TextInput {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        text: root.menu-title;
+                        color: Look.text;
+                        font-size: 16px;
+                        single-line: true;
+                        vertical-alignment: center;
+                        selection-background-color: Look.accent;
+                        selection-foreground-color: #1a0410;
+                        accessible-label: Say.rename;
+                        init => { self.focus(); self.select-all(); }
+                        edited => { root.new-title = self.text; }
+                        accepted => { root.asking-about = 0; root.rename-row(self.text); }
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape) { root.asking-about = 0; return accept; }
+                            return reject;
+                        }
+                    }
+                    init => { root.new-title = root.menu-title; }
+                }
+                if root.asking-about == 2: Text { text: root.menu-title; color: Look.text; wrap: word-wrap; }
+                if root.asking-about == 2: Text { text: Say.delete-about; color: Look.muted; font-size: 14px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: Say.cancel; clicked => { root.asking-about = 0; } }
+                    Button {
+                        main: true;
+                        text: root.asking-about == 1 ? Say.save : Say.delete;
+                        clicked => {
+                            if (root.asking-about == 1) { root.asking-about = 0; root.rename-row(root.new-title); } else { root.asking-about = 0; root.delete-row(); }
+                        }
+                    }
                 }
             }
         }

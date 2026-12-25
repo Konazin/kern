@@ -143,7 +143,7 @@ cargo run --release -- demo     # respostas prontas, sem modelo, num projeto de 
 cargo run --release -- PASTA    # um projeto seu; sem a pasta, abre o último usado
 ```
 
-A janela é desenhada só pelo processador e usa de 35 a 40 MB de RAM, sem contar o modelo. Parada na conversa, gasta uns 2,5% de um núcleo; na tela inicial, com o buraco negro girando, uns 7,5%. Medido no Linux, em um Xeon de 2,1 GHz.
+A janela é desenhada só pelo processador e usa uns 40 MB de RAM, sem contar o modelo. Parada na conversa, gasta uns 2,5% de um núcleo. Na tela inicial, com o buraco negro girando a 60 quadros por segundo, uns 20%; ele para quando você vai para outra janela e pode ser desligado na configuração. Medido no Linux, em 1920x1080, em um Xeon de 2,1 GHz.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)
 

@@ -21,7 +21,7 @@ pub use command::parse as command_words;
 pub use external::ExternalTool;
 pub use extras::{Extra, Extras, Sources};
 pub use git::{RepositoryState, repository_state};
-pub use journal::{Journal, UndoReport};
+pub use journal::{Journal, Moment, UndoReport};
 pub use mcp::ServerConfig;
 pub use policy::{Reach, can_be_judged, is_safe, needs_person, reach};
 pub use process::{Limits, Output, run_for_person, shorten};

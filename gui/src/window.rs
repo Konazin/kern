@@ -4,18 +4,21 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use kern_cli::language::{Language, t};
-use kern_cli::models;
+use kern_cli::sessions::Store;
 use kern_cli::tui::app::{Action, App, Block, Choice as Answer, Question, Work};
 use kern_cli::tui::picker::{Item, Kind};
 use kern_cli::tui::star::{Stage, facts, glow};
 use kern_cli::tui::tabs::Tabs;
 use kern_cli::tui::worker::Level;
 use kern_cli::tui::{Shared, clock_time};
-use kern_llm::{Machine, Message, ModelFile, estimate_tokens};
-use kern_tools::{Approval, Extra as Addition};
+use kern_cli::{config, models, projects};
+use kern_llm::{Machine, Message, ModelFile, Thinking, estimate_tokens};
+use kern_tools::{Approval, Extra as Addition, Workspace};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
@@ -26,8 +29,9 @@ use crate::disc::{Disc, GOLD, PINK, Ramp, WIDTH, mix};
 use crate::pieces;
 use crate::side::{Place, Side};
 use crate::sky::Sky;
+use crate::tell::tell;
 use crate::words::{Words, words};
-use crate::{Bit, Choice, DiffLine, Extra, Look, Main, Mode, Piece, Row, RowKind, Say, View};
+use crate::{Bit, Choice, DiffLine, Extra, Look, Main, Mode, Piece, Row, RowKind, Say, Setting, View};
 
 /// Enough for news and for a turn that looks smooth.
 const TICK: Duration = Duration::from_millis(40);
@@ -39,7 +43,12 @@ const STAR: Duration = Duration::from_millis(120);
 const STAR_SIZE: u32 = 60;
 /// A full turn of the extensions around the hole.
 const ORBIT: f32 = 90.0;
+// What the person chose is a file that exists or not.
 const THEME: &str = "window-theme";
+const STILL: &str = "window-still";
+const QUIET: &str = "window-quiet";
+/// Without a window to pick folders, the system gives up at once.
+const GAVE_UP: Duration = Duration::from_millis(400);
 /// Old messages that stay on the screen.
 const PIECES: usize = 400;
 
@@ -78,6 +87,7 @@ struct Lists {
     bits: List<Bit>,
     modes: List<Mode>,
     ideas: List<SharedString>,
+    settings: List<Setting>,
 }
 
 struct Star {
@@ -92,6 +102,46 @@ struct Weight {
     used: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Talk,
+    Extras,
+    Settings,
+}
+
+/// What a folder is picked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Folder {
+    Project,
+    Models,
+}
+
+/// The folder, if any, and how long the person took.
+type Picked = (Folder, Option<PathBuf>, Duration);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Knob {
+    Model,
+    Context,
+    Thinking,
+    Colors,
+    Motion,
+    Notices,
+    Language,
+}
+
+/// One line of the page of settings.
+#[derive(Clone, Debug, PartialEq)]
+struct Set {
+    knob: Knob,
+    group: &'static str,
+    name: &'static str,
+    about: String,
+    options: Vec<&'static str>,
+    /// Nothing is chosen in a line with a button.
+    chosen: Option<usize>,
+}
+
 pub struct Gui {
     tabs: Tabs,
     ui: slint::Weak<Main>,
@@ -102,9 +152,19 @@ pub struct Gui {
     owners: Vec<usize>,
     data: PathBuf,
     demo: bool,
-    /// The person is looking at the extensions.
-    at_extras: bool,
+    page: Page,
     gold: bool,
+    /// The hole does not turn.
+    still: bool,
+    /// No notices of the system.
+    quiet: bool,
+    /// Whether each project was working, and waiting for the person.
+    before: Vec<(PathBuf, bool, bool)>,
+    /// The conversation whose menu was opened.
+    held: Option<(usize, u64)>,
+    /// The window of the system that picks a folder is open.
+    picking: Option<Receiver<Picked>>,
+    settings: Vec<Set>,
     sky: Option<Sky>,
     small: Disc,
     turn: f32,
@@ -190,7 +250,7 @@ impl Gui {
         let mut side = Side::new(&data, &root, demo);
         side.projects[0].open = true;
         tabs.app().welcome();
-        let gold = data.join(THEME).exists();
+        let [gold, still, quiet] = [THEME, STILL, QUIET].map(|name| data.join(name).exists());
         let lists = Lists {
             rows: List::new(),
             pieces: List::new(),
@@ -200,6 +260,7 @@ impl Gui {
             bits: List::new(),
             modes: List::new(),
             ideas: List::new(),
+            settings: List::new(),
         };
         ui.set_rows(lists.rows.model());
         ui.set_pieces(lists.pieces.model());
@@ -209,6 +270,7 @@ impl Gui {
         ui.set_bits(lists.bits.model());
         ui.set_modes(lists.modes.model());
         ui.set_ideas(lists.ideas.model());
+        ui.set_settings(lists.settings.model());
         let now = Instant::now();
         let gui = Self {
             tabs,
@@ -219,8 +281,14 @@ impl Gui {
             owners: Vec::new(),
             data,
             demo,
-            at_extras: false,
+            page: Page::Talk,
             gold,
+            still,
+            quiet,
+            before: Vec::new(),
+            held: None,
+            picking: None,
+            settings: Vec::new(),
             sky: None,
             small: Disc::new(432, if gold { &GOLD } else { &PINK }),
             turn: 0.0,
@@ -273,7 +341,7 @@ impl Gui {
     }
 
     fn new_chat(&mut self) {
-        self.at_extras = false;
+        self.page = Page::Talk;
         self.leaving = None;
         if !self.tabs.app().at_home() {
             self.tabs.app().act(Action::New);
@@ -317,7 +385,7 @@ impl Gui {
             self.tabs.app().act(Action::OpenTab(path));
             self.tabs.obey();
         }
-        self.at_extras = false;
+        self.page = Page::Talk;
         self.leaving = None;
     }
 
@@ -425,35 +493,43 @@ impl Gui {
     }
 
     fn pick(&mut self, index: usize) {
+        let mut stays = false;
         let app = self.tabs.app();
         if let Some(picker) = &mut app.picker {
             picker.selected = index;
-            if picker.found().get(index).is_some_and(|item| item.action == Action::Extras) {
+            let action = picker.found().get(index).map(|item| item.action.clone());
+            let page = match action {
+                Some(Action::Extras) => Some(Page::Extras),
+                Some(Action::Status) => Some(Page::Settings),
+                _ => None,
+            };
+            if let Some(page) = page {
                 app.picker = None;
-                self.at_extras = true;
+                self.page = page;
                 return self.show();
             }
+            if action == Some(Action::FindModelFolder) {
+                app.picker = None;
+                return self.choose_folder(Folder::Models);
+            }
+            stays = matches!(
+                action,
+                Some(Action::UseModel(_) | Action::UseContext(_) | Action::Think(_) | Action::GetModel(_))
+                    | Some(Action::StopModel | Action::Speak(_))
+            );
             app.pick();
         }
-        self.at_extras &= self.tabs.app().picker.is_some();
+        let stays = self.page == Page::Settings && stays || self.tabs.app().picker.is_some();
+        if !stays {
+            self.page = Page::Talk;
+        }
         self.settle();
     }
 
     fn toggle_extra(&mut self, index: usize) {
         // The theme comes first; the others are the tab's.
         let Some(index) = index.checked_sub(1) else {
-            self.gold = !self.gold;
-            let file = self.data.join(THEME);
-            let saved = if self.gold { fs::write(file, "eclipse") } else { fs::remove_file(file) };
-            if let Err(error) = saved {
-                self.tabs.app().tell((t().not_saved)(&error.to_string()));
-            }
-            let ramp = self.ramp();
-            self.small = Disc::new(432, &ramp);
-            if let Some(sky) = &mut self.sky {
-                sky.tint(ramp);
-            }
-            self.paint_theme();
+            self.set_gold(!self.gold);
             return self.show();
         };
         let app = self.tabs.app();
@@ -462,6 +538,189 @@ impl Gui {
             app.picker = None;
         }
         self.show();
+    }
+
+    /// Keeps a choice of the window for the next time.
+    fn keep(&mut self, name: &str, on: bool) {
+        let file = self.data.join(name);
+        let saved = match on {
+            true => fs::write(file, ""),
+            false if file.exists() => fs::remove_file(file),
+            false => Ok(()),
+        };
+        if let Err(error) = saved {
+            self.tabs.app().tell((t().not_saved)(&error.to_string()));
+        }
+    }
+
+    fn set_gold(&mut self, gold: bool) {
+        self.gold = gold;
+        self.keep(THEME, gold);
+        let ramp = self.ramp();
+        self.small = Disc::new(432, &ramp);
+        if let Some(sky) = &mut self.sky {
+            sky.tint(ramp);
+        }
+        self.paint_theme();
+    }
+
+    fn change_setting(&mut self, row: usize, option: usize) {
+        let Some(knob) = self.settings.get(row).map(|set| set.knob) else { return };
+        match knob {
+            Knob::Model => self.tabs.app().act(Action::Models),
+            Knob::Context => self.tabs.app().act(Action::Contexts),
+            Knob::Thinking => {
+                if let Some(level) = self.levels().get(option) {
+                    self.tabs.app().act(Action::Think(*level));
+                }
+            }
+            Knob::Colors => self.set_gold(option == 1),
+            Knob::Motion => {
+                self.still = option == 0;
+                self.keep(STILL, self.still);
+            }
+            Knob::Notices => {
+                self.quiet = option == 0;
+                self.keep(QUIET, self.quiet);
+            }
+            Knob::Language => {
+                if let Some(language) = Language::ALL.get(option) {
+                    self.tabs.app().act(Action::Speak(*language));
+                }
+            }
+        }
+        self.show();
+    }
+
+    /// How much the model can think; nothing when it cannot.
+    fn levels(&mut self) -> &'static [Thinking] {
+        match (self.tabs.app().info.abilities)() {
+            Some(abilities) if !abilities.thinks() => &[],
+            Some(abilities) => abilities.levels(),
+            None => &Thinking::ALL,
+        }
+    }
+
+    /// Remembers which conversation the menu is about, since the rows may move under it.
+    fn open_menu(&mut self, row: usize) {
+        let Some(Place::Chat { project, id: Some(id), pinned }) = self.places.get(row).cloned() else { return };
+        self.held = Some((project, id));
+        let chats = &self.side.projects[project].chats;
+        let title = chats.iter().find(|chat| chat.id == Some(id)).map(|chat| chat.title.clone()).unwrap_or_default();
+        let ui = self.ui();
+        ui.set_menu_title(title.into());
+        ui.set_menu_pinned(pinned);
+    }
+
+    fn pin_held(&mut self) {
+        if let Some((project, id)) = self.held
+            && let Err(error) = self.side.toggle_pin(project, id)
+        {
+            self.tabs.app().tell((t().not_saved)(&error.to_string()));
+        }
+        self.show();
+    }
+
+    /// Changes the saved conversation of the menu, and whoever shows it.
+    fn change_held(&mut self, change: impl FnOnce(&Store, u64) -> std::io::Result<()>) {
+        let Some((project, id)) = self.held.take() else { return };
+        let path = self.side.projects[project].path.clone();
+        let busy = |app: &App| app.root() == path && app.conversation() == Some(id) && app.busy();
+        if self.tabs.apps().any(busy) {
+            return self.tabs.app().tell(t().wait_or_stop);
+        }
+        let done = Workspace::new(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|space| change(&Store::open(&self.data, &space), id).map_err(|error| error.to_string()));
+        if let Err(error) = done {
+            self.tabs.app().tell((t().not_saved)(&error));
+        }
+        self.side.read(project);
+        for app in self.tabs.apps_mut().filter(|app| app.root() == path) {
+            app.read_sessions();
+        }
+        self.show();
+    }
+
+    fn rename_held(&mut self, title: &str) {
+        let title = title.trim();
+        if !title.is_empty() {
+            self.change_held(|store, id| store.rename(id, title));
+        }
+    }
+
+    fn delete_held(&mut self) {
+        if let Some((project, id)) = self.held
+            && self.side.is_pinned(project, Some(id))
+        {
+            self.pin_held();
+        }
+        self.change_held(|store, id| store.delete(id));
+    }
+
+    /// Opens the window of the system that picks a folder.
+    fn choose_folder(&mut self, purpose: Folder) {
+        if self.picking.is_some() {
+            return;
+        }
+        let title = match purpose {
+            Folder::Project => words().open_folder,
+            Folder::Models => t().find_model_folder,
+        };
+        let start = self.tabs.app().root().parent().map(Path::to_path_buf).unwrap_or_default();
+        let (sender, picked) = mpsc::channel();
+        self.picking = Some(picked);
+        thread::spawn(move || {
+            let since = Instant::now();
+            let folder = rfd::FileDialog::new().set_title(title).set_directory(start).pick_folder();
+            let _ = sender.send((purpose, folder, since.elapsed()));
+        });
+    }
+
+    fn folder_chosen(&mut self) {
+        let Some((purpose, folder, took)) = self.picking.as_ref().and_then(|picked| picked.try_recv().ok()) else {
+            return;
+        };
+        self.picking = None;
+        let action = match (purpose, folder) {
+            (Folder::Project, Some(path)) => {
+                self.page = Page::Talk;
+                Action::OpenTab(path)
+            }
+            (Folder::Models, Some(path)) => Action::ModelFolder(path),
+            // The person can still write the path.
+            (Folder::Project, None) if took < GAVE_UP => Action::Projects,
+            (Folder::Models, None) if took < GAVE_UP => Action::FindModelFolder,
+            _ => return,
+        };
+        self.act(action);
+    }
+
+    /// Tells whoever is in another window that something ended or waits for them.
+    fn notify(&mut self) {
+        let after: Vec<_> =
+            self.tabs.apps().map(|app| (app.root().to_path_buf(), app.busy(), app.question.is_some())).collect();
+        if after == self.before {
+            return;
+        }
+        let before = std::mem::replace(&mut self.before, after);
+        if self.active || self.quiet {
+            return;
+        }
+        for app in self.tabs.apps() {
+            let Some((_, busy, asking)) = before.iter().find(|(root, ..)| root == app.root()) else { continue };
+            let title = match &app.question {
+                Some(_) if !asking => words().needs_you,
+                None if *busy && !app.busy() && app.work == Work::Failed => words().went_wrong,
+                None if *busy && !app.busy() => words().finished,
+                _ => continue,
+            };
+            let text = match &app.question {
+                Some(question) => question_title(question),
+                None => app.last_message().and_then(|text| text.lines().next()).unwrap_or_default().into(),
+            };
+            tell(&self.data, title(&app.info.project), text);
+        }
     }
 
     fn paint_theme(&self) {
@@ -497,7 +756,9 @@ impl Gui {
     fn animated(&self) -> bool {
         let home = self.ui().get_view() == View::Home;
         let changing = home && self.sky.as_ref().is_some_and(Sky::changing);
-        (home || self.at_extras) && (self.active || changing) && !self.ui().window().is_minimized()
+        (home || self.page == Page::Extras)
+            && (self.active && !self.still || changing)
+            && !self.ui().window().is_minimized()
     }
 
     fn wait(&self) -> Duration {
@@ -512,11 +773,12 @@ impl Gui {
         let passed = self.last.elapsed().min(Duration::from_millis(100));
         self.last = Instant::now();
         let ui = self.ui();
+        let changed = self.tabs.receive();
+        self.notify();
+        self.folder_chosen();
         if ui.window().is_minimized() {
-            self.tabs.receive();
             return;
         }
-        let changed = self.tabs.receive();
         self.tabs.app().tick();
         if !self.tabs.app().busy()
             && let Some(text) = self.next.take()
@@ -535,7 +797,7 @@ impl Gui {
         self.modest |= self.pace > MODEST;
         if ui.get_view() == View::Home {
             self.animate_sky(passed);
-        } else if self.at_extras {
+        } else if self.page == Page::Extras {
             let time = self.turn * ORBIT / crate::sky::SPIN.as_secs_f32();
             if !ui.get_holding() {
                 self.turn += passed.as_secs_f32() / ORBIT;
@@ -607,8 +869,10 @@ impl Gui {
         self.show_panel(&ui);
         self.show_box(&ui);
         self.show_picker(&ui);
-        if self.at_extras {
-            self.show_extras(&ui);
+        match self.page {
+            Page::Talk => {}
+            Page::Extras => self.show_extras(&ui),
+            Page::Settings => self.show_settings(&ui),
         }
     }
 
@@ -640,6 +904,14 @@ impl Gui {
         say.set_no_extras(words.no_extras.into());
         say.set_how_to_add(words.how_to_add.into());
         say.set_pin(words.pin.into());
+        say.set_unpin(words.unpin.into());
+        say.set_options(words.options.into());
+        say.set_rename(words.rename.into());
+        say.set_delete(words.delete.into());
+        say.set_delete_about(words.delete_about.into());
+        say.set_cancel(words.cancel.into());
+        say.set_save(words.save.into());
+        say.set_go_back(words.go_back.into());
         let colors = [0xff4a95u32, 0xffd9a0, 0x7be0a4, 0x6bb8ff];
         let mode = |((name, about), color): (&(&str, &str), u32)| Mode {
             name: (*name).into(),
@@ -653,7 +925,7 @@ impl Gui {
     fn show_side(&mut self, ui: &Main) {
         let words: &Words = words();
         let app = self.tabs.app();
-        let (root, home) = (app.root().to_path_buf(), app.at_home() || self.at_extras);
+        let (root, home) = (app.root().to_path_buf(), app.at_home() || self.page != Page::Talk);
         let (current, waiting) = (app.conversation(), app.question.is_some());
         let waits: Vec<PathBuf> =
             self.tabs.apps().filter(|app| app.question.is_some()).map(|app| app.root().to_path_buf()).collect();
@@ -665,7 +937,13 @@ impl Gui {
             places.push(Place::Title);
         }
         for (project, chat) in pinned {
-            rows.push(Row { kind: RowKind::Chat, text: (&chat.title).into(), pinned: true, ..Row::default() });
+            rows.push(Row {
+                kind: RowKind::Chat,
+                text: (&chat.title).into(),
+                pinned: true,
+                saved: true,
+                ..Row::default()
+            });
             places.push(Place::Chat { project, id: chat.id, pinned: true });
         }
         rows.push(title(words.projects));
@@ -698,6 +976,7 @@ impl Gui {
                     kind: RowKind::Chat,
                     text: (&chat.title).into(),
                     here: this,
+                    saved: chat.id.is_some(),
                     dot: this && waiting || !here && waits.contains(&project.path) && chat.id.is_none(),
                     ..Row::default()
                 });
@@ -745,14 +1024,13 @@ impl Gui {
     }
 
     fn show_chat(&mut self, ui: &Main) {
-        let at_extras = self.at_extras;
+        let elsewhere = self.page != Page::Talk;
         let app = self.tabs.app();
-        let view = if at_extras {
-            View::Extras
-        } else if app.at_home() {
-            View::Home
-        } else {
-            View::Chat
+        let view = match self.page {
+            Page::Extras => View::Extras,
+            Page::Settings => View::Settings,
+            Page::Talk if app.at_home() => View::Home,
+            Page::Talk => View::Chat,
         };
         ui.set_view(view);
         ui.set_notice(app.notice().unwrap_or_default().into());
@@ -761,7 +1039,7 @@ impl Gui {
             Block::User(text) => text.lines().next(),
             _ => None,
         });
-        ui.set_heading(if at_extras { "" } else { first.unwrap_or_default() }.into());
+        ui.set_heading(if elsewhere { "" } else { first.unwrap_or_default() }.into());
         let mut place = app.info.project.clone();
         if let Some(state) = &app.git {
             let said: Vec<String> = facts(state.as_ref()).into_iter().map(|(text, _)| text).collect();
@@ -770,11 +1048,20 @@ impl Gui {
             }
             place += &format!(", {}", said.join(", "));
         }
-        ui.set_place(if at_extras { String::new() } else { place }.into());
+        ui.set_place(if elsewhere { String::new() } else { place }.into());
 
         let (mut drawn, mut owners) = (Vec::new(), Vec::new());
         for (index, entry) in app.entries.iter().enumerate() {
-            let pieces = pieces::of(entry);
+            let mut pieces = pieces::of(entry);
+            // Only the last answer to each message can be copied whole, once it is complete.
+            let ends = app.entries[index + 1..].iter().find_map(|entry| match entry.block {
+                Block::User(_) => Some(true),
+                Block::Answer(_) => Some(false),
+                _ => None,
+            });
+            if !ends.unwrap_or(!app.busy()) {
+                pieces.iter_mut().for_each(|piece| piece.end = false);
+            }
             owners.extend(std::iter::repeat_n(index, pieces.len()));
             drawn.extend(pieces);
         }
@@ -917,6 +1204,63 @@ impl Gui {
         ui.set_picking(true);
     }
 
+    fn show_settings(&mut self, ui: &Main) {
+        let (words, texts) = (words(), t());
+        let set = &words.set;
+        let (levels, thinking) = (self.levels(), self.tabs.app().info.thinking.get());
+        let line = |knob, group, name, about: String, options: Vec<&'static str>, chosen| Set {
+            knob,
+            group,
+            name,
+            about,
+            options,
+            chosen,
+        };
+        let mut all = Vec::new();
+        let app = self.tabs.app();
+        if let Some(models) = &app.info.models {
+            let name = if models.missing() { texts.choose_first.into() } else { (app.info.about)().0 };
+            let needs = self.weight.as_ref().map(|weight| format!(" · {}", weight.text)).unwrap_or_default();
+            all.push(line(Knob::Model, set.model, set.model, name + &needs, vec![set.change], None));
+            if let Some(options) = models.options() {
+                let size = (set.context_about)(&thousands(options.context));
+                all.push(line(Knob::Context, "", set.context, size, vec![set.change], None));
+            }
+        }
+        // A model that always thinks does it as little as it can.
+        if let Some(first) = levels.first() {
+            let thinking = if levels.contains(&thinking) { thinking } else { *first };
+            let names = levels.iter().map(|level| texts.thinking_levels[*level as usize].0).collect();
+            let group = if all.is_empty() { set.model } else { "" };
+            let about = texts.thinking_levels[thinking as usize].1.into();
+            let chosen = levels.iter().position(|level| *level == thinking);
+            all.push(line(Knob::Thinking, group, set.thinking, about, names, chosen));
+        }
+        let (colors, off_on) = (set.color_names.to_vec(), set.off_on.to_vec());
+        all.push(line(Knob::Colors, set.looks, set.colors, String::new(), colors, Some(self.gold.into())));
+        let moves = Some((!self.still).into());
+        all.push(line(Knob::Motion, "", set.motion, set.motion_about.into(), off_on.clone(), moves));
+        let tells = Some((!self.quiet).into());
+        all.push(line(Knob::Notices, set.general, set.notices, set.notices_about.into(), off_on, tells));
+        let languages = Language::ALL.map(|language| language.name()).to_vec();
+        let current = Language::ALL.iter().position(|language| *language == Language::current());
+        all.push(line(Knob::Language, "", set.language, String::new(), languages, current));
+        if all == self.settings && self.lists.settings.0.row_count() > 0 {
+            return;
+        }
+        let row = |set: &Set| Setting {
+            group: set.group.into(),
+            name: set.name.into(),
+            about: (&set.about).into(),
+            options: Rc::new(VecModel::from_iter(set.options.iter().map(|text| SharedString::from(*text)))).into(),
+            chosen: set.chosen.map_or(-1, |chosen| chosen as i32),
+        };
+        self.lists.settings.set(all.iter().map(row).collect());
+        self.settings = all;
+        let file = config::file().map(|path| projects::shown(&path)).unwrap_or_default();
+        ui.set_about_kern((set.about)(env!("CARGO_PKG_VERSION"), &file).into());
+    }
+
     fn show_extras(&mut self, ui: &Main) {
         let (words, texts) = (words(), t());
         let app = self.tabs.app();
@@ -999,13 +1343,23 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
     on!(on_new_chat, |gui| gui.new_chat());
     on!(on_search, |gui| gui.search());
     on!(on_open_extras, |gui| {
-        gui.at_extras = true;
+        gui.page = Page::Extras;
         gui.leaving = None;
         gui.show();
     });
     on!(on_pick_row, |gui, row| gui.pick_row(row as usize));
     on!(on_more_row, |gui, row| gui.more_row(row as usize));
-    on!(on_open_folder, |gui| gui.act(Action::Projects));
+    on!(on_menu_row, |gui, row| gui.open_menu(row as usize));
+    on!(on_pin_row, |gui| gui.pin_held());
+    on!(on_rename_row, |gui, title| gui.rename_held(&title));
+    on!(on_delete_row, |gui| gui.delete_held());
+    on!(on_open_settings, |gui| {
+        gui.page = Page::Settings;
+        gui.leaving = None;
+        gui.show();
+    });
+    on!(on_set_setting, |gui, row, option| gui.change_setting(row as usize, option as usize));
+    on!(on_open_folder, |gui| gui.choose_folder(Folder::Project));
     on!(on_open_models, |gui| gui.act(Action::Models));
     on!(on_replay, |gui| {
         gui.new_chat();
@@ -1053,6 +1407,22 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
         gui.ui().invoke_copy_text(text);
         gui.tabs.app().tell(words().copied);
         gui.show();
+    });
+    on!(on_copy_whole, |gui, piece| {
+        let Some(index) = gui.owners.get(piece as usize).copied() else { return };
+        let text = match gui.tabs.app().entries.get(index).map(|entry| &entry.block) {
+            Some(Block::User(text) | Block::Answer(text)) => SharedString::from(text),
+            _ => return,
+        };
+        gui.ui().invoke_copy_text(text);
+        gui.tabs.app().tell(words().copied);
+        gui.show();
+    });
+    on!(on_go_back, |gui, piece| {
+        let Some(index) = gui.owners.get(piece as usize).copied() else { return };
+        if let Some(message) = gui.tabs.app().message_at(index) {
+            gui.act(Action::BackTo(message));
+        }
     });
     on!(on_answer, |gui, index| {
         gui.answer([Answer::Yes, Answer::Always, Answer::No, Answer::Explain][index as usize]);
@@ -1105,7 +1475,7 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
     });
     on!(on_toggle_extra, |gui, index| gui.toggle_extra(index as usize));
     on!(on_add_extra, |gui| {
-        gui.at_extras = false;
+        gui.page = Page::Talk;
         gui.act(Action::HowToAddExtras);
     });
     on!(on_shortcut, |gui, key| gui.shortcut(&key));

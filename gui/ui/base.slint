@@ -49,6 +49,14 @@ export global Say {
     in property <string> how-to-add;
     in property <string> pin;
     in property <string> comment;
+    in property <string> unpin;
+    in property <string> options;
+    in property <string> rename;
+    in property <string> delete;
+    in property <string> delete-about;
+    in property <string> cancel;
+    in property <string> save;
+    in property <string> go-back;
 }
 
 export component Icon inherits Path {
@@ -104,6 +112,23 @@ export component Button inherits Press {
             overflow: elide;
         }
     }
+}
+
+// Text that the mouse can select, and Ctrl+C copy.
+export component Prose inherits StyledText {
+    default-color: Look.text;
+    link-color: Look.soft;
+    selectable: true;
+    selection-background-color: Look.accent;
+    selection-foreground-color: #1a0410;
+}
+
+export component Small inherits Press {
+    in property <string> icon;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    Icon { width: 14px; height: 14px; commands: root.icon; ink: root.has-hover ? Look.text : #8d7680; }
 }
 
 // The logo: a K with a planet in its arms, which goes around while Kern thinks.

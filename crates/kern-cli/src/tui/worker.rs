@@ -13,7 +13,7 @@ use crate::judge;
 use kern_core::{Agent, Answer, Error, Event, Exchange};
 use kern_llm::{Backend, Cancel};
 use kern_tools::{
-    Access, Approval, Approver, Decision, Extras, Limits, RepositoryState, UndoReport, Verification, Workspace,
+    Access, Approval, Approver, Decision, Extras, Limits, Moment, RepositoryState, UndoReport, Verification, Workspace,
     can_be_judged, command_words, is_safe, run_for_person,
 };
 
@@ -24,9 +24,16 @@ pub enum Job {
         text: String,
         /// Commands that the person ran since the last request, with what they said.
         ran: String,
+        /// So that its changes can be undone together with the conversation.
+        moment: Moment,
         cancel: Cancel,
     },
     Undo,
+    /// Puts back the files from a moment on, and then the conversation from a message on.
+    Back {
+        since: Moment,
+        message: Option<usize>,
+    },
     Test {
         cancel: Cancel,
     },
@@ -63,6 +70,10 @@ pub enum News {
         tests_fail: bool,
     },
     Undone(Result<Option<UndoReport>, String>),
+    WentBack {
+        result: Result<Option<UndoReport>, String>,
+        message: Option<usize>,
+    },
     Tested(Option<Verification>),
     /// All that the person's command said so far, and how it ended.
     Ran {
@@ -242,7 +253,8 @@ pub fn start(mut agent: Agent, gate: Arc<Gate>, prepare: Prepare) -> (Sender<Job
 fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>) {
     while let Ok(job) = jobs.recv() {
         let news = match job {
-            Job::Ask { text, ran, cancel } => {
+            Job::Ask { text, ran, moment, cancel } => {
+                agent.tools().set_moment(moment);
                 *gate.cancel.lock().unwrap() = cancel.clone();
                 *gate.task.lock().unwrap() = text.clone();
                 let _leaving = Leaving(&gate.place);
@@ -261,6 +273,7 @@ fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>)
                 }
             }
             Job::Undo => News::Undone(agent.tools().undo()),
+            Job::Back { since, message } => News::WentBack { result: agent.tools().undo_since(since), message },
             Job::Test { cancel } => {
                 *gate.cancel.lock().unwrap() = cancel.clone();
                 gate.testing.store(true, Ordering::Relaxed);

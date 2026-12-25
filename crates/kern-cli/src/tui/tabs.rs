@@ -116,6 +116,10 @@ impl Tabs {
         self.list.iter().map(|tab| &tab.app)
     }
 
+    pub fn apps_mut(&mut self) -> impl Iterator<Item = &mut App> {
+        self.list.iter_mut().map(|tab| &mut tab.app)
+    }
+
     /// Opens a project, or goes to its tab when it is already open.
     fn open(&mut self, project: &Path) -> Result<(), String> {
         let workspace = Workspace::new(project).map_err(|error| format!("{}: {error}", project.display()))?;

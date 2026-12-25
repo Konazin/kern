@@ -21,6 +21,9 @@ pub struct Session {
     pub updated: u64,
     pub title: String,
     pub turns: Vec<Exchange>,
+    /// When each of them was asked. Old conversations do not have it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<u64>,
 }
 
 impl Session {
@@ -30,7 +33,7 @@ impl Session {
         if title.len() < line.len() {
             title.push('…');
         }
-        Self { id: now(), updated: now(), title, turns: Vec::new() }
+        Self { id: now(), updated: now(), title, turns: Vec::new(), asked: Vec::new() }
     }
 }
 
@@ -78,6 +81,16 @@ impl Store {
             let _ = fs::remove_file(self.path(old.id));
         }
         Ok(())
+    }
+
+    pub fn rename(&self, id: u64, title: &str) -> io::Result<()> {
+        let mut session: Session = serde_json::from_slice(&fs::read(self.path(id))?)?;
+        session.title = title.into();
+        self.save(&session)
+    }
+
+    pub fn delete(&self, id: u64) -> io::Result<()> {
+        fs::remove_file(self.path(id))
     }
 
     fn path(&self, id: u64) -> PathBuf {
