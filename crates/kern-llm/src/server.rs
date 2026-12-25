@@ -22,6 +22,8 @@ pub struct ServerOptions {
     pub args: Vec<String>,
     /// Keeps the context at 8 bits.
     pub compact: bool,
+    /// Leaves less of the card free, for a model that does not fit there whole.
+    pub fill: bool,
     /// Megabytes of system memory for conversations that left the slot. llama.cpp would take up to 8 GB.
     pub saved: u64,
     /// Receives the server's own output, so a failed load can be explained.
@@ -44,6 +46,11 @@ const SHARED_SLOTS: [(&str, &str); 2] = [("LLAMA_ARG_KV_UNIFIED", "1"), ("LLAMA_
 /// conversation are enough to edit the last messages and to open a new one without reading the instructions again.
 const FEW_COPIES: [(&str, &str); 2] =
     [("LLAMA_ARG_CTX_CHECKPOINTS", "8"), ("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT", "256")];
+
+/// Megabytes of the card left free, instead of 1024. GPT OSS 20B on an RX 5700 reads 4 times faster this way: 536 tokens
+/// per second against 145, and Unsloth shows the same difference. Why so much is not known. As a variable, because older
+/// servers refuse unknown arguments.
+const CLOSE_FIT: (&str, &str) = ("LLAMA_ARG_FIT_TARGET", "512");
 
 const EIGHT_BITS: [(&str, &str); 2] = [("LLAMA_ARG_CACHE_TYPE_K", "q8_0"), ("LLAMA_ARG_CACHE_TYPE_V", "q8_0")];
 
@@ -70,6 +77,7 @@ fn command(options: &ServerOptions, port: u16) -> Command {
         .envs(SHARED_SLOTS)
         .envs(FEW_COPIES)
         .env("LLAMA_ARG_CACHE_RAM", options.saved.to_string())
+        .envs(options.fill.then_some(CLOSE_FIT))
         .envs(options.compact.then_some(EIGHT_BITS).into_iter().flatten())
         .arg("--model")
         .arg(&options.model)
@@ -88,6 +96,10 @@ pub struct LocalServer {
 impl LocalServer {
     pub fn start(options: &ServerOptions, cancel: &Cancel) -> Result<Self, Error> {
         match Self::open(options, cancel) {
+            // Another program may have taken the card's last memory in the meantime.
+            Err(Error::NotOpened { .. }) if options.fill => {
+                Self::start(&ServerOptions { fill: false, ..options.clone() }, cancel)
+            }
             // Not every model and card can keep the context at 8 bits. Without `-ngl`, llama.cpp puts on the card
             // only what fits.
             Err(Error::NotOpened { .. }) if options.compact => {
@@ -186,6 +198,7 @@ mod tests {
             context: 8192,
             args: vec!["-ngl".into(), "99".into()],
             compact: false,
+            fill: false,
             saved: 0,
             log: "server.log".into(),
         };
@@ -211,6 +224,7 @@ mod tests {
             context: 8192,
             args: Vec::new(),
             compact: false,
+            fill: false,
             saved: 0,
             log: "server.log".into(),
         };
@@ -218,5 +232,9 @@ mod tests {
         for (limit, value) in [("LLAMA_ARG_CACHE_RAM", "0"), ("LLAMA_ARG_CTX_CHECKPOINTS", "8")] {
             assert!(command.get_envs().any(|env| env == (limit.as_ref(), Some(value.as_ref()))), "{limit}");
         }
+        let margin = |options: &ServerOptions| {
+            super::command(options, 8099).get_envs().any(|(name, _)| name == "LLAMA_ARG_FIT_TARGET")
+        };
+        assert!(!margin(&options) && margin(&ServerOptions { fill: true, ..options }));
     }
 }

@@ -225,9 +225,9 @@ impl Models {
             Some(context) => self.machine().plan_for(&model, context),
             None => self.machine().plan(&model),
         });
-        let (context, args, compact, saved) = plan
-            .map_or((asked.unwrap_or(WORKING_CONTEXT), Vec::new(), false, 0), |plan| {
-                (plan.context, plan.args, plan.compact, plan.saved)
+        let (context, args, compact, fill, saved) = plan
+            .map_or((asked.unwrap_or(WORKING_CONTEXT), Vec::new(), false, false, 0), |plan| {
+                (plan.context, plan.args, plan.compact, plan.place == Place::Split, plan.saved)
             });
         let own = !self.server.args.is_empty();
         Some(ServerOptions {
@@ -236,6 +236,7 @@ impl Models {
             context,
             args: if own { self.server.args.clone() } else { args },
             compact: compact && !own,
+            fill: fill && !own,
             saved,
             log: self.data.join("llama-server.log"),
         })
