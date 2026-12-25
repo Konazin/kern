@@ -1,6 +1,7 @@
 //! The agent works in its own thread, so the screen never freezes. They talk only through messages.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -12,16 +13,23 @@ use crate::judge;
 use kern_core::{Agent, Answer, Error, Event, Exchange};
 use kern_llm::{Backend, Cancel};
 use kern_tools::{
-    Access, Approval, Approver, Decision, Extras, RepositoryState, UndoReport, Verification, Workspace, can_be_judged,
-    command_words, is_safe,
+    Access, Approval, Approver, Decision, Extras, Limits, RepositoryState, UndoReport, Verification, Workspace,
+    can_be_judged, command_words, is_safe, run_for_person,
 };
 
 pub type Prepare = Arc<dyn Fn(&Cancel) -> Result<(), kern_llm::Error> + Send + Sync>;
 
 pub enum Job {
-    Ask { text: String, cancel: Cancel },
+    Ask {
+        text: String,
+        /// Commands that the person ran since the last request, with what they said.
+        ran: String,
+        cancel: Cancel,
+    },
     Undo,
-    Test { cancel: Cancel },
+    Test {
+        cancel: Cancel,
+    },
     Plan(bool),
     History(Vec<Exchange>),
     Extras(Extras),
@@ -56,7 +64,22 @@ pub enum News {
     },
     Undone(Result<Option<UndoReport>, String>),
     Tested(Option<Verification>),
+    /// All that the person's command said so far, and how it ended.
+    Ran {
+        output: String,
+        end: Option<Ended>,
+    },
     Compacted(bool),
+}
+
+/// How a command of the person ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// `None` when something stopped it.
+    Code(Option<i32>),
+    TimedOut,
+    /// It did not even start.
+    Failed(String),
 }
 
 /// How much the agent does by itself. Each level includes the one before.
@@ -189,6 +212,26 @@ impl Approver for Gate {
     }
 }
 
+/// The person may be waiting for a whole build.
+const PATIENCE: Duration = Duration::from_secs(30 * 60);
+const OUTPUT: usize = 64 * 1024;
+
+/// Runs a command of the person beside the agent, which may be busy.
+pub fn run_command(command: String, folder: PathBuf, cancel: Cancel, news: Sender<News>) {
+    thread::spawn(move || {
+        let limits = Limits { timeout: PATIENCE, output: OUTPUT };
+        let result = run_for_person(&command, &folder, &limits, &cancel, &mut |output| {
+            let _ = news.send(News::Ran { output, end: None });
+        });
+        let (output, end) = match result {
+            Ok(done) if done.timed_out => (done.text, Ended::TimedOut),
+            Ok(done) => (done.text, Ended::Code(done.code)),
+            Err(error) => (String::new(), Ended::Failed(error.to_string())),
+        };
+        let _ = news.send(News::Ran { output, end: Some(end) });
+    });
+}
+
 /// Runs jobs until the sender goes away. `prepare` gets the model ready before the first request.
 pub fn start(mut agent: Agent, gate: Arc<Gate>, prepare: Prepare) -> (Sender<Job>, JoinHandle<()>) {
     let (sender, jobs) = mpsc::channel();
@@ -199,13 +242,13 @@ pub fn start(mut agent: Agent, gate: Arc<Gate>, prepare: Prepare) -> (Sender<Job
 fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>) {
     while let Ok(job) = jobs.recv() {
         let news = match job {
-            Job::Ask { text, cancel } => {
+            Job::Ask { text, ran, cancel } => {
                 *gate.cancel.lock().unwrap() = cancel.clone();
                 *gate.task.lock().unwrap() = text.clone();
                 let _leaving = Leaving(&gate.place);
                 let ready = gate.place.enter(&cancel).and_then(|()| prepare(&cancel));
                 let result = ready.map_err(Error::from).and_then(|()| {
-                    agent.ask(&text, &cancel, &mut |event| {
+                    agent.ask(&format!("{text}{ran}"), &cancel, &mut |event| {
                         let _ = gate.place.news.send(News::Agent(event));
                     })
                 });
@@ -248,7 +291,7 @@ fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>)
 
 #[cfg(test)]
 mod tests {
-    use kern_llm::{Message, Request, Turn};
+    use kern_llm::{Message, Piece, Request, Turn};
     use serde_json::Value;
 
     use super::*;
@@ -257,7 +300,7 @@ mod tests {
     struct Opinion(Option<f64>);
 
     impl Backend for Opinion {
-        fn chat(&self, _: &Request, _: &Cancel, _: &mut dyn FnMut(&str)) -> Result<Turn, kern_llm::Error> {
+        fn chat(&self, _: &Request, _: &Cancel, _: &mut dyn FnMut(Piece)) -> Result<Turn, kern_llm::Error> {
             Err(kern_llm::Error::Cancelled)
         }
 

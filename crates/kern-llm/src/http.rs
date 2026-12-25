@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use ureq::Agent;
 
-use crate::text::ThinkFilter;
-use crate::{Backend, Cancel, Error, Message, Request, ToolCall, Turn};
+use crate::text::{ThinkFilter, goes_round};
+use crate::{Abilities, Backend, Cancel, Error, Message, Piece, Request, Thinking, ToolCall, Turn};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest silence accepted from the server. A long prompt on a CPU can take minutes before the first token.
@@ -77,7 +77,7 @@ impl HttpBackend {
     }
 }
 
-fn payload(request: &Request) -> Value {
+fn payload(request: &Request, abilities: Option<&Abilities>) -> Value {
     let mut body = json!({
         "messages": request.messages,
         "max_tokens": request.max_tokens,
@@ -89,19 +89,21 @@ fn payload(request: &Request) -> Value {
         body["tools"] = json!(request.tools);
         body["tool_choice"] = json!(if request.must_act { "required" } else { "auto" });
     }
-    if let Some(thinking) = request.thinking {
-        body["chat_template_kwargs"] = json!({"enable_thinking": thinking});
+    match abilities {
+        Some(abilities) => abilities.ask(request.thinking, &mut body),
+        None => body["chat_template_kwargs"] = json!({"enable_thinking": request.thinking != Thinking::Off}),
     }
     body
 }
 
 impl Backend for HttpBackend {
-    fn chat(&self, request: &Request, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error> {
+    fn chat(&self, request: &Request, cancel: &Cancel, on_piece: &mut dyn FnMut(Piece)) -> Result<Turn, Error> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         let (sender, receiver) = mpsc::channel::<Result<String, Error>>();
-        let (agent, url, body) = (self.stream.clone(), format!("{}/v1/chat/completions", self.root), payload(request));
+        let (agent, url) = (self.stream.clone(), format!("{}/v1/chat/completions", self.root));
+        let body = payload(request, self.abilities().as_ref());
         // The blocking read lives in its own thread so a stop request is noticed even before the first
         // token. When the receiver goes away the next send fails and the connection is dropped, which
         // makes the server stop generating.
@@ -119,7 +121,11 @@ impl Backend for HttpBackend {
                     if data == "[DONE]" {
                         break;
                     }
-                    reply.feed(&data, on_text)?;
+                    reply.feed(&data, on_piece)?;
+                    if reply.goes_round() {
+                        reply.turn.finish_reason = "length".into();
+                        break;
+                    }
                 }
                 Ok(Err(error)) => return Err(error),
                 Err(RecvTimeoutError::Timeout) => {
@@ -131,7 +137,7 @@ impl Backend for HttpBackend {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        reply.finish(on_text)
+        reply.finish(on_piece)
     }
 
     fn yes_or_no(&self, messages: &[Message], cancel: &Cancel) -> Option<f64> {
@@ -166,6 +172,9 @@ impl Backend for HttpBackend {
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
+        if let Some(abilities) = self.abilities() {
+            body["chat_template_kwargs"] = Value::Object(abilities.kept());
+        }
         let rendered = self.post("/apply-template", &body)?;
         let tokens = self.post("/tokenize", &json!({"content": rendered.get("prompt")?.as_str()?}))?;
         Some(tokens.get("tokens")?.as_array()?.len())
@@ -181,6 +190,10 @@ impl Backend for HttpBackend {
         let named = |key: &str| props.get(key).and_then(Value::as_str).filter(|name| !name.is_empty());
         let name = named("model_alias").or_else(|| named("model_path"))?;
         Some(name.rsplit(['/', '\\']).next().unwrap_or(name).to_string())
+    }
+
+    fn abilities(&self) -> Option<Abilities> {
+        Abilities::read(self.props()?)
     }
 }
 
@@ -247,10 +260,15 @@ struct Assembler {
     turn: Turn,
     calls: BTreeMap<u64, (String, String, String)>,
     filter: ThinkFilter,
+    /// Bytes that arrived since the last look for endless repetition.
+    unchecked: usize,
 }
 
+/// Looking costs a little, so it is not done at each token.
+const CHECK_EVERY: usize = 1000;
+
 impl Assembler {
-    fn feed(&mut self, data: &str, on_text: &mut dyn FnMut(&str)) -> Result<(), Error> {
+    fn feed(&mut self, data: &str, on_piece: &mut dyn FnMut(Piece)) -> Result<(), Error> {
         let Ok(chunk) = serde_json::from_str::<Value>(data) else { return Ok(()) };
         if let Some(message) = chunk.pointer("/error/message").and_then(Value::as_str) {
             return Err(Error::Broken(message.to_string()));
@@ -266,11 +284,14 @@ impl Assembler {
         }
         let Some(delta) = choice.get("delta") else { return Ok(()) };
         if let Some(reasoning) = delta.get("reasoning_content").and_then(Value::as_str) {
+            self.unchecked += reasoning.len();
             self.turn.reasoning.push_str(reasoning);
+            on_piece(Piece::Thought(reasoning));
         }
         if let Some(content) = delta.get("content").and_then(Value::as_str) {
+            self.unchecked += content.len();
             let (public, private) = self.filter.feed(content);
-            self.accept(&public, &private, on_text);
+            self.accept(&public, &private, on_piece);
         }
         for part in delta.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
             let index = part.get("index").and_then(Value::as_u64).unwrap_or(0);
@@ -283,26 +304,41 @@ impl Assembler {
             if let Some(value) = part.pointer("/function/name").and_then(Value::as_str) {
                 name.push_str(value);
             }
+            let before = arguments.len();
             match part.pointer("/function/arguments") {
                 Some(Value::String(value)) => arguments.push_str(value),
                 Some(value @ Value::Object(_)) => arguments.push_str(&value.to_string()),
                 _ => {}
             }
+            self.unchecked += arguments.len() - before;
+            on_piece(Piece::Call { index: index as usize, name, arguments: &arguments[before..] });
         }
         Ok(())
     }
 
-    fn accept(&mut self, public: &str, private: &str, on_text: &mut dyn FnMut(&str)) {
-        self.turn.reasoning.push_str(private);
+    fn goes_round(&mut self) -> bool {
+        if self.unchecked < CHECK_EVERY {
+            return false;
+        }
+        self.unchecked = 0;
+        let latest = self.calls.last_key_value().map(|(_, (.., arguments))| arguments);
+        latest.into_iter().chain([&self.turn.content, &self.turn.reasoning]).any(|text| goes_round(text))
+    }
+
+    fn accept(&mut self, public: &str, private: &str, on_piece: &mut dyn FnMut(Piece)) {
+        if !private.is_empty() {
+            self.turn.reasoning.push_str(private);
+            on_piece(Piece::Thought(private));
+        }
         if !public.is_empty() {
             self.turn.content.push_str(public);
-            on_text(public);
+            on_piece(Piece::Text(public));
         }
     }
 
-    fn finish(mut self, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error> {
+    fn finish(mut self, on_piece: &mut dyn FnMut(Piece)) -> Result<Turn, Error> {
         let (public, private) = self.filter.finish();
-        self.accept(&public, &private, on_text);
+        self.accept(&public, &private, on_piece);
         if self.turn.finish_reason.is_empty() {
             // Without this check a dropped connection would look like a short but complete answer.
             return Err(Error::Broken("the server closed the connection early".into()));

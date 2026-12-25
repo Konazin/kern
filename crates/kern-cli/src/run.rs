@@ -68,9 +68,7 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     let data = config::data_folder()?;
     fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
 
-    let mut settings = kern_core::Config::default();
-    settings.max_output = config.max_output.unwrap_or(settings.max_output);
-    settings.thinking = config.thinking.or(settings.thinking);
+    let mut settings = config.agent(&data);
     if let Some(path) = &options.prompt {
         settings.prompt = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
@@ -174,7 +172,11 @@ fn show(event: &Event) {
         Event::VerifySkipped => eprintln!("  {}", texts.did_not_run),
         Event::Compacted { before, after } => eprintln!("{}", (texts.context_shortened)(*before, *after)),
         Event::ExtraFailed { name, error } => eprintln!("{}", (texts.extra_failed)(name, error)),
-        Event::Thinking { .. } | Event::Text(_) | Event::TextReplaced(_) => {}
+        Event::Thinking { .. }
+        | Event::Text(_)
+        | Event::Thought(_)
+        | Event::Drafting { .. }
+        | Event::TextReplaced(_) => {}
     }
 }
 

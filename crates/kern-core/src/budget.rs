@@ -70,7 +70,8 @@ pub fn fit(
                 if tokens <= budget {
                     break;
                 }
-                if !(halve_largest_result(current)
+                if !(forget_thoughts(current)
+                    || halve_largest_result(current)
                     || remove_oldest_step(current, &mut removed.steps)
                     || shorten_arguments(current))
                 {
@@ -120,12 +121,21 @@ fn build(system: &str, history: &[Exchange], current: &[Message], removed: &Remo
 /// Replaces long tool results with one line, except those of the latest step, which the model still needs.
 pub fn shorten_old_results(current: &mut [Message]) -> bool {
     let latest = current.iter().rposition(|m| !m.tool_calls.is_empty()).unwrap_or(0);
-    let mut changed = false;
+    let mut changed = forget_thoughts(&mut current[..latest]);
     for message in current[..latest].iter_mut().filter(|m| m.role == Role::Tool) {
         if let Some(short) = short_result(&message.content) {
             message.content = short;
             changed = true;
         }
+    }
+    changed
+}
+
+fn forget_thoughts(messages: &mut [Message]) -> bool {
+    let mut changed = false;
+    for message in messages.iter_mut().filter(|message| !message.reasoning_content.is_empty()) {
+        message.reasoning_content.clear();
+        changed = true;
     }
     changed
 }
@@ -214,7 +224,11 @@ mod tests {
     fn count(messages: &[Message]) -> usize {
         messages
             .iter()
-            .map(|m| m.content.len() + m.tool_calls.iter().map(|c| c.function.arguments.len()).sum::<usize>())
+            .map(|m| {
+                m.content.len()
+                    + m.reasoning_content.len()
+                    + m.tool_calls.iter().map(|c| c.function.arguments.len()).sum::<usize>()
+            })
             .sum()
     }
 
@@ -297,6 +311,19 @@ mod tests {
         }
         assert!(before[1].content.contains("Steps you already took"));
         assert!(rereads * 6 < steps, "{rereads} of {steps}");
+    }
+
+    #[test]
+    fn old_thoughts_leave_before_the_results_that_matter() {
+        let mut current = vec![Message::user("pedido atual")];
+        for id in 0..2 {
+            let [call, result] = step(id, 10, 200);
+            current.extend([call.thought("t".repeat(600)), result]);
+        }
+        let fitted = fit("sys", &[], &mut current, &mut Removed::default(), 1500, &count).unwrap();
+        let thoughts: Vec<usize> = fitted.messages.iter().map(|m| m.reasoning_content.len()).collect();
+        assert_eq!(thoughts, [0, 0, 0, 0, 600, 0]);
+        assert!(fit("sys", &[], &mut current, &mut Removed::default(), 700, &count).is_some());
     }
 
     #[test]

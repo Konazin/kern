@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use kern_llm::{Backend, Cancel, Error, Message, Request, Role, ToolCall, Turn, estimate_tokens};
+use kern_llm::{Backend, Cancel, Error, Message, Piece, Request, Role, Thinking, ToolCall, Turn, estimate_tokens};
 use kern_tools::{ExternalTool, Workspace};
 use serde_json::{Value, json};
 
@@ -54,7 +54,7 @@ pub fn shared(config: &Config) -> Result<(Shared, PathBuf), String> {
         model: Arc::new(Script),
         sandbox: tui::sandbox(config, &data),
         extras: Arc::new(Catalog::new(&Config::default(), &data, vec![Arc::new(Weather)])),
-        settings: kern_core::Config::default(),
+        settings: config.agent(&data),
         cut: config.cut(),
         about: Arc::new(move || (d().name.into(), (d().details)(&shown))),
         prepare: Arc::new(|_| Ok(())),
@@ -343,7 +343,7 @@ fn pause(time: Duration, cancel: &Cancel) -> Result<(), Error> {
 }
 
 impl Backend for Script {
-    fn chat(&self, request: &Request, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error> {
+    fn chat(&self, request: &Request, cancel: &Cancel, on_piece: &mut dyn FnMut(Piece)) -> Result<Turn, Error> {
         let messages = request.messages;
         let start = messages.iter().rposition(|message| message.role == Role::User).unwrap_or(0);
         let results: Vec<&str> =
@@ -356,13 +356,35 @@ impl Backend for Script {
             return Err(Error::Unreachable(d().name.into()));
         }
 
+        if request.thinking != Thinking::Off {
+            for word in d().thought.split_inclusive(' ').cycle().take(30 * request.thinking as usize) {
+                pause(Duration::from_millis(40), cancel)?;
+                on_piece(Piece::Thought(word));
+            }
+        }
         let (content, calls) = match Self::reply(&messages[start].content, &results) {
             Reply::Say(text) => (text, Vec::new()),
             Reply::Use(text, calls) => (text.to_string(), calls),
         };
         for word in content.split_inclusive([' ', '\n']) {
             pause(Duration::from_millis(20), cancel)?;
-            on_text(word);
+            on_piece(Piece::Text(word));
+        }
+        // In pieces, as a real model writes them.
+        for (index, (name, arguments)) in calls.iter().enumerate() {
+            // The file comes first, as models do.
+            let mut fields: Vec<String> = arguments
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, value)| format!("\"{name}\": {value}"))
+                .collect();
+            fields.sort_by_key(|field| !field.starts_with("\"path"));
+            let letters: Vec<char> = format!("{{{}}}", fields.join(", ")).chars().collect();
+            for part in letters.chunks(4) {
+                pause(Duration::from_millis(20), cancel)?;
+                on_piece(Piece::Call { index, name, arguments: &part.iter().collect::<String>() });
+            }
         }
         let call = |(i, (name, arguments)): (usize, (&str, Value))| ToolCall {
             id: format!("demo-{start}-{}", results.len() + i),

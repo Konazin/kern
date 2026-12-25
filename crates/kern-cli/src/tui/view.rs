@@ -10,13 +10,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block as Box, BorderType, Clear, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use super::app::{App, Block, Choice, Entry, Hit, Question, StepState, Work, step_name};
+use super::app::{App, Block, Choice, Entry, Hit, Question, SHORT_OUTPUT, StepState, Talk, Work, step_name};
 use super::art::{self, Hole, Mood};
 use super::picker::{Kind, Picker};
 use super::tabs::{Mark, Signal};
-use super::theme::{ACCENT, BG, GREEN, LINE, MUTED, PANEL, RAISED, RED, TEXT, YELLOW, bold, span};
+use super::text::Row;
+use super::theme::{ACCENT, BG, GREEN, LINE, MUTED, PANEL, RAISED, RED, SELECTED, TEXT, YELLOW, bold, span};
 use super::worker::Level;
-use super::{Clock, star, text};
+use super::{Clock, clock_time, star, text};
 use crate::language::t;
 use crate::projects;
 
@@ -25,10 +26,14 @@ const TURN: Duration = Duration::from_secs(2);
 const STAR_TURN: Duration = Duration::from_secs(3);
 /// Rows of the message box before it scrolls.
 const INPUT_ROWS: usize = 6;
+/// Rows of a file or of a thought while the model writes them.
+const LIVE_ROWS: usize = 12;
+const THOUGHT_ROWS: usize = 4;
 
 pub fn draw(frame: &mut Frame, app: &mut App, marks: &[Mark], current: usize, clock: Clock) {
     let area = frame.area();
     app.hits.clear();
+    app.talk = Talk::default();
     frame.render_widget(Box::new().style(Style::new().bg(BG).fg(TEXT)), area);
     if area.width < 40 || area.height < 12 {
         frame.render_widget(Paragraph::new(span(t().larger_window, MUTED)).centered(), area);
@@ -52,8 +57,41 @@ pub fn draw(frame: &mut Frame, app: &mut App, marks: &[Mark], current: usize, cl
         work(frame, app, rest);
     }
     composer(frame, app, bottom, &rows, cursor, shown);
+    selection(frame, app);
     if let Some(picker) = &app.picker {
         search(frame, picker, &mut app.hits);
+    }
+}
+
+/// Paints what the mouse selected, and takes its text when it is time to copy.
+fn selection(frame: &mut Frame, app: &mut App) {
+    let Some(selection) = app.selection.clone() else { return };
+    let (area, first) = if selection.talk { (app.talk.area, app.talk.first) } else { (frame.area(), 0) };
+    let mut written = Vec::new();
+    for line in selection.rows() {
+        let Some((from, to)) = selection.columns(line) else { continue };
+        let columns = match app.row(line) {
+            Some(row) if selection.talk => row.selected(from, to),
+            None if selection.talk => continue,
+            _ => from..to.min(area.width),
+        };
+        let Some(y) = line.checked_sub(first).filter(|&y| y < area.height.into()) else { continue };
+        let mut text = String::new();
+        for x in columns {
+            let place = (area.x + x, area.y + y as u16);
+            if let Some(cell) = frame.buffer_mut().cell_mut(place).filter(|_| area.contains(place.into())) {
+                text.push_str(cell.symbol());
+                cell.set_bg(SELECTED);
+            }
+        }
+        // Drawings and borders are not text.
+        written.push(text.replace(['▀', '▄', '█', '│', '─', '╭', '╮', '╰', '╯'], " ").trim().to_string());
+    }
+    if selection.wanted {
+        app.copied = Some(if selection.talk { app.selected_text() } else { written.join("\n").trim().to_string() });
+        if let Some(selection) = &mut app.selection {
+            selection.wanted = false;
+        }
     }
 }
 
@@ -122,6 +160,7 @@ fn home(frame: &mut Frame, app: &mut App, body: Rect, time: f32) {
 
 fn work(frame: &mut Frame, app: &mut App, rest: Rect) {
     let area = column(rest);
+    let live = if app.busy() && app.question.is_none() { 2 } else { 0 };
     let card = app.question.as_mut().map(|question| {
         let lines = question_lines(question, area.width as usize - 2);
         // The conversation keeps at least a third of the space, so the reason for the edit stays visible.
@@ -129,12 +168,32 @@ fn work(frame: &mut Frame, app: &mut App, rest: Rect) {
         (question, lines, height)
     });
     let height = card.as_ref().map_or(0, |(.., height)| *height);
-    let [talk, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(area);
+    let [talk, status, bottom] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(live), Constraint::Length(height)]).areas(area);
     if let Some((question, lines, _)) = card {
         ask(frame, question, &mut app.hits, lines, bottom);
     }
+    if live > 0 {
+        frame.render_widget(live_line(app), row(status, 0, 1));
+    }
     // An empty line keeps the conversation apart from what comes below.
     conversation(frame, app, Rect { height: talk.height.saturating_sub(1), ..talk });
+}
+
+/// Shows that the model is alive: a joke about what it is doing, the time and how fast it writes.
+fn live_line(app: &App) -> Line<'static> {
+    const TURNING: [&str; 4] = ["◐", "◓", "◑", "◒"];
+    let since = match app.work {
+        Work::Busy { since, .. } => since.elapsed(),
+        _ => Duration::ZERO,
+    };
+    let (tokens, speed) = app.pace();
+    let mark = TURNING[since.as_millis() as usize / 200 % TURNING.len()];
+    Line::from(vec![
+        bold(format!("{mark} "), ACCENT),
+        span(format!("{}…", app.phrase()), ACCENT),
+        span(format!("  {}", (t().live)(&clock_time(since), tokens, speed)), MUTED),
+    ])
 }
 
 // -------------------------------------------------------------------- top bar
@@ -147,10 +206,7 @@ fn header(frame: &mut Frame, app: &mut App, area: Rect, time: f32, star_time: f3
         _ if app.question.is_some() => span(t().waiting_for_you, YELLOW),
         Work::Idle => span(t().ready, MUTED),
         Work::Failed => span(t().went_wrong, RED),
-        Work::Busy { what, since } => match since.elapsed().as_secs() {
-            seconds @ ..60 => span(format!("{what} · {seconds}s"), ACCENT),
-            seconds => span(format!("{what} · {}min{:02}s", seconds / 60, seconds % 60), ACCENT),
-        },
+        Work::Busy { what, .. } => span(*what, ACCENT),
     };
     // Until git answers, its place stays empty.
     let git = app.git.as_ref().map(|git| (star::Stage::of(git.as_ref()), star::facts(git.as_ref())));
@@ -307,28 +363,29 @@ fn star_of(mark: &Mark) -> Option<(&'static str, Color)> {
 // -------------------------------------------------------------------- conversation
 
 fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
-    let mut lines: Vec<Line> = Vec::new();
-    // First line and size of each step with changes.
+    // First line and size of what opens and closes.
     let mut steps = Vec::new();
-    let mut after_step = false;
+    let (mut total, mut after_step) = (0, false);
+    app.starts.clear();
     for (index, entry) in app.entries.iter_mut().enumerate() {
-        let new = match entry.lines.take() {
-            Some((width, lines)) if width == area.width => lines,
-            _ => block_lines(entry, area.width as usize),
+        let size = match &entry.lines {
+            Some((width, rows)) if *width == area.width => rows.len(),
+            _ => {
+                let rows = block_rows(entry, area.width as usize);
+                entry.lines.insert((area.width, rows)).1.len()
+            }
         };
-        let is_step = matches!(entry.block, Block::Step { .. });
-        if !lines.is_empty() && !(is_step && after_step) {
-            lines.push(Line::default());
+        let is_step = matches!(entry.block, Block::Step { .. } | Block::Thought { .. });
+        total += usize::from(total > 0 && !(is_step && after_step));
+        if opens(&entry.block) {
+            steps.push((index, total, size));
         }
-        if matches!(entry.block, Block::Step { diff: Some(_), .. }) {
-            steps.push((index, lines.len(), new.len()));
-        }
-        lines.extend(new.iter().cloned());
-        entry.lines = Some((area.width, new));
+        app.starts.push(total);
+        total += size;
         after_step = is_step;
     }
     let height = area.height as usize;
-    let hidden = lines.len().saturating_sub(height);
+    let hidden = total.saturating_sub(height);
     if let Some((index, row)) = app.anchor.take()
         && let Some((_, start, _)) = steps.iter().find(|(step, ..)| *step == index)
     {
@@ -336,12 +393,15 @@ fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
         app.scroll = hidden.saturating_sub(start.saturating_sub(row));
     } else if app.scroll > 0 {
         // New lines must not push away what the person is reading.
-        app.scroll += lines.len().saturating_sub(app.total_lines);
+        app.scroll += total.saturating_sub(app.total_lines);
     }
-    app.total_lines = lines.len();
+    app.total_lines = total;
     app.scroll = app.scroll.min(hidden);
     let first = hidden - app.scroll;
-    frame.render_widget(Paragraph::new(lines.into_iter().skip(first).take(height).collect::<Vec<_>>()), area);
+    app.talk = Talk { area, first };
+    let line = |line| app.row(line).map(|row| row.line.clone()).unwrap_or_default();
+    let lines: Vec<Line> = (first..total.min(first + height)).map(line).collect();
+    frame.render_widget(Paragraph::new(lines), area);
     for (index, start, size) in steps {
         let (top, bottom) = (start.max(first) - first, (start + size).min(first + height).saturating_sub(first));
         if top < bottom {
@@ -358,32 +418,81 @@ fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn block_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
+/// Whether a click shows more of it, or less.
+fn opens(block: &Block) -> bool {
+    match block {
+        Block::Step { diff, .. } => diff.is_some(),
+        Block::Thought { took, .. } => took.is_some(),
+        Block::Shell { output, .. } => output.lines().count() > SHORT_OUTPUT,
+        _ => false,
+    }
+}
+
+fn state_mark(state: StepState) -> (&'static str, Color) {
+    match state {
+        StepState::Drafting => ("✎", ACCENT),
+        StepState::Running => ("●", ACCENT),
+        StepState::Done => ("✓", GREEN),
+        StepState::Denied => ("–", YELLOW),
+        StepState::Failed => ("✗", RED),
+    }
+}
+
+/// The last rows of a text.
+fn tail(mut rows: Vec<Row>, most: usize) -> Vec<Row> {
+    rows.drain(..rows.len().saturating_sub(most));
+    rows
+}
+
+fn block_rows(entry: &Entry, width: usize) -> Vec<Row> {
+    let muted = Style::new().fg(MUTED);
     match &entry.block {
         Block::User(message) => {
             let panel = Style::new().bg(PANEL);
-            let mut lines = vec![Line::default()];
-            lines.extend(text::plain(message, width.saturating_sub(4), Style::new().fg(TEXT)));
-            lines.push(Line::default());
-            let fill = |line: Line<'static>| {
-                let rest = width.saturating_sub(line.width() + 2);
-                let mut spans = vec![Span::raw("  ")];
-                spans.extend(line.spans);
-                spans.push(Span::raw(" ".repeat(rest)));
-                Line::from(spans).style(panel)
-            };
-            lines.into_iter().map(fill).collect()
+            let mut rows = vec![Row::default()];
+            rows.extend(text::plain(message, width.saturating_sub(4), Style::new().fg(TEXT)));
+            rows.push(Row::default());
+            rows.into_iter().map(|row| row.indent(2, Style::new()).fill(width, panel)).collect()
         }
         Block::Answer(answer) => text::markdown(answer.trim_end(), width),
-        Block::Note(note) => text::plain(note, width, Style::new().fg(MUTED)),
+        Block::Note(note) => text::plain(note, width, muted),
         Block::Error(error) => text::plain(&format!("✗ {error}"), width, Style::new().fg(RED)),
-        Block::Step { name, target, state, summary, diff } => {
-            let (mark, color) = match state {
-                StepState::Running => ("●", ACCENT),
-                StepState::Done => ("✓", GREEN),
-                StepState::Denied => ("–", YELLOW),
-                StepState::Failed => ("✗", RED),
+        Block::Thought { text: thought, took, .. } => {
+            let italic = muted.add_modifier(Modifier::ITALIC);
+            let title = match took {
+                Some(took) => {
+                    format!("{} {}", if entry.open { "▾" } else { "▸" }, (t().thought_for)(&clock_time(*took)))
+                }
+                None => format!("✻ {}", t().thinking),
             };
+            let mut rows = vec![Row::from(Line::from(span(title, MUTED)))];
+            if took.is_none() || entry.open {
+                let all = text::plain(thought.trim_end(), width.saturating_sub(2), italic);
+                let most = if took.is_none() { THOUGHT_ROWS } else { usize::MAX };
+                rows.extend(tail(all, most).into_iter().map(|row| row.indent(2, Style::new())));
+            }
+            rows
+        }
+        Block::Shell { command, output, state, summary } => {
+            let (mark, color) = state_mark(*state);
+            let mut title = vec![span(format!("{mark} "), color), bold(format!("! {command}"), YELLOW)];
+            if !summary.is_empty() {
+                title.push(span(format!("  {summary}"), color));
+            }
+            let count = output.lines().count();
+            let cut = count > SHORT_OUTPUT && !entry.open;
+            if opens(&entry.block) {
+                let hint = if cut { format!("  ▸ {}", (t().show_all)(count)) } else { "  ▾".into() };
+                title.push(span(hint, ACCENT));
+            }
+            let mut rows = text::wrap(&title, width);
+            let output = text::plain(output, width.saturating_sub(2), muted);
+            let output = if cut { tail(output, SHORT_OUTPUT) } else { output };
+            rows.extend(output.into_iter().map(|row| row.indent(2, Style::new())));
+            rows
+        }
+        Block::Step { name, target, state, summary, diff, draft } => {
+            let (mark, color) = state_mark(*state);
             let mut spans = vec![span(format!("{mark} "), color), span(step_name(name, *state), TEXT)];
             if !target.is_empty() {
                 spans.push(span(format!("  {target}"), MUTED));
@@ -400,36 +509,40 @@ fn block_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
                 let hint = if entry.open { "  ▾".into() } else { format!("  ▸ {}", t().see_changes) };
                 spans.push(span(hint, ACCENT));
             }
-            let mut lines = text::wrap(&spans, width);
-            if let Some(diff) = diff.as_ref().filter(|_| entry.open) {
-                let indent = |line: Line<'static>| {
-                    let mut spans = vec![Span::styled("  ", Style::new().bg(BG))];
-                    let style = line.style;
-                    spans.extend(line.spans.into_iter().map(|span| Span { style: style.patch(span.style), ..span }));
-                    Line::from(spans)
-                };
-                lines.extend(text::diff(diff, width.saturating_sub(2)).into_iter().map(indent));
+            let draft = draft.as_ref().filter(|draft| !(draft.old.is_empty() && draft.new.is_empty()));
+            if let Some(draft) = draft {
+                spans.push(span(format!("  {}", (t().lines)(draft.new.lines().count())), MUTED));
             }
-            lines
+            let mut rows = text::wrap(&spans, width);
+            let inner = width.saturating_sub(2);
+            if let Some(diff) = diff.as_ref().filter(|_| entry.open) {
+                rows.extend(text::diff(diff, inner).into_iter().map(outside));
+            } else if let Some(draft) = draft {
+                let new_file = name == "write_file";
+                rows.extend(text::draft(&draft.old, &draft.new, new_file, inner, LIVE_ROWS).into_iter().map(outside));
+            }
+            rows
         }
     }
+}
+
+/// Moves a colored row two columns to the right, without its background.
+fn outside(mut row: Row) -> Row {
+    let style = std::mem::take(&mut row.line.style);
+    row.line.spans.iter_mut().for_each(|span| span.style = style.patch(span.style));
+    row.indent(2, Style::new().bg(BG))
 }
 
 // -------------------------------------------------------------------- approval
 
 fn question_lines(question: &Question, width: usize) -> Vec<Line<'static>> {
-    let pad = |lines: Vec<Line<'static>>| -> Vec<Line<'static>> {
-        lines
-            .into_iter()
-            .map(|mut line| {
-                line.spans.insert(0, Span::raw("  "));
-                line
-            })
-            .collect()
+    let lines = |rows: Vec<Row>| rows.into_iter().map(|row| row.line);
+    let pad = |rows: Vec<Row>| -> Vec<Line<'static>> {
+        lines(rows.into_iter().map(|row| row.indent(2, Style::new())).collect()).collect()
     };
     let inner = width.saturating_sub(4);
     match &question.request {
-        Approval::Write { diff, .. } => text::diff(diff, width),
+        Approval::Write { diff, .. } => lines(text::diff(diff, width)).collect(),
         Approval::Command { command } | Approval::Verify { command } => {
             let mut lines = pad(text::plain(command, inner, Style::new().fg(YELLOW)));
             if !question.note.is_empty() {
@@ -581,6 +694,7 @@ fn composer(frame: &mut Frame, app: &mut App, area: Rect, rows: &[String], curso
     frame.render_widget(Clear, input);
     frame.render_widget(block.style(Style::new().bg(BG)), input);
     let first = (cursor.0 + 1).saturating_sub(shown);
+    let command = app.running_command().is_some();
     if app.editor.is_empty() {
         let hint = match &app.question {
             Some(question) if question.explaining => t().what_should_change,
@@ -593,8 +707,9 @@ fn composer(frame: &mut Frame, app: &mut App, area: Rect, rows: &[String], curso
         frame.render_widget(Line::from(vec![bold("› ", ACCENT), span(hint, MUTED)]), inner);
     } else {
         let line = |(i, text): (usize, &String)| {
-            let mark = if first + i == 0 { bold("› ", ACCENT) } else { Span::raw("  ") };
-            Line::from(vec![mark, span(text.clone(), TEXT)])
+            let mark =
+                if first + i == 0 { bold("› ", if command { YELLOW } else { ACCENT }) } else { Span::raw("  ") };
+            Line::from(vec![mark, span(text.clone(), if command { YELLOW } else { TEXT })])
         };
         let lines: Vec<Line> = rows.iter().skip(first).take(shown).enumerate().map(line).collect();
         frame.render_widget(Paragraph::new(lines), inner);
@@ -609,6 +724,7 @@ fn composer(frame: &mut Frame, app: &mut App, area: Rect, rows: &[String], curso
     let status = Rect { x: status.x + 2, width: status.width.saturating_sub(4), ..status };
     let left = match app.notice() {
         Some(notice) => Line::from(span(notice.to_string(), YELLOW)),
+        None if command => Line::from(vec![span("● ", YELLOW), span(t().your_command, MUTED)]),
         None if app.planning => Line::from(vec![span("● ", YELLOW), span(t().only_plans, MUTED)]),
         None => {
             let (color, text) = match app.level() {

@@ -39,6 +39,8 @@ pub fn describe(summary: &Summary) -> String {
         Summary::TimedOut => texts.timed_out.into(),
         Summary::ExitCode(code) => (texts.exit_code)(*code),
         Summary::Interrupted => texts.interrupted.into(),
+        Summary::FirstPart(lines) => (texts.first_part)(*lines),
+        Summary::CutOff => texts.call_cut.into(),
         Summary::Reason(reason) => reason.clone(),
     }
 }

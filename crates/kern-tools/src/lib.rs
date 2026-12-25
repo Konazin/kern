@@ -24,6 +24,7 @@ pub use git::{RepositoryState, repository_state};
 pub use journal::{Journal, UndoReport};
 pub use mcp::ServerConfig;
 pub use policy::{Reach, can_be_judged, is_safe, needs_person, reach};
+pub use process::{Limits, Output, run_for_person, shorten};
 pub use sandbox::{Sandbox, available as sandbox_available};
 pub use toolbox::{Access, Status, Summary, ToolResult, Toolbox};
 pub use verify::{Verification, detect_command};

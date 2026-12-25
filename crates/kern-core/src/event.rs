@@ -9,6 +9,17 @@ pub enum Event {
         context_window: usize,
     },
     Text(String),
+    /// More of the private reasoning.
+    Thought(String),
+    /// The model is writing a call, which only starts when it is whole.
+    Drafting {
+        /// Its place among the calls of this reply.
+        call: usize,
+        name: String,
+        /// One argument and more of its text. Both are empty when the call begins.
+        field: String,
+        text: String,
+    },
     /// The text shown since the last `Thinking` was not an answer; show this instead.
     TextReplaced(String),
     ToolStarted {

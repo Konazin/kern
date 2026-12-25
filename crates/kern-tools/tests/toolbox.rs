@@ -106,7 +106,7 @@ fn unknown_tools_and_bad_arguments_explain_themselves() {
     assert!(setup.call("open_file", json!({})).text.contains("read_file"));
     assert!(setup.call("read_file", json!({})).text.contains("'path' is missing"));
     let cut = ToolCall::parse("1", "write_file", r#"{"path": "a.py", "content": "abc"#);
-    assert!(setup.tools.run(&cut, &Cancel::default()).text.contains("smaller edit"));
+    assert!(setup.tools.run(&cut, &Cancel::default()).text.contains("Send the call again"));
 }
 
 #[test]

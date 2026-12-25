@@ -14,6 +14,8 @@ use kern_llm::Cancel;
 use crate::sandbox::Sandbox;
 
 const POLL: Duration = Duration::from_millis(15);
+/// How often the output of a running command is told.
+const TELL: Duration = Duration::from_millis(200);
 
 /// Variables a build or test normally needs. Everything else, API keys included, stays out.
 const ENVIRONMENT: &[&str] = &[
@@ -101,7 +103,6 @@ pub fn run(
     let (name, args) = argv.split_first().ok_or_else(|| io::Error::other("empty command"))?;
     let program = find_program(name, cwd)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("program not found: {name}")))?;
-    let (reader, writer) = io::pipe()?;
     let mut environment = environment();
     let mut command = match place {
         Place::Free => {
@@ -114,14 +115,46 @@ pub fn run(
             sandbox.wrap(&program, args, cwd, folders, *internet)
         }
     };
-    command
-        .current_dir(cwd)
-        .env_clear()
-        .envs(environment)
-        .envs(extra_env.iter().copied())
-        .stdin(Stdio::null())
-        .stdout(writer.try_clone()?)
-        .stderr(writer);
+    command.current_dir(cwd).env_clear().envs(environment).envs(extra_env.iter().copied());
+    follow(command, limits, cancel, &mut |_| {})
+}
+
+/// Runs what the person typed, in their own shell and with everything they have: it is their computer and their
+/// command. `on_text` receives all of the output so far, a few times per second.
+pub fn run_for_person(
+    command: &str,
+    cwd: &Path,
+    limits: &Limits,
+    cancel: &Cancel,
+    on_text: &mut dyn FnMut(String),
+) -> io::Result<Output> {
+    #[cfg(unix)]
+    let mut shell = {
+        let program = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+        let mut shell = Command::new(program);
+        shell.arg("-c").arg(command);
+        shell
+    };
+    #[cfg(windows)]
+    let mut shell = {
+        let mut shell = Command::new("cmd");
+        // As it is: `cmd` does not understand the quotes that Rust would add.
+        std::os::windows::process::CommandExt::raw_arg(&mut shell, format!("/C {command}"));
+        shell
+    };
+    shell.current_dir(cwd);
+    follow(shell, limits, cancel, on_text)
+}
+
+/// Starts a command and gathers its output until it ends, is stopped or takes too long.
+fn follow(
+    mut command: Command,
+    limits: &Limits,
+    cancel: &Cancel,
+    on_text: &mut dyn FnMut(String),
+) -> io::Result<Output> {
+    let (reader, writer) = io::pipe()?;
+    command.stdin(Stdio::null()).stdout(writer.try_clone()?).stderr(writer);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn()?;
@@ -137,6 +170,7 @@ pub fn run(
 
     let started = Instant::now();
     let mut timed_out = false;
+    let (mut told, mut size) = (Instant::now(), 0);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -145,6 +179,14 @@ pub fn run(
         if timed_out || cancel.is_cancelled() {
             stop_tree(&mut child);
             break child.wait()?;
+        }
+        if told.elapsed() >= TELL {
+            told = Instant::now();
+            let capture = capture.lock().unwrap();
+            if capture.received != size {
+                size = capture.received;
+                on_text(capture.text());
+            }
         }
         thread::sleep(POLL);
     };
@@ -189,15 +231,24 @@ struct Capture {
     head_limit: usize,
     tail_limit: usize,
     dropped: usize,
+    received: usize,
 }
 
 impl Capture {
     fn new(limit: usize) -> Self {
         let head_limit = limit / 4;
-        Self { head: Vec::new(), tail: VecDeque::new(), head_limit, tail_limit: limit - head_limit, dropped: 0 }
+        Self {
+            head: Vec::new(),
+            tail: VecDeque::new(),
+            head_limit,
+            tail_limit: limit - head_limit,
+            dropped: 0,
+            received: 0,
+        }
     }
 
     fn push(&mut self, bytes: &[u8]) {
+        self.received += bytes.len();
         let room = (self.head_limit - self.head.len()).min(bytes.len());
         self.head.extend_from_slice(&bytes[..room]);
         self.tail.extend(&bytes[room..]);
@@ -258,6 +309,18 @@ mod tests {
         fn output_code_and_errors_are_captured() {
             let output = sh("echo um; echo dois >&2; exit 3", Duration::from_secs(5), &Cancel::default());
             assert_eq!((output.code, output.text.as_str()), (Some(3), "um\ndois"));
+        }
+
+        #[test]
+        fn the_persons_command_has_a_real_shell_and_shows_its_output_as_it_comes() {
+            let limits = Limits { timeout: Duration::from_secs(5), output: 4000 };
+            let mut seen = Vec::new();
+            let command = "echo um | tr u U; sleep 0.6; echo dois; exit 4";
+            let output =
+                run_for_person(command, Path::new("/tmp"), &limits, &Cancel::default(), &mut |text| seen.push(text));
+            let output = output.unwrap();
+            assert_eq!((output.code, output.text.as_str()), (Some(4), "Um\ndois"));
+            assert_eq!(seen, ["Um"]);
         }
 
         #[test]

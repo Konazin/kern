@@ -119,6 +119,16 @@ Sem `--write`, nada muda no projeto. `--commands auto` aprova só comandos que l
 
 Na interface, `/` mostra os comandos, `Ctrl+R` abre outro projeto numa aba e `/reabrir` traz de volta as abas da última vez, cada uma com a sua conversa.
 
+Enquanto o modelo trabalha, dá para ler o que ele pensa e cada linha que ele escreve ou edita, antes de o arquivo mudar. Uma linha diz o que está acontecendo, há quanto tempo e a quantos tokens por segundo.
+
+Arraste o mouse para selecionar: o texto vai para a área de transferência quando você solta, sem as quebras que a tela fez. Dois cliques pegam a palavra. Por SSH, a cópia depende de o terminal aceitar OSC 52.
+
+Uma mensagem que começa com `!` roda o comando no seu terminal, sem passar pelo modelo e fora do sandbox: `!git log`. A saída aparece na conversa e vai junto no próximo pedido.
+
+`/pensar` escolhe quanto o modelo pensa antes de agir: desligado, pouco, médio ou muito. O Kern lê do próprio modelo se ele aceita isso. O pensamento volta para o modelo enquanto ele faz a mesma tarefa e sai do contexto quando falta espaço.
+
+Quando uma resposta bate no limite de tokens no meio de um arquivo novo, o Kern guarda a parte que chegou e o modelo continua dali.
+
 Depois de editar, o Kern roda os testes do projeto e devolve as falhas ao modelo. Se o modelo acabou de rodar os mesmos testes e nada mudou, ele usa esse resultado em vez de rodar de novo. Quando uma edição apaga ou renomeia uma função, ele mostra ao modelo onde o projeto ainda usa o nome antigo.
 
 Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interrompido.
@@ -212,10 +222,13 @@ Com o Kern foram medidos o 4B e o 2B. O 2B é o que cabe em 6 GB, mas só serve 
 `kern status` mostra o que ele viu do seu computador e onde fica o `config.toml`. Tudo ali é opcional e vale mais que as escolhas do Kern:
 
 ```toml
-max_output = 2048
-thinking = false
+# O maior tamanho de uma resposta, em tokens. Ela também para onde o contexto acaba.
+max_output = 8192
 
-# Desligado, o terminal volta a cuidar do mouse e a selecionar texto sem Shift.
+# Quanto o modelo pensa: "off", "low", "medium" ou "high". É o que /pensar guarda.
+thinking = "off"
+
+# Desligado, quem cuida do mouse e da seleção é o terminal.
 mouse = true
 
 # Nota a partir da qual um comando roda sem perguntar, no terceiro nível do Ctrl+P.

@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use kern_cli::language::{Language, t};
 use kern_cli::models;
-use kern_cli::tui::Shared;
 use kern_cli::tui::app::{Action, App, Block, Choice as Answer, Question, Work};
 use kern_cli::tui::picker::{Item, Kind};
 use kern_cli::tui::star::{Stage, facts, glow};
 use kern_cli::tui::tabs::Tabs;
 use kern_cli::tui::worker::Level;
+use kern_cli::tui::{Shared, clock_time};
 use kern_llm::{Machine, Message, ModelFile, estimate_tokens};
 use kern_tools::{Approval, Extra as Addition};
 use slint::{
@@ -749,10 +749,10 @@ impl Gui {
         self.lists.pieces.set(drawn.split_off(old));
 
         let doing = match &app.work {
-            Work::Busy { what, since } if app.question.is_none() => match since.elapsed().as_secs() {
-                0..3 => (*what).to_string(),
-                seconds => format!("{what} · {seconds} s"),
-            },
+            Work::Busy { since, .. } if app.question.is_none() => {
+                let (tokens, speed) = app.pace();
+                format!("{}…  {}", app.phrase(), (t().live)(&clock_time(since.elapsed()), tokens, speed))
+            }
             _ => String::new(),
         };
         ui.set_doing(doing.into());
@@ -1005,8 +1005,14 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
         gui.submit(text);
     });
     on!(on_changes, |gui, piece| {
-        gui.shown = gui.owners.get(piece as usize).copied();
-        gui.ui().set_panel(true);
+        let Some(index) = gui.owners.get(piece as usize).copied() else { return };
+        match gui.tabs.app().entries.get_mut(index) {
+            Some(entry) if !matches!(entry.block, Block::Step { .. }) => entry.open = !entry.open,
+            _ => {
+                gui.shown = Some(index);
+                gui.ui().set_panel(true);
+            }
+        }
         gui.show();
     });
     on!(on_copy, |gui, text| {
