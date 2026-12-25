@@ -4,7 +4,7 @@
 mod texts;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::thread;
@@ -38,6 +38,12 @@ const WRONG: &str = "    return round(amount * RATE, 2)";
 const RIGHT: &str = "    return round(amount * (1 + RATE / 100), 2)";
 
 pub fn run(config: &Config) -> Result<ExitCode, String> {
+    let (shared, project) = shared(config)?;
+    tui::run(shared, &project, config.mouse)
+}
+
+/// The made-up projects, and what the tabs need to work on them.
+pub fn shared(config: &Config) -> Result<(Shared, PathBuf), String> {
     let data = config::data_folder()?.join("demo");
     // Each language has its own projects, with their own conversations.
     let folder = data.join(Language::current().code());
@@ -55,7 +61,7 @@ pub fn run(config: &Config) -> Result<ExitCode, String> {
         models: None,
         data,
     };
-    tui::run(shared, &project, config.mouse)
+    Ok((shared, project))
 }
 
 /// The projects start over every time; only the conversations stay.

@@ -1,16 +1,16 @@
 //! The interface in the terminal.
 
-mod app;
-mod art;
+pub mod app;
+pub mod art;
 mod editor;
-mod picker;
-mod star;
-mod tabs;
+pub mod picker;
+pub mod star;
+pub mod tabs;
 mod text;
 mod theme;
 mod turns;
 mod view;
-mod worker;
+pub mod worker;
 
 use std::io::{IsTerminal, stdin, stdout};
 use std::path::Path;
@@ -48,6 +48,11 @@ struct Clock {
 }
 
 pub fn open(project: &Path, config: &Config) -> Result<ExitCode, String> {
+    run(shared(config)?, project, config.mouse)
+}
+
+/// Everything that the tabs need to work with a real model.
+pub fn shared(config: &Config) -> Result<Shared, String> {
     let data = config::data_folder()?;
     let mut settings = kern_core::Config::default();
     settings.max_output = config.max_output.unwrap_or(settings.max_output);
@@ -60,7 +65,7 @@ pub fn open(project: &Path, config: &Config) -> Result<ExitCode, String> {
         (name, format!("{source}\n{held}\n{}", (t().config_at)(&file.display().to_string())))
     });
     let lazy = Arc::new(LazyModel::new(models.clone()));
-    let shared = Shared {
+    Ok(Shared {
         model: lazy.clone(),
         settings,
         cut: config.cut(),
@@ -70,8 +75,7 @@ pub fn open(project: &Path, config: &Config) -> Result<ExitCode, String> {
         models: Some(models),
         prepare: Arc::new(move |cancel| lazy.prepare(cancel)),
         data,
-    };
-    run(shared, project, config.mouse)
+    })
 }
 
 pub fn sandbox(config: &Config, data: &Path) -> MakeSandbox {

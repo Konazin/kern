@@ -123,6 +123,20 @@ Depois de editar, o Kern roda os testes do projeto e devolve as falhas ao modelo
 
 Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interrompido.
 
+## Janela
+
+O mesmo Kern em uma janela, para Linux e Windows. Ainda não faz parte da instalação; por enquanto, compila daqui, com Rust 1.95 ou mais novo:
+
+```bash
+cd gui
+cargo run --release -- demo     # respostas prontas, sem modelo, num projeto de mentira
+cargo run --release -- PASTA    # um projeto seu; sem a pasta, abre o último usado
+```
+
+A janela é desenhada só pelo processador e usa de 35 a 40 MB de RAM, sem contar o modelo. Parada na conversa, gasta uns 2,5% de um núcleo; na tela inicial, com o buraco negro girando, uns 7,5%. Medido no Linux, em um Xeon de 2,1 GHz.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)
+
 ## Permissões
 
 `Ctrl+P` escolhe quanto o Kern pergunta:
@@ -234,6 +248,7 @@ Português, inglês e espanhol. O Kern segue o idioma do sistema até alguém es
 | `kern-tools` | Arquivos, git, comandos, permissões, sandbox, Skills, MCP, desfazer e testes do projeto |
 | `kern-core` | Laço do agente e encaixe da conversa no contexto. Emite eventos e não conhece interface |
 | `kern-cli` | O comando `kern` |
+| `gui` | O Kern em janela, com o mesmo cérebro do comando. Fica fora do workspace: quem só quer o terminal não compila a janela |
 
 ## Desenvolver
 

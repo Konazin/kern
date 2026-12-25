@@ -1,0 +1,1093 @@
+//! Joins the window to Kern: what the person does goes to the open tab, and what the tab has to show comes back.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use kern_cli::language::{Language, t};
+use kern_cli::models;
+use kern_cli::tui::Shared;
+use kern_cli::tui::app::{Action, App, Block, Choice as Answer, Question, Work};
+use kern_cli::tui::picker::{Item, Kind};
+use kern_cli::tui::star::{Stage, facts, glow};
+use kern_cli::tui::tabs::Tabs;
+use kern_cli::tui::worker::Level;
+use kern_llm::{Machine, Message, ModelFile, estimate_tokens};
+use kern_tools::{Approval, Extra as Addition};
+use slint::{
+    Color, ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
+    TimerMode, VecModel,
+};
+
+use crate::disc::{Disc, GOLD, PINK, Ramp, WIDTH, mix};
+use crate::pieces;
+use crate::side::{Place, Side};
+use crate::sky::Sky;
+use crate::words::{Words, words};
+use crate::{Bit, Choice, DiffLine, Extra, Look, Main, Mode, Piece, Row, RowKind, Say, View};
+
+/// Enough for news and for a turn that looks smooth.
+const TICK: Duration = Duration::from_millis(40);
+const STAR: Duration = Duration::from_millis(120);
+const STAR_SIZE: u32 = 60;
+/// A full turn of the extensions around the hole.
+const ORBIT: f32 = 90.0;
+const THEME: &str = "window-theme";
+/// Old messages that stay on the screen.
+const PIECES: usize = 400;
+
+/// What a list shows, changed only where it is different, so only that is drawn again.
+struct List<T>(Rc<VecModel<T>>);
+
+impl<T: Clone + PartialEq + 'static> List<T> {
+    fn new() -> Self {
+        Self(Rc::default())
+    }
+
+    fn model(&self) -> ModelRc<T> {
+        self.0.clone().into()
+    }
+
+    fn set(&self, new: Vec<T>) {
+        while self.0.row_count() > new.len() {
+            self.0.remove(self.0.row_count() - 1);
+        }
+        for (i, item) in new.into_iter().enumerate() {
+            match self.0.row_data(i) {
+                None => self.0.push(item),
+                Some(old) if old != item => self.0.set_row_data(i, item),
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+struct Lists {
+    rows: List<Row>,
+    pieces: List<Piece>,
+    lines: List<DiffLine>,
+    choices: List<Choice>,
+    extras: List<Extra>,
+    bits: List<Bit>,
+    modes: List<Mode>,
+    ideas: List<SharedString>,
+}
+
+struct Star {
+    stage: Stage,
+    image: Image,
+}
+
+/// Memory that the chosen model needs, kept because it is read from its file.
+struct Weight {
+    key: (PathBuf, Option<usize>),
+    text: SharedString,
+    used: f32,
+}
+
+pub struct Gui {
+    tabs: Tabs,
+    ui: slint::Weak<Main>,
+    lists: Lists,
+    side: Side,
+    places: Vec<Place>,
+    /// The entry of the conversation that each piece came from.
+    owners: Vec<usize>,
+    data: PathBuf,
+    demo: bool,
+    /// The person is looking at the extensions.
+    at_extras: bool,
+    gold: bool,
+    sky: Option<Sky>,
+    small: Disc,
+    turn: f32,
+    stars: Vec<Star>,
+    star_at: Instant,
+    born: Instant,
+    last: Instant,
+    /// Sent when the hole has taken the name away.
+    leaving: Option<String>,
+    /// Sent as soon as the current task stops.
+    next: Option<String>,
+    /// The entry whose changes are on the side.
+    shown: Option<usize>,
+    /// Changes already seen in this conversation.
+    changes: usize,
+    asking: bool,
+    language: Option<Language>,
+    weight: Option<Weight>,
+}
+
+fn answers(question: &Question) -> (&'static str, &'static str) {
+    let texts = t();
+    match question.request {
+        Approval::Write { .. } => (texts.apply, texts.apply_all.0),
+        Approval::Command { .. } | Approval::Verify { .. } | Approval::Internet { .. } => {
+            (texts.run, texts.always_here.0)
+        }
+        Approval::External { .. } => (texts.use_it, texts.always_tool.0),
+        Approval::Commit { .. } => (texts.commit, ""),
+    }
+}
+
+fn question_title(question: &Question) -> String {
+    let texts = t();
+    let title = match &question.request {
+        Approval::Write { .. } => words().apply_this.into(),
+        Approval::Command { .. } => texts.run_this.into(),
+        Approval::Internet { .. } => texts.ask_internet.into(),
+        Approval::Verify { .. } => texts.run_tests.into(),
+        Approval::External { tool, .. } => (texts.use_tool)(tool),
+        Approval::Commit { .. } => texts.commit_this.into(),
+    };
+    match question.score {
+        Some(score) => format!("{title} · {}", (texts.score)(score.into())),
+        None => title,
+    }
+}
+
+/// What the person has to read before answering, and what Kern says about it.
+fn question_text(question: &Question) -> (String, String) {
+    match &question.request {
+        Approval::Write { .. } => Default::default(),
+        Approval::Command { command } | Approval::Verify { command } => (command.clone(), question.note.into()),
+        Approval::Internet { command } => (command.clone(), t().internet_why.into()),
+        Approval::External { source, arguments, .. } => (arguments.clone(), (t().from_outside)(source)),
+        Approval::Commit { message, paths, summary } => {
+            (message.clone(), if summary.trim().is_empty() { paths.join("\n") } else { summary.clone() })
+        }
+    }
+}
+
+fn thousands(tokens: usize) -> String {
+    let mark = if Language::current() == Language::English { "," } else { "." };
+    if tokens < 1000 { tokens.to_string() } else { format!("{}{mark}{:03}", tokens / 1000, tokens % 1000) }
+}
+
+/// Only the path of a step that changed files has a diff.
+fn latest_change(app: &App) -> Option<usize> {
+    app.entries.iter().rposition(|entry| matches!(entry.block, Block::Step { diff: Some(_), .. }))
+}
+
+impl Gui {
+    pub fn new(shared: Shared, project: &Path, demo: bool, ui: &Main) -> Result<Self, String> {
+        fs::create_dir_all(&shared.data).map_err(|error| format!("{}: {error}", shared.data.display()))?;
+        let data = shared.data.clone();
+        let mut tabs = Tabs::new(shared, project)?;
+        let root = tabs.app().root().to_path_buf();
+        let mut side = Side::new(&data, &root, demo);
+        side.projects[0].open = true;
+        tabs.app().welcome();
+        let gold = data.join(THEME).exists();
+        let lists = Lists {
+            rows: List::new(),
+            pieces: List::new(),
+            lines: List::new(),
+            choices: List::new(),
+            extras: List::new(),
+            bits: List::new(),
+            modes: List::new(),
+            ideas: List::new(),
+        };
+        ui.set_rows(lists.rows.model());
+        ui.set_pieces(lists.pieces.model());
+        ui.set_panel_lines(lists.lines.model());
+        ui.set_choices(lists.choices.model());
+        ui.set_extras(lists.extras.model());
+        ui.set_bits(lists.bits.model());
+        ui.set_modes(lists.modes.model());
+        ui.set_ideas(lists.ideas.model());
+        let now = Instant::now();
+        let gui = Self {
+            tabs,
+            ui: ui.as_weak(),
+            lists,
+            side,
+            places: Vec::new(),
+            owners: Vec::new(),
+            data,
+            demo,
+            at_extras: false,
+            gold,
+            sky: None,
+            small: Disc::new(432, if gold { &GOLD } else { &PINK }),
+            turn: 0.0,
+            stars: Vec::new(),
+            star_at: now,
+            born: now,
+            last: now,
+            leaving: None,
+            next: None,
+            shown: None,
+            changes: 0,
+            asking: false,
+            language: None,
+            weight: None,
+        };
+        gui.paint_theme();
+        Ok(gui)
+    }
+
+    fn ui(&self) -> Main {
+        self.ui.unwrap()
+    }
+
+    fn ramp(&self) -> Ramp {
+        if self.gold { GOLD } else { PINK }
+    }
+
+    fn ideas(&self) -> [&'static str; 3] {
+        if self.demo { words().demo_ideas } else { words().ideas }
+    }
+
+    pub fn quit(self) {
+        self.tabs.quit();
+    }
+
+    // ---------------------------------------------------------------- what the person does
+
+    /// Does what was asked of the tab, and shows it right away.
+    fn act(&mut self, action: Action) {
+        self.tabs.app().act(action);
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        self.tabs.obey();
+        self.show();
+    }
+
+    fn new_chat(&mut self) {
+        self.at_extras = false;
+        self.leaving = None;
+        if !self.tabs.app().at_home() {
+            self.tabs.app().act(Action::New);
+        }
+        if let Some(sky) = &mut self.sky
+            && sky.grown < 0.5
+        {
+            sky.replay();
+        }
+        self.settle();
+        self.ui().invoke_focus_box();
+    }
+
+    fn search(&mut self) {
+        let app = self.tabs.app();
+        app.open_commands();
+        // Conversations come after the commands, and appear when the person writes.
+        let project = app.info.project.clone();
+        let chats: Vec<Item> = app
+            .sessions
+            .iter()
+            .map(|s| Item { label: s.title.clone(), detail: project.clone(), action: Action::Open(s.id) })
+            .collect();
+        if let Some(picker) = &mut app.picker {
+            // These only make sense in a terminal.
+            picker.items.retain(|item| !matches!(item.action, Action::Diff | Action::CloseTab));
+            // Their keys mean something else here.
+            for item in &mut picker.items {
+                if matches!(item.action, Action::Quit | Action::Plan) {
+                    item.detail = item.detail.split_whitespace().last().unwrap_or_default().into();
+                }
+            }
+            picker.items.extend(chats);
+        }
+        self.show();
+    }
+
+    fn go(&mut self, project: usize) {
+        let path = self.side.projects[project].path.clone();
+        if self.tabs.app().root() != path {
+            self.tabs.app().act(Action::OpenTab(path));
+            self.tabs.obey();
+        }
+        self.at_extras = false;
+        self.leaving = None;
+    }
+
+    fn pick_row(&mut self, row: usize) {
+        match self.places.get(row).cloned() {
+            Some(Place::Project(project)) => {
+                let open = &mut self.side.projects[project].open;
+                *open = !*open;
+            }
+            Some(Place::Chat { project, id, .. }) => {
+                self.go(project);
+                let app = self.tabs.app();
+                if let Some(id) = id
+                    && app.conversation() != Some(id)
+                {
+                    app.act(Action::Open(id));
+                }
+                self.ui().invoke_to_end();
+            }
+            _ => {}
+        }
+        self.settle();
+    }
+
+    /// The small button of a row: pins a conversation, or starts one in the project.
+    fn more_row(&mut self, row: usize) {
+        match self.places.get(row).cloned() {
+            Some(Place::Project(project)) => {
+                self.go(project);
+                self.side.projects[project].open = true;
+                self.new_chat();
+            }
+            Some(Place::Chat { project, id: Some(id), .. }) => {
+                if let Err(error) = self.side.toggle_pin(project, id) {
+                    self.tabs.app().tell((t().not_saved)(&error.to_string()));
+                }
+            }
+            _ => {}
+        }
+        self.show();
+    }
+
+    fn send(&mut self) {
+        let text = self.ui().get_draft().trim().to_string();
+        if text.is_empty() || self.leaving.is_some() {
+            return;
+        }
+        self.ui().set_draft("".into());
+        self.submit(text);
+    }
+
+    fn submit(&mut self, text: String) {
+        let app = self.tabs.app();
+        let ready = !app.info.models.as_ref().is_some_and(|models| models.missing());
+        if app.at_home()
+            && !app.busy()
+            && ready
+            && let Some(sky) = &mut self.sky
+        {
+            sky.swallow();
+            self.leaving = Some(text);
+            return;
+        }
+        app.editor.clear();
+        app.editor.insert(&text);
+        app.submit();
+        self.ui().invoke_to_end();
+        self.settle();
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        if answer == Answer::Explain {
+            self.ui().invoke_focus_box();
+        }
+        self.tabs.app().choose(answer);
+        self.settle();
+    }
+
+    fn send_now(&mut self) {
+        let app = self.tabs.app();
+        self.next = app.queued.take();
+        app.stop();
+        self.show();
+    }
+
+    fn set_mode(&mut self, mode: usize) {
+        let app = self.tabs.app();
+        if (mode == 3) != app.planning {
+            app.act(Action::Plan);
+        }
+        if let Some(level) = [Level::Ask, Level::Edit, Level::Score].get(mode) {
+            app.set_level(*level);
+        }
+        self.show();
+    }
+
+    fn typed(&mut self, text: &str) {
+        let app = self.tabs.app();
+        if let Some(picker) = &mut app.picker {
+            picker.query.clear();
+            picker.write(text);
+            app.suggest();
+        }
+        self.show();
+    }
+
+    fn pick(&mut self, index: usize) {
+        let app = self.tabs.app();
+        if let Some(picker) = &mut app.picker {
+            picker.selected = index;
+            if picker.found().get(index).is_some_and(|item| item.action == Action::Extras) {
+                app.picker = None;
+                self.at_extras = true;
+                return self.show();
+            }
+            app.pick();
+        }
+        self.at_extras &= self.tabs.app().picker.is_some();
+        self.settle();
+    }
+
+    fn toggle_extra(&mut self, index: usize) {
+        // The theme comes first; the others are the tab's.
+        let Some(index) = index.checked_sub(1) else {
+            self.gold = !self.gold;
+            let file = self.data.join(THEME);
+            let saved = if self.gold { fs::write(file, "eclipse") } else { fs::remove_file(file) };
+            if let Err(error) = saved {
+                self.tabs.app().tell((t().not_saved)(&error.to_string()));
+            }
+            let ramp = self.ramp();
+            self.small = Disc::new(432, &ramp);
+            if let Some(sky) = &mut self.sky {
+                sky.tint(ramp);
+            }
+            self.paint_theme();
+            return self.show();
+        };
+        let app = self.tabs.app();
+        if let Some(extra) = app.info.extras.list(&app.info.root).into_iter().nth(index) {
+            app.act(Action::Toggle(extra));
+            app.picker = None;
+        }
+        self.show();
+    }
+
+    fn paint_theme(&self) {
+        let ui = self.ui();
+        let look = ui.global::<Look>();
+        let (accent, soft) = if self.gold { (0xffb02e, 0xffd58a) } else { (0xff4a95, 0xff8fbd) };
+        let color = |v: u32| Color::from_argb_encoded(0xff00_0000 | v);
+        look.set_accent(color(accent));
+        look.set_soft(color(soft));
+    }
+
+    /// Returns whether the keys meant something.
+    fn shortcut(&mut self, key: &str) -> bool {
+        match key.to_lowercase().as_str() {
+            "k" => self.search(),
+            "n" => self.new_chat(),
+            "o" => self.act(Action::Sessions),
+            "r" => self.act(Action::Projects),
+            "t" => self.act(Action::Test),
+            "p" => self.act(Action::Auto),
+            "d" => {
+                let ui = self.ui();
+                ui.set_panel(!ui.get_panel());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // ---------------------------------------------------------------- time
+
+    fn tick(&mut self) {
+        let passed = self.last.elapsed().min(Duration::from_millis(100));
+        self.last = Instant::now();
+        let ui = self.ui();
+        if ui.window().is_minimized() {
+            self.tabs.receive();
+            return;
+        }
+        let changed = self.tabs.receive();
+        self.tabs.app().tick();
+        if !self.tabs.app().busy()
+            && let Some(text) = self.next.take()
+        {
+            self.submit(text);
+        }
+        if changed || self.tabs.app().ticking() || self.star_at.elapsed() >= STAR {
+            self.turn_stars();
+            self.show();
+        }
+        if ui.get_view() == View::Home {
+            self.animate_sky(passed);
+        } else if self.at_extras {
+            let time = self.turn * ORBIT / crate::sky::SPIN.as_secs_f32();
+            if !ui.get_holding() {
+                self.turn += passed.as_secs_f32() / ORBIT;
+                ui.set_turn(self.turn.fract());
+            }
+            ui.set_small_disc(picture(&self.small, time));
+        }
+    }
+
+    fn animate_sky(&mut self, passed: Duration) {
+        let ui = self.ui();
+        let Some(sky) = &mut self.sky else { return };
+        if sky.step(passed) {
+            let (width, height) = sky.size();
+            let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+            sky.draw(as_arrays(pixels.make_mut_bytes()));
+            ui.set_name(Image::from_rgb8(pixels));
+        }
+        let size = sky.radius / 13.0 * WIDTH * sky.body();
+        ui.set_hole_x(sky.at.0);
+        ui.set_hole_y(sky.at.1);
+        ui.set_hole_width(size);
+        ui.set_disc(picture(&sky.disc, sky.time()));
+        let bits = sky.loose().map(|bit| Bit {
+            x: bit.x,
+            y: bit.y,
+            letter: bit.letter.to_string().into(),
+            color: Color::from_rgb_u8(bit.color[0], bit.color[1], bit.color[2]),
+            opacity: bit.opacity,
+        });
+        self.lists.bits.set(bits.collect());
+        if sky.swallowed()
+            && let Some(text) = self.leaving.take()
+        {
+            self.sky = None;
+            self.submit(text);
+        }
+    }
+
+    /// Draws the stars again. Only the ones that say something new move.
+    fn turn_stars(&mut self) {
+        if self.star_at.elapsed() < STAR && self.stars.len() == self.side.projects.len() {
+            return;
+        }
+        self.star_at = Instant::now();
+        let time = (self.born.elapsed().as_secs_f32() / 4.0).fract();
+        for (index, project) in self.side.projects.iter().enumerate() {
+            let still = matches!(project.stage, Stage::Sun | Stage::Void);
+            match self.stars.get_mut(index) {
+                Some(star) if star.stage == project.stage && (still || index > 5) => {}
+                Some(star) => *star = Star { stage: project.stage, image: star_image(project.stage, time) },
+                None => self.stars.push(Star { stage: project.stage, image: star_image(project.stage, time) }),
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- what the window shows
+
+    fn show(&mut self) {
+        let ui = self.ui();
+        if self.language != Some(Language::current()) {
+            self.language = Some(Language::current());
+            self.speak(&ui);
+        }
+        self.side.update(self.tabs.apps());
+        self.turn_stars();
+        self.show_side(&ui);
+        self.show_chat(&ui);
+        self.show_panel(&ui);
+        self.show_box(&ui);
+        self.show_picker(&ui);
+        if self.at_extras {
+            self.show_extras(&ui);
+        }
+    }
+
+    fn speak(&self, ui: &Main) {
+        let (words, texts, say) = (words(), t(), ui.global::<Say>());
+        say.set_new_chat(texts.commands[0].0.into());
+        say.set_search(words.search.into());
+        say.set_extras(words.extras.into());
+        say.set_open_folder(words.open_folder.into());
+        say.set_settings(words.settings.into());
+        say.set_cite_file(words.cite_file.into());
+        say.set_context(words.context.into());
+        say.set_free_space(words.free_space.into());
+        say.set_context_size(words.context_size.into());
+        say.set_queued(words.queued.into());
+        say.set_send_now(words.send_now.into());
+        say.set_undo(words.undo.into());
+        say.set_commit(words.commit.into());
+        say.set_change(words.change.into());
+        say.set_refuse(texts.refuse.into());
+        say.set_stop(words.stop.into());
+        say.set_send(words.send.into());
+        say.set_copy(words.copy.into());
+        say.set_see_change(words.see_change.into());
+        say.set_see(words.see.into());
+        say.set_made_with(words.made_with.into());
+        say.set_nothing_found(texts.nothing_found.into());
+        say.set_weight_about(words.weight_about.into());
+        say.set_no_extras(words.no_extras.into());
+        say.set_how_to_add(words.how_to_add.into());
+        say.set_pin(words.pin.into());
+        let colors = [0xff4a95u32, 0xffd9a0, 0x7be0a4, 0x6bb8ff];
+        let mode = |((name, about), color): (&(&str, &str), u32)| Mode {
+            name: (*name).into(),
+            about: (*about).into(),
+            color: Color::from_argb_encoded(0xff00_0000 | color),
+        };
+        self.lists.modes.set(words.modes.iter().zip(colors).map(mode).collect());
+        self.lists.ideas.set(self.ideas().map(SharedString::from).into());
+    }
+
+    fn show_side(&mut self, ui: &Main) {
+        let words: &Words = words();
+        let app = self.tabs.app();
+        let (root, home) = (app.root().to_path_buf(), app.at_home() || self.at_extras);
+        let (current, waiting) = (app.conversation(), app.question.is_some());
+        let waits: Vec<PathBuf> =
+            self.tabs.apps().filter(|app| app.question.is_some()).map(|app| app.root().to_path_buf()).collect();
+        let (mut rows, mut places) = (Vec::new(), Vec::new());
+        let title = |text: &str| Row { kind: RowKind::Title, text: text.into(), ..Row::default() };
+        let mut pinned = self.side.pinned().peekable();
+        if pinned.peek().is_some() {
+            rows.push(title(words.pinned));
+            places.push(Place::Title);
+        }
+        for (project, chat) in pinned {
+            rows.push(Row { kind: RowKind::Chat, text: (&chat.title).into(), pinned: true, ..Row::default() });
+            places.push(Place::Chat { project, id: chat.id, pinned: true });
+        }
+        rows.push(title(words.projects));
+        places.push(Place::Title);
+        for (index, project) in self.side.projects.iter().enumerate() {
+            let here = project.path == root;
+            let git = self.tabs.apps().find(|app| app.root() == project.path).and_then(|app| app.git.as_ref());
+            let note = match git {
+                Some(state) if project.stage != Stage::Sun && project.stage != Stage::Void => {
+                    facts(state.as_ref()).remove(0).0
+                }
+                _ => String::new(),
+            };
+            rows.push(Row {
+                kind: RowKind::Project,
+                text: (&project.name).into(),
+                note: note.into(),
+                star: self.stars.get(index).map(|star| star.image.clone()).unwrap_or_default(),
+                dot: !project.open && waits.contains(&project.path),
+                ..Row::default()
+            });
+            places.push(Place::Project(index));
+            if !project.open {
+                continue;
+            }
+            // A pinned one is already above.
+            for chat in project.chats.iter().filter(|chat| !self.side.is_pinned(index, chat.id)) {
+                let this = here && !home && chat.id == current.filter(|_| chat.id.is_some());
+                rows.push(Row {
+                    kind: RowKind::Chat,
+                    text: (&chat.title).into(),
+                    here: this,
+                    dot: this && waiting || !here && waits.contains(&project.path) && chat.id.is_none(),
+                    ..Row::default()
+                });
+                places.push(Place::Chat { project: index, id: chat.id, pinned: false });
+            }
+            if project.chats.is_empty() {
+                rows.push(Row {
+                    kind: RowKind::Title,
+                    text: format!("        {}", words.no_chats).into(),
+                    ..Row::default()
+                });
+                places.push(Place::Empty);
+            }
+        }
+        self.places = places;
+        self.lists.rows.set(rows);
+        self.show_model(ui);
+    }
+
+    fn show_model(&mut self, ui: &Main) {
+        let app = self.tabs.app();
+        let on = app.info.extras.list(&app.info.root).iter().filter(|extra| app.info.extras.is_on(extra)).count();
+        ui.set_extras_on((words().on)(on + usize::from(self.gold)).into());
+        let missing = app.info.models.as_ref().is_some_and(|models| models.missing());
+        ui.set_model(if missing { t().choose_first.into() } else { (app.info.about)().0.into() });
+        let Some(models) = app.info.models.clone() else { return };
+        let Some(options) = models.options() else {
+            self.weight = None;
+            ui.set_memory("".into());
+            return ui.set_memory_used(0.0);
+        };
+        let key = (options.model.clone(), Some(options.context));
+        if self.weight.as_ref().is_none_or(|weight| weight.key != key) {
+            let machine = models.machine();
+            let total = machine.card.as_ref().map_or(machine.ram, |card| card.memory);
+            let needed = ModelFile::read(&options.model)
+                .map_or(0, |model| Machine::needed(model.size, model.cache, options.context));
+            let text = format!("{} / {}", models::file_size(needed), models::file_size(total));
+            self.weight = Some(Weight { key, text: text.into(), used: needed as f32 / total.max(1) as f32 });
+        }
+        if let Some(weight) = &self.weight {
+            ui.set_memory(weight.text.clone());
+            ui.set_memory_used(weight.used);
+        }
+    }
+
+    fn show_chat(&mut self, ui: &Main) {
+        let at_extras = self.at_extras;
+        let app = self.tabs.app();
+        let view = if at_extras {
+            View::Extras
+        } else if app.at_home() {
+            View::Home
+        } else {
+            View::Chat
+        };
+        ui.set_view(view);
+        ui.set_notice(app.notice().unwrap_or_default().into());
+        ui.set_question((words().question)(&app.info.project).into());
+        let first = app.entries.iter().find_map(|entry| match &entry.block {
+            Block::User(text) => text.lines().next(),
+            _ => None,
+        });
+        ui.set_heading(if at_extras { "" } else { first.unwrap_or_default() }.into());
+        let mut place = app.info.project.clone();
+        if let Some(state) = &app.git {
+            let said: Vec<String> = facts(state.as_ref()).into_iter().map(|(text, _)| text).collect();
+            if let Some(state) = state {
+                place += &format!(", {}", state.branch);
+            }
+            place += &format!(", {}", said.join(", "));
+        }
+        ui.set_place(if at_extras { String::new() } else { place }.into());
+
+        let (mut drawn, mut owners) = (Vec::new(), Vec::new());
+        for (index, entry) in app.entries.iter().enumerate() {
+            let pieces = pieces::of(entry);
+            owners.extend(std::iter::repeat_n(index, pieces.len()));
+            drawn.extend(pieces);
+        }
+        let old = drawn.len().saturating_sub(PIECES);
+        self.owners = owners.split_off(old);
+        self.lists.pieces.set(drawn.split_off(old));
+
+        let doing = match &app.work {
+            Work::Busy { what, since } if app.question.is_none() => match since.elapsed().as_secs() {
+                0..3 => (*what).to_string(),
+                seconds => format!("{what} · {seconds} s"),
+            },
+            _ => String::new(),
+        };
+        ui.set_doing(doing.into());
+        let (ask, about) = match &app.question {
+            Some(question) => {
+                let about = match &question.request {
+                    Approval::Write { path, .. } => path.clone(),
+                    _ => question_text(question).0.lines().next().unwrap_or_default().into(),
+                };
+                (question_title(question), about)
+            }
+            None => Default::default(),
+        };
+        ui.set_ask(ask.into());
+        ui.set_ask_about(about.into());
+    }
+
+    fn show_panel(&mut self, ui: &Main) {
+        let app = self.tabs.app();
+        let latest = latest_change(app);
+        if app.at_home() {
+            (self.shown, self.changes) = (None, 0);
+        }
+        // A new change opens by itself, once.
+        let count = latest.map_or(0, |index| index + 1);
+        if count > self.changes {
+            (self.shown, self.changes) = (latest, count);
+        }
+        let asking = app.question.is_some();
+        if asking && !self.asking {
+            ui.set_panel(true);
+        }
+        self.asking = asking;
+        if self.shown.is_some_and(|index| index >= app.entries.len()) {
+            self.shown = None;
+        }
+
+        let mut change: Option<(&str, &str)> = None;
+        if let Some(question) = &app.question {
+            let (yes, always) = answers(question);
+            let (text, note) = question_text(question);
+            ui.set_panel_title(question_title(question).into());
+            ui.set_panel_text(text.into());
+            ui.set_panel_note(note.into());
+            ui.set_panel_risky(question.risky);
+            ui.set_panel_yes(yes.into());
+            ui.set_panel_always(always.into());
+            ui.set_panel_change(question.explainable());
+            if let Approval::Write { path, diff, .. } = &question.request {
+                change = Some((path, diff));
+            }
+        } else {
+            ui.set_panel_title(words().applied.into());
+            ui.set_panel_text("".into());
+            ui.set_panel_note("".into());
+            if let Some(Block::Step { target, diff: Some(diff), .. }) =
+                self.shown.and_then(|index| app.entries.get(index)).map(|entry| &entry.block)
+            {
+                change = Some((target, diff));
+            }
+        }
+        ui.set_panel_asking(asking);
+        ui.set_panel_undo(!app.busy() && self.shown.is_some() && self.shown == latest);
+        ui.set_has_panel(asking || change.is_some());
+        let lines = change.map(|(_, diff)| pieces::diff(diff)).unwrap_or_default();
+        let count = |sign: &str| lines.iter().filter(|line| line.sign == sign).count();
+        ui.set_panel_added(format!("+{}", count("+")).into());
+        ui.set_panel_removed(format!("−{}", count("-")).into());
+        ui.set_panel_path(change.map(|(path, _)| path).unwrap_or_default().into());
+        self.lists.lines.set(lines);
+    }
+
+    fn show_box(&mut self, ui: &Main) {
+        let app = self.tabs.app();
+        // Kern gives back what could not be sent, and the names of the files that were picked.
+        if !app.editor.is_empty() {
+            let text = app.editor.text().to_string();
+            app.editor.clear();
+            let draft = ui.get_draft();
+            let space = if draft.is_empty() || draft.ends_with(char::is_whitespace) { "" } else { " " };
+            ui.invoke_put(format!("{draft}{space}{text}").into());
+        }
+        let hint = match &app.question {
+            Some(question) if question.explainable() => t().what_should_change,
+            Some(_) => t().write_next,
+            None if app.busy() => t().write_next,
+            None if app.at_home() => t().what_to_do,
+            None => t().go_on,
+        };
+        ui.set_hint(hint.into());
+        ui.set_busy(app.busy());
+        ui.set_queued(app.queued.as_deref().unwrap_or_default().replace('\n', " ").into());
+        ui.set_mode(if app.planning { 3 } else { app.level() as i32 });
+        match app.context {
+            Some((used, size)) if size > 0 => {
+                let part = used as f32 / size as f32;
+                ui.set_context(format!("{:.0}%", part * 100.0).into());
+                ui.set_context_used(part);
+                ui.set_context_about((words().context_of)(&thousands(used), &thousands(size)).into());
+            }
+            _ => ui.set_context("".into()),
+        }
+    }
+
+    fn show_picker(&mut self, ui: &Main) {
+        let app = self.tabs.app();
+        let Some(picker) = &app.picker else {
+            if ui.get_picking() {
+                ui.set_picking(false);
+                ui.invoke_focus_box();
+            }
+            return;
+        };
+        let found = picker.found();
+        let commands = picker.kind == Kind::Commands;
+        ui.set_pick_hint(if commands { words().find_all } else { picker.title() }.into());
+        let computer = app.info.models.as_ref().filter(|_| picker.kind == Kind::Models);
+        ui.set_pick_top(computer.map(|models| models::computer(models.machine())).unwrap_or_default().into());
+        if ui.get_query() != picker.query.text() {
+            ui.set_query(picker.query.text().into());
+        }
+        let row = |item: &&Item| Choice {
+            label: (&item.label).into(),
+            detail: item.detail.split_whitespace().collect::<Vec<_>>().join(" ").into(),
+        };
+        self.lists.choices.set(found.iter().map(row).collect());
+        ui.set_chosen(picker.selected.min(found.len().saturating_sub(1)) as i32);
+        ui.set_picking(true);
+    }
+
+    fn show_extras(&mut self, ui: &Main) {
+        let (words, texts) = (words(), t());
+        let app = self.tabs.app();
+        let (name, kind, about) = words.theme;
+        let mut list = vec![Extra {
+            name: name.into(),
+            kind: kind.into(),
+            about: about.into(),
+            weight: words.weightless.into(),
+            size: 12.0,
+            on: self.gold,
+        }];
+        let mut total = 0;
+        for extra in app.info.extras.list(&app.info.root) {
+            let on = app.info.extras.is_on(&extra);
+            let (name, kind, about, tokens) = match &extra {
+                Addition::Skill { name, description, .. } => {
+                    let tokens = estimate_tokens(&[Message::user(format!("{name}: {description}"))], &[]);
+                    (name, "Skill".to_string(), description.clone(), Some(tokens))
+                }
+                Addition::Server { name, tools: 0 } => (name, "MCP".into(), String::new(), None),
+                Addition::Server { name, tools } => (name, "MCP".into(), (texts.tools)(*tools), None),
+            };
+            total += tokens.filter(|_| on).unwrap_or(0);
+            list.push(Extra {
+                name: name.into(),
+                kind: kind.into(),
+                about: about.into(),
+                weight: tokens.map(words.weight).unwrap_or_default().into(),
+                size: 12.0 + (tokens.unwrap_or(60) as f32).sqrt() * 1.2,
+                on,
+            });
+        }
+        self.lists.extras.set(list);
+        ui.set_extras_weight((words.weight)(total).into());
+    }
+}
+
+fn as_arrays<const N: usize>(bytes: &mut [u8]) -> &mut [[u8; N]] {
+    bytes.as_chunks_mut().0
+}
+
+fn picture(disc: &Disc, time: f32) -> Image {
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(disc.width, disc.height);
+    disc.paint(as_arrays(pixels.make_mut_bytes()), time);
+    Image::from_rgba8(pixels)
+}
+
+fn star_image(stage: Stage, time: f32) -> Image {
+    let ramp = stage.colors();
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(STAR_SIZE, STAR_SIZE);
+    for (at, pixel) in as_arrays(pixels.make_mut_bytes()).iter_mut().enumerate() {
+        let place = |n: usize| ((n as f32 + 0.5) / STAR_SIZE as f32 - 0.5) * 13.0;
+        let side = STAR_SIZE as usize;
+        let light = glow(stage, place(at % side), place(at / side), time);
+        let [r, g, b] = mix(&ramp, light);
+        *pixel = [r, g, b, (light * 900.0).clamp(0.0, 255.0) as u8];
+    }
+    Image::from_rgba8(pixels)
+}
+
+/// Opens the window and stays until it closes.
+pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
+    let failed = |error: slint::PlatformError| error.to_string();
+    let backend = slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into());
+    backend.select().map_err(failed)?;
+    let ui = Main::new().map_err(failed)?;
+    let gui = Rc::new(RefCell::new(Gui::new(shared, project, demo, &ui)?));
+
+    // Each thing the person can do, in one line.
+    macro_rules! on {
+        ($event:ident, |$gui:ident $(, $name:ident)*| $body:expr) => {{
+            let gui = gui.clone();
+            ui.$event(move |$($name),*| {
+                let mut $gui = gui.borrow_mut();
+                $body
+            });
+        }};
+    }
+    on!(on_new_chat, |gui| gui.new_chat());
+    on!(on_search, |gui| gui.search());
+    on!(on_open_extras, |gui| {
+        gui.at_extras = true;
+        gui.leaving = None;
+        gui.show();
+    });
+    on!(on_pick_row, |gui, row| gui.pick_row(row as usize));
+    on!(on_more_row, |gui, row| gui.more_row(row as usize));
+    on!(on_open_folder, |gui| gui.act(Action::Projects));
+    on!(on_open_models, |gui| gui.act(Action::Models));
+    on!(on_replay, |gui| {
+        gui.new_chat();
+        if let Some(sky) = &mut gui.sky {
+            sky.replay();
+        }
+    });
+    on!(on_sky_size, |gui, width, height| {
+        let scale = gui.ui().window().scale_factor();
+        if width >= 50.0 && height >= 50.0 {
+            let mut sky = Sky::new(width, height, scale, gui.ramp());
+            // A new size is not a new arrival.
+            if let Some(old) = &gui.sky {
+                sky.grown = old.grown;
+            }
+            gui.sky = Some(sky);
+        }
+    });
+    on!(on_sky_pull, |gui, x, y| {
+        if let Some(sky) = &mut gui.sky {
+            sky.pull(x, y);
+        }
+    });
+    on!(on_sky_release, |gui| {
+        if let Some(sky) = &mut gui.sky {
+            sky.release();
+        }
+    });
+    on!(on_idea, |gui, index| {
+        let text = gui.ideas()[index as usize].to_string();
+        gui.submit(text);
+    });
+    on!(on_changes, |gui, piece| {
+        gui.shown = gui.owners.get(piece as usize).copied();
+        gui.ui().set_panel(true);
+        gui.show();
+    });
+    on!(on_copy, |gui, text| {
+        gui.ui().invoke_copy_text(text);
+        gui.tabs.app().tell(words().copied);
+        gui.show();
+    });
+    on!(on_answer, |gui, index| {
+        gui.answer([Answer::Yes, Answer::Always, Answer::No, Answer::Explain][index as usize]);
+    });
+    on!(on_comment, |gui, line| {
+        if gui.tabs.app().question.is_some() {
+            gui.tabs.app().choose(Answer::Explain);
+        }
+        gui.ui().invoke_put((words().at_line)(&line).into());
+    });
+    on!(on_undo, |gui| {
+        gui.shown = None;
+        gui.act(Action::Undo);
+        gui.ui().set_panel(false);
+    });
+    on!(on_commit, |gui| gui.submit(words().commit_request.into()));
+    on!(on_send, |gui| gui.send());
+    on!(on_stop, |gui| {
+        gui.tabs.app().stop();
+        gui.show();
+    });
+    on!(on_cite, |gui| gui.act(Action::Files));
+    on!(on_set_mode, |gui, mode| gui.set_mode(mode as usize));
+    on!(on_send_now, |gui| gui.send_now());
+    on!(on_drop_queued, |gui| {
+        gui.tabs.app().queued = None;
+        gui.show();
+    });
+    on!(on_free, |gui| gui.act(Action::Compact));
+    on!(on_context_size, |gui| gui.act(Action::Contexts));
+    on!(on_typed, |gui, text| gui.typed(&text));
+    on!(on_pick, |gui, index| gui.pick(index as usize));
+    on!(on_pick_step, |gui, by| {
+        if let Some(picker) = &mut gui.tabs.app().picker {
+            picker.step(by as isize);
+        }
+        gui.show();
+    });
+    on!(on_pick_complete, |gui| {
+        let app = gui.tabs.app();
+        if let Some(picker) = &mut app.picker {
+            picker.complete();
+            app.suggest();
+        }
+        gui.show();
+    });
+    on!(on_pick_close, |gui| {
+        gui.tabs.app().picker = None;
+        gui.show();
+    });
+    on!(on_toggle_extra, |gui, index| gui.toggle_extra(index as usize));
+    on!(on_add_extra, |gui| {
+        gui.at_extras = false;
+        gui.act(Action::HowToAddExtras);
+    });
+    on!(on_shortcut, |gui, key| gui.shortcut(&key));
+
+    gui.borrow_mut().show();
+    let timer = Timer::default();
+    let ticking = gui.clone();
+    timer.start(TimerMode::Repeated, TICK, move || {
+        let mut gui = ticking.borrow_mut();
+        gui.tick();
+        if gui.tabs.app().quit {
+            let _ = slint::quit_event_loop();
+        }
+    });
+    ui.show().map_err(failed)?;
+    ui.invoke_focus_box();
+    slint::run_event_loop().map_err(failed)?;
+    drop(timer);
+    drop(ui);
+    // Waits for the tasks to stop, since one of them may own the model's process.
+    if let Ok(gui) = Rc::try_unwrap(gui) {
+        gui.into_inner().quit();
+    }
+    Ok(())
+}

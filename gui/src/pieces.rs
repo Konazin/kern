@@ -1,0 +1,181 @@
+//! Turns the conversation into what the window draws.
+
+use kern_cli::tui::app::{Block, Entry, StepState, step_name};
+use slint::{Color, StyledText};
+
+use crate::{DiffLine, Piece, PieceKind};
+
+const PINK: Color = Color::from_rgb_u8(0x8d, 0x76, 0x80);
+const GREEN: Color = Color::from_rgb_u8(0x7b, 0xe0, 0xa4);
+const RED: Color = Color::from_rgb_u8(0xff, 0x9a, 0x7a);
+const YELLOW: Color = Color::from_rgb_u8(0xff, 0xd9, 0xa0);
+
+/// A part of an answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Part {
+    Text(String),
+    Code(String),
+}
+
+/// Separates the blocks of code, and leaves in the text only the Markdown that the window understands.
+pub fn parts(answer: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let (mut text, mut code): (String, Option<String>) = (String::new(), None);
+    let finish = |text: &mut String, parts: &mut Vec<Part>| {
+        let written = std::mem::take(text);
+        if !written.trim().is_empty() {
+            parts.push(Part::Text(written.trim_end().into()));
+        }
+    };
+    for line in answer.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            match code.take() {
+                Some(code) => parts.push(Part::Code(code)),
+                None => {
+                    finish(&mut text, &mut parts);
+                    code = Some(String::new());
+                }
+            }
+        } else if let Some(code) = &mut code {
+            if !code.is_empty() {
+                code.push('\n');
+            }
+            code.push_str(line);
+        } else if trimmed.starts_with('#') {
+            let title = trimmed.trim_start_matches('#').trim().replace("**", "");
+            finish(&mut text, &mut parts);
+            parts.push(Part::Text(format!("**{title}**")));
+        } else if trimmed.is_empty() {
+            // Each paragraph is a piece, so there is air between them.
+            finish(&mut text, &mut parts);
+        } else {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    // The model may still be writing it.
+    parts.extend(code.map(Part::Code));
+    finish(&mut text, &mut parts);
+    parts
+}
+
+fn rich(text: &str) -> StyledText {
+    // Whatever is not understood is shown as it was written.
+    StyledText::from_markdown(&tinted(text)).unwrap_or_else(|_| StyledText::from_plain_text(text))
+}
+
+/// Code inside a sentence gets a color. As code, it would vanish where the system has no monospaced font.
+fn tinted(text: &str) -> String {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('`').collect();
+        if parts.len().is_multiple_of(2) {
+            lines.push(line.into());
+            continue;
+        }
+        let mut tinted = String::new();
+        for (index, part) in parts.into_iter().enumerate() {
+            if index % 2 == 0 {
+                tinted += part;
+            } else {
+                let plain = part.chars().flat_map(|c| c.is_ascii_punctuation().then_some('\\').into_iter().chain([c]));
+                tinted += &format!("<font color=\"#ffd9a0\">{}</font>", plain.collect::<String>());
+            }
+        }
+        lines.push(tinted);
+    }
+    lines.join("\n")
+}
+
+fn piece(kind: PieceKind, text: &str) -> Piece {
+    Piece { kind, text: text.into(), color: PINK, ..Piece::default() }
+}
+
+/// The pieces of one entry.
+pub fn of(entry: &Entry) -> Vec<Piece> {
+    match &entry.block {
+        Block::User(text) => vec![piece(PieceKind::User, text)],
+        Block::Answer(text) => parts(text)
+            .into_iter()
+            .map(|part| match part {
+                Part::Text(text) => Piece { rich: rich(&text), ..piece(PieceKind::Answer, &text) },
+                Part::Code(code) => piece(PieceKind::Code, &code),
+            })
+            .collect(),
+        Block::Step { name, target, state, summary, diff } => vec![Piece {
+            target: target.into(),
+            result: summary.into(),
+            color: match state {
+                StepState::Running => PINK,
+                StepState::Done => GREEN,
+                StepState::Denied => YELLOW,
+                StepState::Failed => RED,
+            },
+            changes: diff.is_some(),
+            ..piece(PieceKind::Step, &step_name(name, *state))
+        }],
+        Block::Note(text) => vec![piece(PieceKind::Note, text)],
+        Block::Error(text) => vec![piece(PieceKind::Error, text)],
+    }
+}
+
+/// The lines of a unified diff, with their numbers in the file.
+pub fn diff(text: &str) -> Vec<DiffLine> {
+    let line = |number: String, sign: &str, code: &str| DiffLine {
+        number: number.into(),
+        sign: sign.into(),
+        code: code.replace('\t', "    ").into(),
+    };
+    let mut lines = Vec::new();
+    let (mut old, mut new) = (0, 0);
+    for written in text.lines().skip(2) {
+        if written.starts_with("@@") {
+            if !lines.is_empty() {
+                lines.push(line(String::new(), "", "⋮"));
+            }
+            let start = |sign: char| -> usize {
+                let from = written.split(sign).nth(1).unwrap_or_default();
+                from.split([',', ' ']).next().and_then(|n| n.parse().ok()).unwrap_or(1)
+            };
+            (old, new) = (start('-'), start('+'));
+            continue;
+        }
+        let (Some(sign @ ("+" | "-" | " ")), Some(code)) = (written.get(..1), written.get(1..)) else { continue };
+        lines.push(line(if sign == "-" { old } else { new }.to_string(), sign, code));
+        old += usize::from(sign != "+");
+        new += usize::from(sign != "-");
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_is_apart_from_the_text() {
+        let (text, code) = (|t: &str| Part::Text(t.into()), |t: &str| Part::Code(t.into()));
+        assert_eq!(parts("Oi\n```rust\nfn a() {\n\n}\n```\nfim"), [text("Oi"), code("fn a() {\n\n}"), text("fim")]);
+        assert_eq!(parts("Vai:\n```\nmeio"), [text("Vai:"), code("meio")]);
+        assert_eq!(parts("## Título\ntexto"), [text("**Título**"), text("texto")]);
+        assert_eq!(parts("um\ndois\n\ntrês"), [text("um\ndois"), text("três")]);
+        assert!(parts("\n\n").is_empty());
+    }
+
+    #[test]
+    fn code_in_a_sentence_is_understood() {
+        assert_eq!(tinted("um `a_b` só"), "um <font color=\"#ffd9a0\">a\\_b</font> só");
+        assert_eq!(tinted("sem ` par"), "sem ` par");
+        for text in ["usa `Vec<T>` e `a * b * c`", "**RATE** e `x`", "- `/desfazer` volta\n- `[a](b)`"] {
+            assert!(StyledText::from_markdown(&tinted(text)).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn lines_have_their_real_numbers() {
+        let lines = diff("--- a\n+++ a\n@@ -9,3 +9,3 @@\n um\n-dois\n+DOIS\n três\n");
+        let shown: Vec<String> = lines.iter().map(|l| format!("{}{}{}", l.number, l.sign, l.code)).collect();
+        assert_eq!(shown, ["9 um", "10-dois", "10+DOIS", "11 três"]);
+    }
+}
