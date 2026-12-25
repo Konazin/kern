@@ -11,6 +11,8 @@ export struct Row {
     here: bool,
     dot: bool,
     pinned: bool,
+    // It can be renamed and deleted.
+    saved: bool,
 }
 
 component Entry inherits Press {
@@ -33,6 +35,7 @@ export component Side inherits Rectangle {
     in property <[Row]> rows;
     in property <bool> at-home;
     in property <bool> at-extras;
+    in property <bool> at-settings;
     in property <string> extras-on;
     in property <string> model;
     in property <string> memory;
@@ -43,6 +46,7 @@ export component Side inherits Rectangle {
     callback extras;
     callback pick(int);
     callback more(int);
+    callback menu(int, length, length);
     callback open-folder;
     callback models;
     callback settings;
@@ -99,15 +103,18 @@ export component Side inherits Rectangle {
                             if row.note != "" && !parent.has-hover && !more.has-hover: Text { text: row.note; color: Look.muted; font-size: 13px; vertical-alignment: center; }
                             if row.dot: VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Look.accent; } }
                         }
-                        // To pin a conversation, or to start one in the project.
+                        // What else can be done with a conversation, or a new one in the project.
                         more := Press {
+                            visible: !parent.chat || row.saved;
                             x: parent.width - 36px;
                             width: 34px;
                             height: 32px;
                             back: parent.has-hover || self.has-hover ? Look.raised : transparent;
-                            label: parent.chat ? Say.pin : Say.new-chat;
-                            clicked => { root.more(i); }
-                            if parent.has-hover || more.has-hover: Icon { width: 14px; height: 14px; ink: row.pinned ? Look.accent : Look.muted; commands: row.kind == RowKind.chat ? "M 6 2.5 H 12 L 11 8 L 14 11 H 4 L 7 8 Z M 9 11 V 16" : "M 9 3.5 V 14.5 M 3.5 9 H 14.5"; }
+                            label: parent.chat ? Say.options : Say.new-chat;
+                            clicked => {
+                                if (row.kind == RowKind.chat) { root.menu(i, self.absolute-position.x, self.absolute-position.y + self.height); } else { root.more(i); }
+                            }
+                            if parent.has-hover || more.has-hover: Icon { width: 14px; height: 14px; ink: Look.text; stroke-width: row.kind == RowKind.chat ? 2.4px : 1.6px; commands: row.kind == RowKind.chat ? "M 3 9 H 4 M 8.5 9 H 9.5 M 14 9 H 15" : "M 9 3.5 V 14.5 M 3.5 9 H 14.5"; }
                         }
                     }
                 }
@@ -144,7 +151,7 @@ export component Side inherits Rectangle {
                     }
                 }
             }
-            Press { width: 44px; height: 56px; border-radius: 12px; label: Say.settings; clicked => { root.settings(); } Icon { commands: "M 3 5 H 10 M 14 5 H 15 M 3 13 H 4 M 8 13 H 15 M 13.8 5 A 1.8 1.8 0 1 1 10.2 5 A 1.8 1.8 0 1 1 13.8 5 Z M 7.8 13 A 1.8 1.8 0 1 1 4.2 13 A 1.8 1.8 0 1 1 7.8 13 Z"; } }
+            Press { width: 44px; height: 56px; border-radius: 12px; back: root.at-settings ? Look.raised : transparent; label: Say.settings; clicked => { root.settings(); } Icon { commands: "M 3 5 H 10 M 14 5 H 15 M 3 13 H 4 M 8 13 H 15 M 13.8 5 A 1.8 1.8 0 1 1 10.2 5 A 1.8 1.8 0 1 1 13.8 5 Z M 7.8 13 A 1.8 1.8 0 1 1 4.2 13 A 1.8 1.8 0 1 1 7.8 13 Z"; } }
         }
     }
 }

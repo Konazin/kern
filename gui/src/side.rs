@@ -77,6 +77,12 @@ impl Side {
         side
     }
 
+    /// Reads the conversations of a project again.
+    pub fn read(&mut self, project: usize) {
+        let project = &mut self.projects[project];
+        project.chats = read(&self.data, &project.path).chats;
+    }
+
     pub fn position(&self, path: &Path) -> Option<usize> {
         self.projects.iter().position(|project| project.path == path)
     }

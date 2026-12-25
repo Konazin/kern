@@ -1,0 +1,72 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look, Say, Press, Button } from "base.slint";
+
+export struct Setting {
+    // Written above the first of each group.
+    group: string,
+    name: string,
+    about: string,
+    options: [string],
+    chosen: int,
+}
+
+export component Settings inherits ScrollView {
+    in property <[Setting]> list;
+    in property <string> about;
+    callback set(int, int);
+    property <length> side: max(28px, (root.visible-width - 760px) / 2);
+    property <bool> narrow: root.visible-width < 700px;
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    VerticalLayout {
+        alignment: start;
+        padding-left: root.side;
+        padding-right: root.side;
+        padding-top: 8px;
+        padding-bottom: 40px;
+        Text { text: Say.settings; color: Look.text; font-size: 34px; font-weight: 700; }
+        for setting[i] in root.list: VerticalLayout {
+            if setting.group != "": Text { height: 58px; text: setting.group; color: Look.soft; font-weight: 600; vertical-alignment: bottom; }
+            if setting.group != "": Rectangle { height: 10px; }
+            Rectangle { height: 1px; background: Look.raised; }
+            HorizontalLayout {
+                padding-top: 14px;
+                padding-bottom: 14px;
+                spacing: 20px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 90px;
+                    alignment: center;
+                    spacing: 3px;
+                    Text { text: setting.name; color: Look.text; font-weight: 600; }
+                    if setting.about != "": Text { text: setting.about; color: Look.muted; font-size: 14px; wrap: word-wrap; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: chips.preferred-height;
+                        border-radius: 12px;
+                        background: setting.options.length > 1 ? Look.panel : transparent;
+                        chips := HorizontalLayout {
+                            padding: setting.options.length > 1 ? 4px : 0px;
+                            spacing: 2px;
+                            for option[at] in setting.options: Press {
+                                property <bool> here: at == setting.chosen;
+                                width: said.preferred-width + (root.narrow ? 16px : 26px);
+                                height: 36px;
+                                border-radius: 9px;
+                                back: here ? Look.accent : setting.options.length == 1 ? Look.raised : transparent;
+                                background: here ? Look.accent : self.has-hover ? Look.line : self.back;
+                                label: setting.name + ": " + option;
+                                clicked => { root.set(i, at); }
+                                said := Text { text: option; color: parent.here ? #1a0410 : Look.text; font-size: 14px; font-weight: parent.here ? 600 : 400; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 26px; }
+        Text { text: root.about; color: Look.muted; font-size: 13px; wrap: word-wrap; }
+    }
+}

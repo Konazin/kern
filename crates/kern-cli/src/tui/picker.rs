@@ -18,6 +18,8 @@ pub enum Kind {
     Contexts,
     Thinking,
     Extras,
+    Messages,
+    Back,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +57,8 @@ impl Picker {
             Kind::Contexts => t().find_context,
             Kind::Thinking => t().find_thinking,
             Kind::Extras => t().find_extra,
+            Kind::Messages => t().find_message,
+            Kind::Back => t().find_back,
         }
     }
 

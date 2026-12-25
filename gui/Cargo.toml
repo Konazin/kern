@@ -16,6 +16,15 @@ kern-tools = { path = "../crates/kern-tools" }
 fontdue = "0.9"
 # Drawn by the processor: no graphics card is needed, and the memory stays low.
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+# The system's own window to pick a folder.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+# The same version as Slint, so it is not built twice.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
 
 [build-dependencies]
 slint-build = "1.19"

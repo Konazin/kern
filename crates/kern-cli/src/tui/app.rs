@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use kern_core::{Answer, Error, Event, Exchange, Stop};
 use kern_llm::{Abilities, Cancel, Dial, Machine, ModelFile, Place, Thinking};
 use kern_tools::{
-    Approval, Decision, Extra, Reach, RepositoryState, Status, Summary, Workspace, command_words, needs_person, reach,
+    Approval, Decision, Extra, Journal, Moment, Reach, RepositoryState, Status, Summary, UndoReport, Workspace,
+    command_words, needs_person, reach,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -57,6 +58,15 @@ pub enum Action {
     Plan,
     Auto,
     Undo,
+    /// The messages of the conversation, to go back to one.
+    Messages,
+    /// What to put back, from this message on.
+    BackTo(usize),
+    Back {
+        message: usize,
+        talk: bool,
+        files: bool,
+    },
     Files,
     Compact,
     Test,
@@ -93,12 +103,13 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 19] = [
+pub const COMMANDS: [(Action, &str); 20] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Plan, "Shift+Tab"),
     (Action::Auto, "Ctrl+P"),
     (Action::Undo, ""),
+    (Action::Messages, ""),
     (Action::Files, "@"),
     (Action::Test, "Ctrl+T"),
     (Action::Diff, "Ctrl+D"),
@@ -267,6 +278,14 @@ struct Press {
     down: bool,
 }
 
+/// A message of the person, in the order of the conversation.
+struct Asked {
+    /// Milliseconds since 1970; zero when it is not known.
+    time: u64,
+    /// It was answered, so the model remembers it.
+    answered: bool,
+}
+
 /// How the reply is going, for the line that moves while the model works.
 #[derive(Default)]
 struct Pace {
@@ -368,6 +387,7 @@ pub struct App {
     notice: Option<(String, Instant)>,
     rules: Arc<Mutex<Rules>>,
     session: Option<Session>,
+    asked: Vec<Asked>,
     store: Store,
     workspace: Workspace,
     jobs: Sender<Job>,
@@ -416,6 +436,7 @@ impl App {
             notice: None,
             rules,
             session: None,
+            asked: Vec::new(),
             store,
             workspace,
             jobs,
@@ -1073,7 +1094,9 @@ impl App {
     }
 
     fn ask(&mut self, text: String) {
-        self.session.get_or_insert_with(|| Session::new(&text));
+        let conversation = self.session.get_or_insert_with(|| Session::new(&text)).id;
+        let moment = Moment { conversation, time: now() };
+        self.asked.push(Asked { time: moment.time, answered: false });
         self.rules.lock().unwrap().all_edits = false;
         self.add(Block::User(text.clone()));
         self.scroll = 0;
@@ -1081,7 +1104,7 @@ impl App {
         let cancel = self.start(t().thinking);
         let ran = std::mem::take(&mut self.ran);
         let ran = if ran.is_empty() { String::new() } else { format!("{RAN}\n{}\n]", ran.join("\n")) };
-        self.send(Job::Ask { text, ran, cancel });
+        self.send(Job::Ask { text, ran, moment, cancel });
     }
 
     pub fn open_commands(&mut self) {
@@ -1102,6 +1125,9 @@ impl App {
                 | Action::Sessions
                 | Action::Open(_)
                 | Action::Undo
+                | Action::Messages
+                | Action::BackTo(_)
+                | Action::Back { .. }
                 | Action::Compact
                 | Action::Test
                 | Action::Plan
@@ -1142,6 +1168,27 @@ impl App {
                 self.start(t().undoing);
                 self.activity(Activity::Tidying);
                 self.send(Job::Undo);
+            }
+            Action::Messages => {
+                let item = |(index, text): (usize, &str)| Item {
+                    label: text.lines().next().unwrap_or_default().into(),
+                    detail: String::new(),
+                    action: Action::BackTo(index),
+                };
+                let items: Vec<Item> = self.messages().enumerate().map(|(i, (_, text))| item((i, text))).collect();
+                if items.is_empty() {
+                    return self.tell(t().no_messages);
+                }
+                let picker = Picker { selected: items.len() - 1, ..Picker::new(Kind::Messages, items) };
+                self.picker = Some(picker);
+            }
+            Action::BackTo(message) => self.offer_to_go_back(message),
+            Action::Back { message, talk, files: false } if talk => self.forget_from(message),
+            Action::Back { message, talk, .. } => {
+                let Some(since) = self.moment(message) else { return };
+                self.start(t().undoing);
+                self.activity(Activity::Tidying);
+                self.send(Job::Back { since, message: talk.then_some(message) });
             }
             Action::Compact => {
                 self.start(t().shortening);
@@ -1383,8 +1430,127 @@ impl App {
         }
     }
 
+    /// The messages of the person: place in `entries` and text.
+    fn messages(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.entries.iter().enumerate().filter_map(|(index, entry)| match &entry.block {
+            Block::User(text) => Some((index, text.as_str())),
+            _ => None,
+        })
+    }
+
+    pub fn last_message(&self) -> Option<&str> {
+        self.messages().last().map(|(_, text)| text)
+    }
+
+    /// Which of the person's messages this entry is.
+    pub fn message_at(&self, entry: usize) -> Option<usize> {
+        self.messages().position(|(index, _)| index == entry)
+    }
+
+    /// `None` in conversations from before Kern kept the time.
+    fn moment(&self, message: usize) -> Option<Moment> {
+        let time = self.asked.get(message)?.time;
+        (time > 0).then_some(Moment { conversation: self.session.as_ref()?.id, time })
+    }
+
+    fn offer_to_go_back(&mut self, message: usize) {
+        if self.messages().nth(message).is_none() {
+            return;
+        }
+        let journal = Journal::open(&self.info.data, &self.workspace);
+        let files = match self.moment(message).map(|since| journal.changed_since(since)) {
+            Some(Ok(files)) => files,
+            Some(Err(error)) => {
+                self.tell((t().undo_failed)(&error));
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        let item = |label: &str, detail: &str, talk: bool, files: bool| Item {
+            label: label.into(),
+            detail: detail.into(),
+            action: Action::Back { message, talk, files },
+        };
+        let mut items = vec![item(t().back_talk, t().back_talk_about, true, false)];
+        if !files.is_empty() {
+            let names = short(&files.join(", "), 40);
+            items.insert(0, item(t().back_both, &names, true, true));
+            items.push(item(t().back_files, &names, false, true));
+        }
+        self.picker = Some(Picker::new(Kind::Back, items));
+    }
+
+    /// Takes the conversation back to before a message, which returns to the box.
+    fn forget_from(&mut self, message: usize) {
+        let Some((index, text)) = self.messages().nth(message).map(|(index, text)| (index, text.to_string())) else {
+            return;
+        };
+        self.asked.truncate(message);
+        let kept = self.asked.iter().filter(|asked| asked.answered).count();
+        let mut turns = Vec::new();
+        if let Some(session) = &mut self.session {
+            session.turns.truncate(kept);
+            session.asked.truncate(kept);
+            turns.clone_from(&session.turns);
+            // It may have never been saved, when no message was answered.
+            let saved = if kept > 0 { self.store.save(session) } else { self.store.delete(session.id).or(Ok(())) };
+            if let Err(error) = saved {
+                self.tell((t().not_saved)(&error.to_string()));
+            }
+        }
+        if message == 0 {
+            self.leave_conversation();
+        } else {
+            self.entries.truncate(index);
+            (self.streaming, self.context, self.scroll) = (None, None, 0);
+            self.sessions = self.store.list();
+        }
+        self.send(Job::History(turns));
+        self.editor.insert(&text);
+    }
+
+    /// Reads the saved conversations again, after one was renamed or deleted.
+    pub fn read_sessions(&mut self) {
+        self.sessions = self.store.list();
+        let Some(id) = self.conversation() else { return };
+        match self.sessions.iter().find(|session| session.id == id) {
+            Some(saved) => {
+                let title = saved.title.clone();
+                self.session.as_mut().unwrap().title = title;
+            }
+            None => {
+                self.leave_conversation();
+                self.send(Job::History(Vec::new()));
+            }
+        }
+    }
+
+    /// Tells the model about files that it still thinks are as it left them.
+    fn say_undone(&mut self, report: &UndoReport) {
+        let files: Vec<&str> = report.restored.iter().chain(&report.deleted).map(String::as_str).collect();
+        self.ran.push(format!("(I undid your changes to {}: read them again before editing)", files.join(", ")));
+    }
+
+    fn undone(&mut self, result: Result<Option<UndoReport>, String>) {
+        self.work = Work::Idle;
+        if let Ok(Some(report)) = &result {
+            self.say_undone(report);
+        }
+        self.add(match result {
+            Ok(None) => Block::Note(t().nothing_to_undo.into()),
+            Ok(Some(report)) => {
+                let mut text = (t().undone)(&report.label);
+                report.restored.iter().for_each(|file| text += &format!("\n{}", (t().restored)(file)));
+                report.deleted.iter().for_each(|file| text += &format!("\n{}", (t().deleted)(file)));
+                Block::Note(text)
+            }
+            Err(error) => Block::Error((t().undo_failed)(&error)),
+        });
+    }
+
     fn leave_conversation(&mut self) {
         self.entries.clear();
+        self.asked.clear();
         self.session = None;
         self.streaming = None;
         self.context = None;
@@ -1411,6 +1577,8 @@ impl App {
             self.add(Block::User(said.into()));
             self.add(Block::Answer(answer.clone()));
         }
+        let time = |index: usize| session.asked.get(index).copied().unwrap_or(0);
+        self.asked = (0..session.turns.len()).map(|index| Asked { time: time(index), answered: true }).collect();
         self.send(Job::History(session.turns.clone()));
         self.session = Some(session);
     }
@@ -1485,17 +1653,20 @@ impl App {
             }
             News::Undone(result) => {
                 self.look();
-                self.work = Work::Idle;
-                self.add(match result {
-                    Ok(None) => Block::Note(t().nothing_to_undo.into()),
-                    Ok(Some(report)) => {
-                        let mut text = (t().undone)(&report.label);
-                        report.restored.iter().for_each(|file| text += &format!("\n{}", (t().restored)(file)));
-                        report.deleted.iter().for_each(|file| text += &format!("\n{}", (t().deleted)(file)));
-                        Block::Note(text)
+                self.undone(result);
+            }
+            News::WentBack { result, message } => {
+                self.look();
+                match (message, result) {
+                    (Some(message), Ok(report)) => {
+                        self.work = Work::Idle;
+                        self.forget_from(message);
+                        self.tell((t().went_back)(
+                            report.map_or(0, |report| report.restored.len() + report.deleted.len()),
+                        ));
                     }
-                    Err(error) => Block::Error((t().undo_failed)(&error)),
-                });
+                    (_, result) => self.undone(result),
+                }
             }
             News::Tested(result) => {
                 self.work = Work::Idle;
@@ -1762,7 +1933,11 @@ impl App {
     fn save(&mut self, history: Vec<Exchange>) {
         let Some(session) = &mut self.session else { return };
         // The history may have been shortened to save context; the file keeps the full text.
+        let Some(asked) = self.asked.last_mut() else { return };
+        session.asked.resize(session.turns.len(), 0);
         session.turns.extend(history.last().cloned());
+        session.asked.push(asked.time);
+        asked.answered = true;
         session.updated = now();
         if let Err(error) = self.store.save(session) {
             self.tell((t().not_saved)(&error.to_string()));
@@ -2033,5 +2208,60 @@ mod tests {
         assert_eq!(text, "viu");
         assert!(ran.contains("$ echo oi | tr o O; exit 3\nOi\n(exited with code 3)"), "{ran}");
         assert_eq!(format!("{text}{ran}").split(RAN).next(), Some("viu"));
+    }
+
+    fn answer(app: &mut App, question: &str) {
+        app.editor.insert(question);
+        app.submit();
+        let exchange = Exchange { question: question.into(), answer: "ok".into(), ..Exchange::default() };
+        let answer = Answer { text: "ok".into(), stop: Stop::Finished };
+        app.receive(News::Answered {
+            result: Ok(answer),
+            history: vec![exchange],
+            files: Vec::new(),
+            tests_fail: false,
+        });
+    }
+
+    #[test]
+    fn going_back_to_a_message_forgets_it_and_gives_it_back() {
+        let (_folder, mut app, jobs) = app();
+        for question in ["um", "dois", "três"] {
+            answer(&mut app, question);
+        }
+        let saved = app.conversation().unwrap();
+        app.act(Action::BackTo(1));
+        app.pick();
+        assert_eq!(app.editor.text(), "dois");
+        assert!(app.entries.iter().all(|entry| !matches!(&entry.block, Block::User(text) if text != "um")));
+        let Some(Job::History(turns)) = jobs.try_iter().last() else { panic!("the model still remembers") };
+        assert_eq!(turns.len(), 1);
+
+        // What was forgotten does not come back with the saved conversation.
+        app.editor.clear();
+        answer(&mut app, "outro");
+        assert_eq!(app.conversation(), Some(saved));
+        let questions =
+            |app: &App| -> Vec<String> { app.sessions[0].turns.iter().map(|turn| turn.question.clone()).collect() };
+        assert_eq!(questions(&app), ["um", "outro"]);
+        app.act(Action::New);
+        app.act(Action::Open(saved));
+        app.act(Action::Back { message: 0, talk: true, files: false });
+        assert!(app.at_home() && app.sessions.is_empty());
+        assert_eq!(app.editor.text(), "um");
+    }
+
+    #[test]
+    fn files_go_back_with_the_conversation_or_nothing_does() {
+        let (_folder, mut app, jobs) = app();
+        answer(&mut app, "um");
+        app.act(Action::Back { message: 0, talk: true, files: true });
+        let Some(Job::Back { message: Some(0), since }) = jobs.try_iter().last() else { panic!("nobody undid it") };
+        assert_eq!(Some(since.conversation), app.conversation());
+        app.receive(News::WentBack { result: Err("a.txt".into()), message: Some(0) });
+        assert!(app.conversation().is_some() && !app.busy());
+        let report = UndoReport { label: "um".into(), restored: vec!["a.txt".into()], deleted: Vec::new() };
+        app.receive(News::WentBack { result: Ok(Some(report)), message: Some(0) });
+        assert!(app.at_home());
     }
 }

@@ -6,6 +6,7 @@ mod disc;
 mod pieces;
 mod side;
 mod sky;
+mod tell;
 mod window;
 mod words;
 
