@@ -1,6 +1,7 @@
 //! Conversation with a local model. The rest of Kern only sees [`Backend`], so the desktop can use
 //! `llama-server` over HTTP and the phone can embed llama.cpp behind the same trait.
 
+mod find;
 mod gguf;
 mod http;
 mod machine;
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use find::{build, newest_server};
 pub use gguf::ModelFile;
 pub use http::HttpBackend;
 pub use machine::{Card, Machine, Place, Plan};
