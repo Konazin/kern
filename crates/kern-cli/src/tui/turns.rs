@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use kern_llm::{Backend, Cancel, Error, Message, Request, Turn};
+use kern_llm::{Abilities, Backend, Cancel, Error, Message, Piece, Request, Turn};
 use serde_json::Value;
 
 use super::worker::News;
@@ -73,9 +73,9 @@ pub struct SharedModel {
 }
 
 impl Backend for SharedModel {
-    fn chat(&self, request: &Request, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error> {
+    fn chat(&self, request: &Request, cancel: &Cancel, on_piece: &mut dyn FnMut(Piece)) -> Result<Turn, Error> {
         self.place.enter(cancel)?;
-        self.model.chat(request, cancel, on_text)
+        self.model.chat(request, cancel, on_piece)
     }
 
     /// Without waiting for a turn: only the task that has it asks.
@@ -93,6 +93,10 @@ impl Backend for SharedModel {
 
     fn model_name(&self) -> Option<String> {
         self.model.model_name()
+    }
+
+    fn abilities(&self) -> Option<Abilities> {
+        self.model.abilities()
     }
 }
 

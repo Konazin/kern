@@ -6,24 +6,24 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kern_core::{Answer, Error, Event, Exchange, Stop};
-use kern_llm::{Cancel, Machine, ModelFile, Place};
+use kern_llm::{Abilities, Cancel, Dial, Machine, ModelFile, Place, Thinking};
 use kern_tools::{
-    Approval, Decision, Extra, Reach, RepositoryState, Status, Workspace, command_words, needs_person, reach,
+    Approval, Decision, Extra, Reach, RepositoryState, Status, Summary, Workspace, command_words, needs_person, reach,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use ratatui::text::Line;
 
 use super::art::Mood;
 use super::editor::Editor;
 use super::picker::{Item, Kind, Picker};
 use super::star::{Stage, facts};
-use super::worker::{Job, Level, News, Rules};
+use super::text::{self, Row};
+use super::worker::{self, Ended, Job, Level, News, Rules};
 use crate::config::{self, data_folder};
 use crate::download::Problem;
 use crate::explain::{describe, explain};
 use crate::extras::Catalog;
-use crate::language::{Language, t};
+use crate::language::{Activity, Language, t};
 use crate::models::{self, Models, Suggestion};
 use crate::projects;
 use crate::sessions::{Session, Store, age, now};
@@ -34,6 +34,16 @@ const SHORT_DIFF: usize = 14;
 const WHEEL: usize = 3;
 /// Keys typed just before a question appears were meant for the message box.
 pub const TYPING: Duration = Duration::from_millis(600);
+/// Clicks this close in time count as a double click.
+const DOUBLE: Duration = Duration::from_millis(400);
+/// How long each phrase stays while the model works.
+const PHRASE: Duration = Duration::from_secs(7);
+/// Lines of the output of a command that the person ran, before it is cut in the middle for the model.
+pub const SHORT_OUTPUT: usize = 12;
+/// Bytes of that output that reach the model.
+const RAN_OUTPUT: usize = 4000;
+/// Goes after the request, and never appears on the screen.
+const RAN: &str = "\n\n[Commands that I ran myself in the project folder, and what they printed:";
 const NOTICE: Duration = Duration::from_secs(4);
 /// The opening animation rests after a while, to leave the processor alone.
 const RESTLESS: Duration = Duration::from_secs(30);
@@ -68,6 +78,9 @@ pub enum Action {
     Contexts,
     /// `None` lets Kern choose.
     UseContext(Option<usize>),
+    /// The list of levels of thinking.
+    Thinking,
+    Think(Thinking),
     Projects,
     OpenTab(PathBuf),
     Reopen,
@@ -80,7 +93,7 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 18] = [
+pub const COMMANDS: [(Action, &str); 19] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Plan, "Shift+Tab"),
@@ -95,6 +108,7 @@ pub const COMMANDS: [(Action, &str); 18] = [
     (Action::CloseTab, ""),
     (Action::Models, ""),
     (Action::Contexts, ""),
+    (Action::Thinking, ""),
     (Action::Extras, ""),
     (Action::Status, ""),
     (Action::Languages, ""),
@@ -115,7 +129,7 @@ pub enum Hit {
     Pick(usize),
     /// Conversation of the opening screen.
     Recent(usize),
-    /// Entry whose changes open and close.
+    /// Entry with changes, thoughts or a long output, which open and close.
     Changes(usize),
     Answer(Choice),
     /// Message box; its rows start at this one.
@@ -154,6 +168,8 @@ pub enum Choice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepState {
+    /// The model is still writing the call.
+    Drafting,
     Running,
     Done,
     Denied,
@@ -164,17 +180,103 @@ pub enum StepState {
 pub enum Block {
     User(String),
     Answer(String),
-    Step { name: String, target: String, state: StepState, summary: String, diff: Option<String> },
+    /// What the model thought before it answered. `took` is empty while it thinks.
+    Thought {
+        text: String,
+        since: Instant,
+        took: Option<Duration>,
+    },
+    Step {
+        name: String,
+        target: String,
+        state: StepState,
+        summary: String,
+        diff: Option<String>,
+        draft: Option<Draft>,
+    },
+    /// A command that the person ran with `!`.
+    Shell {
+        command: String,
+        output: String,
+        state: StepState,
+        summary: String,
+    },
     Note(String),
     Error(String),
+}
+
+/// A change as the model writes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    /// Place of the call in the reply.
+    call: usize,
+    pub old: String,
+    pub new: String,
 }
 
 /// A block with its lines already broken for a width, since long conversations are redrawn all the time.
 pub struct Entry {
     pub block: Block,
-    pub lines: Option<(u16, Vec<Line<'static>>)>,
-    /// Whether the changes are shown.
+    pub lines: Option<(u16, Vec<Row>)>,
+    /// Whether the changes, or all of the text, are shown.
     pub open: bool,
+}
+
+/// What the mouse is selecting. In the conversation the rows are lines of it, so they go along when it scrolls;
+/// anywhere else they are rows of the screen.
+#[derive(Clone, Debug)]
+pub struct Selection {
+    pub talk: bool,
+    from: (usize, u16),
+    to: (usize, u16),
+    /// The button is still down.
+    held: bool,
+    /// The text has to be copied when it is drawn again.
+    pub wanted: bool,
+}
+
+impl Selection {
+    /// Columns selected in a row.
+    pub fn columns(&self, row: usize) -> Option<(u16, u16)> {
+        let ((top, left), (bottom, right)) = (self.from.min(self.to), self.from.max(self.to));
+        let start = if row == top { left } else { 0 };
+        let end = if row == bottom { right.saturating_add(1) } else { u16::MAX };
+        (top..=bottom).contains(&row).then_some((start, end))
+    }
+
+    pub fn rows(&self) -> std::ops::RangeInclusive<usize> {
+        self.from.0.min(self.to.0)..=self.from.0.max(self.to.0)
+    }
+}
+
+/// Where the conversation was drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Talk {
+    pub area: Rect,
+    /// The line at the top.
+    pub first: usize,
+}
+
+/// The button went down here and has not come up yet.
+struct Press {
+    place: Position,
+    hit: Option<(Rect, Hit)>,
+    since: Instant,
+    /// Two for a double click.
+    count: u8,
+    down: bool,
+}
+
+/// How the reply is going, for the line that moves while the model works.
+#[derive(Default)]
+struct Pace {
+    activity: Activity,
+    since: Option<Instant>,
+    /// Changes the order of the phrases each time.
+    seed: usize,
+    /// Tokens of this reply, and when the first one came.
+    tokens: usize,
+    first: Option<Instant>,
 }
 
 pub struct Question {
@@ -224,6 +326,12 @@ pub struct Info {
     pub models: Option<Arc<Models>>,
     /// Asks for a new look at git.
     pub look: Sender<()>,
+    /// Where a command of the person tells how it goes.
+    pub news: Sender<News>,
+    /// How much the model thinks, in every tab.
+    pub thinking: Dial,
+    /// `None` when the model is not open yet.
+    pub abilities: Arc<dyn Fn() -> Option<Abilities>>,
 }
 
 pub struct App {
@@ -267,6 +375,18 @@ pub struct App {
     /// The answer being streamed, as an index in `entries`.
     streaming: Option<usize>,
     last_key: Instant,
+    /// First line of each entry, as it was last drawn.
+    pub starts: Vec<usize>,
+    pub talk: Talk,
+    pub selection: Option<Selection>,
+    /// Text that goes to the clipboard.
+    pub copied: Option<String>,
+    press: Option<Press>,
+    pace: Pace,
+    /// Stops the command that the person is running.
+    shell: Option<Cancel>,
+    /// What the person ran since the last request.
+    ran: Vec<String>,
 }
 
 impl App {
@@ -302,6 +422,14 @@ impl App {
             cancel: Cancel::default(),
             streaming: None,
             last_key: Instant::now(),
+            starts: Vec::new(),
+            talk: Talk::default(),
+            selection: None,
+            copied: None,
+            press: None,
+            pace: Pace::default(),
+            shell: None,
+            ran: Vec::new(),
         }
     }
 
@@ -355,6 +483,7 @@ impl App {
     pub fn arrive(&mut self) {
         let now = Instant::now();
         (self.last_key, self.star_since) = (now, now);
+        (self.selection, self.press) = (None, None);
         // The next key may still be meant for the other tab.
         if let Some(question) = &mut self.question {
             question.since = now;
@@ -366,12 +495,59 @@ impl App {
 
     /// Something on screen changes by itself, such as a clock or a passing notice.
     pub fn ticking(&self) -> bool {
-        self.busy() || self.notice.is_some()
+        self.busy() || self.shell.is_some() || self.notice.is_some() || self.beyond() != 0
+    }
+
+    /// What the model is doing, said with some grace.
+    pub fn phrase(&self) -> &'static str {
+        let phrases = t().phrases[self.pace.activity as usize];
+        let turns = self.pace.since.map_or(0, |since| (since.elapsed().as_secs() / PHRASE.as_secs()) as usize);
+        phrases[(self.pace.seed + turns) % phrases.len()]
+    }
+
+    /// Tokens of this reply and how many come per second. The speed is zero until it can be told.
+    pub fn pace(&self) -> (usize, usize) {
+        let seconds = self.pace.first.map_or(0.0, |first| first.elapsed().as_secs_f32());
+        (self.pace.tokens, if seconds < 1.0 { 0 } else { (self.pace.tokens as f32 / seconds).round() as usize })
+    }
+
+    fn activity(&mut self, activity: Activity) {
+        if self.pace.activity != activity || self.pace.since.is_none() {
+            // The clock is random enough for a joke.
+            let seed = now() as usize / 7;
+            self.pace = Pace { activity, since: Some(Instant::now()), seed, ..std::mem::take(&mut self.pace) };
+        }
     }
 
     pub fn tick(&mut self) {
         if self.notice.is_some() && self.notice().is_none() {
             self.notice = None;
+        }
+        // The conversation goes on moving while the mouse waits past its edge.
+        match self.beyond() {
+            0 => {}
+            by => {
+                let size = usize::from(self.talk.area.height);
+                let most = self.total_lines.saturating_sub(size);
+                self.scroll = self.scroll.saturating_add_signed(-by * 2).min(most);
+                self.talk.first = most - self.scroll;
+                let row = if by < 0 { self.talk.first } else { self.talk.first + size.saturating_sub(1) };
+                if let Some(selection) = &mut self.selection {
+                    selection.to.0 = row;
+                }
+            }
+        }
+    }
+
+    /// Which way a selection in the conversation is being pulled out of it: up, down or not at all.
+    fn beyond(&self) -> isize {
+        let (Some(selection), Some(press)) = (&self.selection, &self.press) else { return 0 };
+        let (row, area) = (press.place.y, self.talk.area);
+        match () {
+            () if !selection.held || !selection.talk => 0,
+            () if row < area.y => -1,
+            () if row >= area.bottom() => 1,
+            () => 0,
         }
     }
 
@@ -389,6 +565,8 @@ impl App {
 
     fn start(&mut self, what: &'static str) -> Cancel {
         self.work = Work::Busy { what, since: Instant::now() };
+        self.pace = Pace::default();
+        self.activity(Activity::Thinking);
         self.cancel = Cancel::default();
         self.cancel.clone()
     }
@@ -396,6 +574,9 @@ impl App {
     /// Stops the current task, if any.
     pub fn stop(&mut self) {
         self.cancel.cancel();
+        if let Some(shell) = &self.shell {
+            shell.cancel();
+        }
         self.question = None;
     }
 
@@ -406,16 +587,99 @@ impl App {
         match event.kind {
             MouseEventKind::ScrollUp => self.wheel(true),
             MouseEventKind::ScrollDown => self.wheel(false),
-            MouseEventKind::Down(MouseButton::Left) => {
-                let place = Position::new(event.column, event.row);
-                let hit = self.hits.iter().rev().find(|(area, _)| area.contains(place)).copied();
-                if let Some((area, hit)) = hit {
-                    self.click(hit, event.column - area.x, event.row - area.y, area.width);
-                }
-            }
+            MouseEventKind::Down(MouseButton::Left) => self.press(Position::new(event.column, event.row)),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag(Position::new(event.column, event.row)),
+            MouseEventKind::Up(MouseButton::Left) => self.release(),
             _ => return false,
         }
         true
+    }
+
+    /// A click only counts when the button comes up, because it may be the start of a selection.
+    fn press(&mut self, place: Position) {
+        self.selection = None;
+        let before = self.press.take().filter(|press| press.place == place && press.since.elapsed() < DOUBLE);
+        let count = before.map_or(1, |press| press.count % 3 + 1);
+        let hit = self.hits.iter().rev().find(|(area, _)| area.contains(place)).copied();
+        self.press = Some(Press { place, hit, since: Instant::now(), count, down: true });
+        if count > 1 && self.picker.is_none() && self.talk.area.contains(place) {
+            self.select_around(place, count == 3);
+        }
+    }
+
+    fn drag(&mut self, place: Position) {
+        let Some(press) = self.press.as_mut().filter(|press| press.down && press.place != place) else { return };
+        let start = std::mem::replace(&mut press.place, place);
+        if self.picker.is_some() {
+            return;
+        }
+        let talk = self.selection.as_ref().map_or(self.talk.area.contains(start), |selection| selection.talk);
+        let (from, to) = (self.point(start, talk), self.point(place, talk));
+        let selection = self.selection.get_or_insert(Selection { talk, from, to: from, held: true, wanted: false });
+        selection.to = to;
+    }
+
+    fn release(&mut self) {
+        let Some(press) = self.press.as_mut() else { return };
+        let (place, hit) = (press.place, press.hit.filter(|_| press.down));
+        press.down = false;
+        if let Some(selection) = &mut self.selection {
+            (selection.held, selection.wanted) = (false, true);
+        } else if let Some((area, hit)) = hit
+            && area.contains(place)
+        {
+            self.click(hit, place.x - area.x, place.y - area.y, area.width);
+        }
+    }
+
+    /// A place of the screen as a selection counts it.
+    fn point(&self, place: Position, talk: bool) -> (usize, u16) {
+        if !talk {
+            return (place.y.into(), place.x);
+        }
+        let area = self.talk.area;
+        let row = place.y.clamp(area.y, area.bottom().saturating_sub(1)) - area.y;
+        // Past the edge, everything up to there.
+        let column = match () {
+            () if place.y < area.y => 0,
+            () if place.y >= area.bottom() => area.width,
+            () => place.x.saturating_sub(area.x).min(area.width),
+        };
+        (self.talk.first + usize::from(row), column)
+    }
+
+    /// Selects the word under the mouse, or the whole line.
+    fn select_around(&mut self, place: Position, line: bool) {
+        let (row, column) = self.point(place, true);
+        let Some(found) = self.row(row) else { return };
+        let (from, to) = if line {
+            let joined = |row: usize| self.row(row).is_some_and(|row| row.joined);
+            let first = (0..=row).rev().find(|&row| !joined(row)).unwrap_or(row);
+            let last = (row + 1..).find(|&row| !joined(row)).map_or(row, |row| row - 1);
+            ((first, 0), (last, u16::MAX))
+        } else {
+            let word = found.word(column);
+            if word.is_empty() {
+                return;
+            }
+            ((row, word.start), (row, word.end - 1))
+        };
+        self.selection = Some(Selection { talk: true, from, to, held: true, wanted: false });
+    }
+
+    /// One line of the conversation. The empty ones between two entries are `None`.
+    pub fn row(&self, line: usize) -> Option<&Row> {
+        let entry = self.starts.partition_point(|&start| start <= line).checked_sub(1)?;
+        let (_, rows) = self.entries.get(entry)?.lines.as_ref()?;
+        rows.get(line - self.starts[entry])
+    }
+
+    /// The selected text of the conversation.
+    pub fn selected_text(&self) -> String {
+        let Some(selection) = &self.selection else { return String::new() };
+        let last = self.total_lines.saturating_sub(1);
+        let rows = selection.rows().filter(|&row| row <= last);
+        text::copy(rows.filter_map(|row| selection.columns(row).map(|(from, to)| (self.row(row), from, to))))
     }
 
     fn wheel(&mut self, up: bool) {
@@ -511,7 +775,15 @@ impl App {
         let typed_before = self.last_key;
         self.last_key = Instant::now();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && key.code == KeyCode::Char('c') {
+        let selected = self.selection.take();
+        if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
+            // With something selected it copies, as everywhere else. Again, and it stops things as usual.
+            if let Some(selection) = selected.filter(|selection| selection.talk) {
+                self.selection = Some(selection);
+                self.copied = Some(self.selected_text());
+                self.selection = None;
+                return;
+            }
             return self.interrupt();
         }
         // Tabs change even with a question open, because it stays there waiting.
@@ -539,7 +811,7 @@ impl App {
     fn interrupt(&mut self) {
         if self.picker.is_some() {
             self.picker = None;
-        } else if self.busy() {
+        } else if self.busy() || self.shell.is_some() {
             self.stop();
         } else if !self.editor.is_empty() {
             self.editor.clear();
@@ -694,7 +966,7 @@ impl App {
                 self.editor.clear();
                 self.question.as_mut().unwrap().explaining = false;
             }
-            KeyCode::Esc if self.busy() => self.stop(),
+            KeyCode::Esc if self.busy() || self.shell.is_some() => self.stop(),
             KeyCode::Esc => self.scroll = 0,
             KeyCode::Char(letter) if ctrl && !explaining => match letter {
                 'k' => self.open_commands(),
@@ -750,7 +1022,14 @@ impl App {
             }
             return;
         }
+        if self.running_command().is_some() && self.shell.is_some() {
+            return self.tell(t().one_command);
+        }
+        let command = self.running_command().map(str::to_string);
         let text = self.editor.send();
+        if let Some(command) = command {
+            return self.run(command);
+        }
         if self.question.as_ref().is_some_and(Question::explainable) {
             self.answer(Decision::No { reason: Some(text) });
         } else if self.busy() {
@@ -777,6 +1056,22 @@ impl App {
         }
     }
 
+    /// The command in the message box, when it starts with `!`.
+    pub fn running_command(&self) -> Option<&str> {
+        let command = self.editor.text().trim_start().strip_prefix('!')?.trim();
+        (self.question.is_none() && !command.is_empty()).then_some(command)
+    }
+
+    /// Runs what the person wrote. The model hears about it with the next request.
+    fn run(&mut self, command: String) {
+        let cancel = Cancel::default();
+        self.shell = Some(cancel.clone());
+        self.scroll = 0;
+        let (output, summary) = Default::default();
+        self.add(Block::Shell { command: command.clone(), output, state: StepState::Running, summary });
+        worker::run_command(command, self.info.root.clone(), cancel, self.info.news.clone());
+    }
+
     fn ask(&mut self, text: String) {
         self.session.get_or_insert_with(|| Session::new(&text));
         self.rules.lock().unwrap().all_edits = false;
@@ -784,7 +1079,9 @@ impl App {
         self.scroll = 0;
         self.streaming = None;
         let cancel = self.start(t().thinking);
-        self.send(Job::Ask { text, cancel });
+        let ran = std::mem::take(&mut self.ran);
+        let ran = if ran.is_empty() { String::new() } else { format!("{RAN}\n{}\n]", ran.join("\n")) };
+        self.send(Job::Ask { text, ran, cancel });
     }
 
     pub fn open_commands(&mut self) {
@@ -843,14 +1140,17 @@ impl App {
             }
             Action::Undo => {
                 self.start(t().undoing);
+                self.activity(Activity::Tidying);
                 self.send(Job::Undo);
             }
             Action::Compact => {
                 self.start(t().shortening);
+                self.activity(Activity::Tidying);
                 self.send(Job::Compact);
             }
             Action::Test => {
                 let cancel = self.start(t().running_tests);
+                self.activity(Activity::Testing);
                 self.step("verify", "");
                 self.send(Job::Test { cancel });
             }
@@ -906,6 +1206,29 @@ impl App {
                     (Ok(()), options) => self.tell((t().context_chosen)(options.map_or(0, |options| options.context))),
                 }
                 self.context = None;
+            }
+            Action::Thinking => {
+                let levels = match (self.info.abilities)() {
+                    Some(abilities) if !abilities.thinks() => return self.tell(t().does_not_think),
+                    Some(abilities) => abilities.levels(),
+                    None => &Thinking::ALL,
+                };
+                // A model that always thinks does it as little as it can.
+                let now = self.info.thinking.get();
+                let now = if levels.contains(&now) { now } else { levels[0] };
+                let item = |level: &Thinking| {
+                    let (name, detail) = t().thinking_levels[*level as usize];
+                    let mark = if *level == now { "● " } else { "" };
+                    Item { label: format!("{mark}{name}"), detail: detail.into(), action: Action::Think(*level) }
+                };
+                self.picker = Some(Picker::new(Kind::Thinking, levels.iter().map(item).collect()));
+            }
+            Action::Think(level) => {
+                self.info.thinking.set(level);
+                match config::save_thinking(&self.info.data, level) {
+                    Ok(()) => self.tell((t().thinking_set)(t().thinking_levels[level as usize].0)),
+                    Err(error) => self.tell((t().not_saved)(&error.to_string())),
+                }
             }
             Action::GetModel(model) => {
                 let Some(models) = &self.info.models else { return };
@@ -1068,6 +1391,10 @@ impl App {
         self.scroll = 0;
         self.home_choice = 0;
         self.work = Work::Idle;
+        self.ran.clear();
+        if let Some(shell) = self.shell.take() {
+            shell.cancel();
+        }
         let mut rules = self.rules.lock().unwrap();
         rules.commands.clear();
         rules.internet.clear();
@@ -1080,7 +1407,8 @@ impl App {
         let Some(session) = self.sessions.iter().find(|session| session.id == id).cloned() else { return };
         self.leave_conversation();
         for Exchange { question, answer, .. } in &session.turns {
-            self.add(Block::User(question.clone()));
+            let said = question.split(RAN).next().unwrap_or_default();
+            self.add(Block::User(said.into()));
             self.add(Block::Answer(answer.clone()));
         }
         self.send(Job::History(session.turns.clone()));
@@ -1092,7 +1420,7 @@ impl App {
     pub fn receive(&mut self, news: News) {
         match news {
             News::Agent(event) => self.event(event),
-            News::InLine => self.doing(t().in_line),
+            News::InLine => self.doing(Activity::Waiting, t().in_line),
             News::Git(state) => {
                 self.star_since = Instant::now();
                 self.git = Some(state);
@@ -1114,6 +1442,12 @@ impl App {
                     None => "",
                 };
                 self.picker = None;
+                // The question shows the change itself, so once is enough.
+                if let Some(entry) = self.running()
+                    && let Block::Step { draft, .. } = &mut entry.block
+                {
+                    (*draft, entry.lines) = (None, None);
+                }
                 self.question = Some(Question {
                     request,
                     risky,
@@ -1126,10 +1460,10 @@ impl App {
                     hidden: 0,
                 });
             }
-            News::Judging => self.doing(t().judging),
+            News::Judging => self.doing(Activity::Thinking, t().judging),
             News::Scored(score) => {
-                self.doing(t().running_command);
-                if let Some(entry) = self.entries.last_mut()
+                self.doing(Activity::Running, t().running_command);
+                if let Some(entry) = self.running()
                     && let Block::Step { target, .. } = &mut entry.block
                 {
                     *target += &format!(" · {}", (t().score)(score.into()));
@@ -1137,11 +1471,11 @@ impl App {
                 }
             }
             News::Applied { diff: applied } => {
-                if let Some(entry) = self.entries.last_mut()
-                    && let Block::Step { diff, .. } = &mut entry.block
+                if let Some(entry) = self.running()
+                    && let Block::Step { diff, draft, .. } = &mut entry.block
                 {
                     entry.open = applied.lines().count() <= SHORT_DIFF;
-                    *diff = Some(applied);
+                    (*diff, *draft) = (Some(applied), None);
                     entry.lines = None;
                 }
             }
@@ -1176,6 +1510,7 @@ impl App {
                     None => self.finish_step(StepState::Denied, t().no_tests),
                 }
             }
+            News::Ran { output, end } => self.ran(output, end),
             News::Compacted(changed) => {
                 self.work = Work::Idle;
                 self.tell(if changed { t().shortened } else { t().nothing_to_shorten });
@@ -1188,10 +1523,29 @@ impl App {
             Event::Thinking { context_used, context_window } => {
                 self.context = Some((context_used, context_window));
                 self.streaming = None;
-                self.doing(t().thinking);
+                self.close_thought();
+                // Calls that never started belong to a reply that broke.
+                self.entries.retain(|entry| !is_draft(entry, None));
+                (self.pace.tokens, self.pace.first) = (0, None);
+                self.doing(Activity::Thinking, t().thinking);
             }
+            Event::Thought(text) => {
+                self.count();
+                self.doing(Activity::Thinking, t().thinking);
+                if let Some(entry) = self.entries.last_mut()
+                    && let Block::Thought { text: before, took: None, .. } = &mut entry.block
+                {
+                    before.push_str(&text);
+                    entry.lines = None;
+                } else if !text.trim().is_empty() {
+                    self.add(Block::Thought { text: text.trim_start().into(), since: Instant::now(), took: None });
+                }
+            }
+            Event::Drafting { call, name, field, text } => self.draft(call, &name, &field, &text),
             Event::Text(text) => {
-                self.doing(t().writing);
+                self.count();
+                self.close_thought();
+                self.doing(Activity::Answering, t().writing);
                 if let Some(index) = self.streaming
                     && let Block::Answer(answer) = &mut self.entries[index].block
                 {
@@ -1203,17 +1557,28 @@ impl App {
                 }
             }
             Event::TextReplaced(text) => {
-                // The streamed answer is always the latest block, because tools only start after it.
-                if let Some(index) = self.streaming.take() {
-                    self.entries.truncate(index);
-                }
+                let place = self.streaming.take().inspect(|&index| {
+                    self.entries.remove(index);
+                });
                 if !text.trim().is_empty() {
-                    self.add(Block::Answer(text));
+                    let entry = Entry { block: Block::Answer(text), lines: None, open: true };
+                    self.entries.insert(place.unwrap_or(self.entries.len()), entry);
                 }
             }
             Event::ToolStarted { name, target } => {
-                self.doing(if name == "run_command" { t().running_command } else { t().working });
-                self.step(&name, &target);
+                self.close_thought();
+                let (activity, what) = doing(&name);
+                self.doing(activity, what);
+                // The calls start in the order in which they were written.
+                let entry = self.entries.iter_mut().find(|entry| is_draft(entry, Some(&name)));
+                if let Some(entry) = entry
+                    && let Block::Step { target: shown, state, .. } = &mut entry.block
+                {
+                    (*shown, *state) = (target, StepState::Running);
+                    entry.lines = None;
+                } else {
+                    self.step(&name, &target);
+                }
             }
             Event::ToolFinished { status, summary, .. } => match status {
                 Status::Done => {
@@ -1222,10 +1587,11 @@ impl App {
                 }
                 Status::Denied => self.finish_step(StepState::Denied, t().not_allowed),
                 // The reason is written for the model, which reads it and tries again.
+                Status::Failed if summary == Summary::CutOff => self.finish_step(StepState::Failed, t().call_cut),
                 Status::Failed => self.finish_step(StepState::Failed, t().did_not_work),
             },
             Event::VerifyStarted => {
-                self.doing(t().running_tests);
+                self.doing(Activity::Testing, t().running_tests);
                 self.step("verify", "");
             }
             Event::VerifyFinished(result) => {
@@ -1242,10 +1608,88 @@ impl App {
         let _ = self.info.look.send(());
     }
 
-    fn doing(&mut self, now: &'static str) {
+    fn doing(&mut self, activity: Activity, now: &'static str) {
+        self.activity(activity);
         if let Work::Busy { what, .. } = &mut self.work {
             *what = now;
         }
+    }
+
+    /// The server sends about one token at a time.
+    fn count(&mut self) {
+        self.pace.tokens += 1;
+        self.pace.first.get_or_insert_with(Instant::now);
+    }
+
+    /// The thinking ended, so it gives its place to what matters.
+    fn close_thought(&mut self) {
+        for entry in self.entries.iter_mut().rev().take(3) {
+            if let Block::Thought { since, took: took @ None, .. } = &mut entry.block {
+                *took = Some(since.elapsed());
+                (entry.lines, entry.open) = (None, false);
+            }
+        }
+    }
+
+    /// Shows a call while the model writes it.
+    fn draft(&mut self, call: usize, name: &str, field: &str, more: &str) {
+        self.count();
+        self.close_thought();
+        let (activity, what) = doing(name);
+        self.doing(activity, if activity == Activity::Coding { t().writing } else { what });
+        let this = |entry: &Entry| {
+            let Block::Step { draft: Some(draft), .. } = &entry.block else { return false };
+            is_draft(entry, None) && draft.call == call
+        };
+        if !self.entries.iter().any(this) {
+            self.step(name, "");
+            if let Some(Entry { block: Block::Step { state, draft, .. }, .. }) = self.entries.last_mut() {
+                (*state, *draft) = (StepState::Drafting, Some(Draft { call, ..Draft::default() }));
+            }
+        }
+        if let Some(entry) = self.entries.iter_mut().find(|entry| this(entry))
+            && let Block::Step { target, draft: Some(draft), .. } = &mut entry.block
+        {
+            match field {
+                "path" | "command" | "pattern" | "message" | "action" => target.push_str(more),
+                "content" | "new_text" => draft.new.push_str(more),
+                "old_text" => draft.old.push_str(more),
+                _ => {}
+            }
+            entry.lines = None;
+        }
+    }
+
+    /// The step that the agent is taking.
+    fn running(&mut self) -> Option<&mut Entry> {
+        let running = |entry: &&mut Entry| matches!(entry.block, Block::Step { state: StepState::Running, .. });
+        self.entries.iter_mut().rev().find(running)
+    }
+
+    fn ran(&mut self, now: String, end: Option<Ended>) {
+        let running = |entry: &&mut Entry| matches!(entry.block, Block::Shell { state: StepState::Running, .. });
+        // The person may have started another conversation meanwhile.
+        let Some(entry) = self.entries.iter_mut().rev().find(running) else { return };
+        let Block::Shell { command, output, state, summary } = &mut entry.block else { return };
+        *output = now;
+        entry.lines = None;
+        let Some(end) = end else { return };
+        let stopped = self.shell.take().is_some_and(|shell| shell.is_cancelled());
+        (*state, *summary) = match end {
+            _ if stopped => (StepState::Denied, t().interrupted.into()),
+            Ended::Code(Some(0)) => (StepState::Done, String::new()),
+            Ended::Code(Some(code)) => (StepState::Failed, (t().exit_code)(code)),
+            Ended::Code(None) => (StepState::Failed, t().interrupted.into()),
+            Ended::TimedOut => (StepState::Failed, t().timed_out.into()),
+            Ended::Failed(error) => (StepState::Failed, error),
+        };
+        entry.open = output.lines().count() <= SHORT_OUTPUT;
+        let how = if summary.is_empty() { "exit code 0" } else { summary };
+        let printed = kern_tools::shorten(output, RAN_OUTPUT);
+        self.ran.push(format!("$ {command}\n{printed}\n({how})"));
+        // The latest ones say how things are now.
+        self.ran.drain(..self.ran.len().saturating_sub(3));
+        self.look();
     }
 
     fn step(&mut self, name: &str, target: &str) {
@@ -1255,15 +1699,15 @@ impl App {
             state: StepState::Running,
             summary: String::new(),
             diff: None,
+            draft: None,
         });
     }
 
     fn finish_step(&mut self, end: StepState, text: &str) {
-        let running = |entry: &&mut Entry| matches!(entry.block, Block::Step { state: StepState::Running, .. });
-        if let Some(entry) = self.entries.iter_mut().rev().find(running)
-            && let Block::Step { state, summary, .. } = &mut entry.block
+        if let Some(entry) = self.running()
+            && let Block::Step { state, summary, draft, .. } = &mut entry.block
         {
-            (*state, *summary) = (end, text.into());
+            (*state, *summary, *draft) = (end, text.into(), None);
             entry.lines = None;
         }
     }
@@ -1271,7 +1715,14 @@ impl App {
     fn answered(&mut self, result: Result<Answer, Error>, history: Vec<Exchange>, files: &[String], tests_fail: bool) {
         self.question = None;
         self.work = Work::Idle;
+        self.close_thought();
         self.finish_step(StepState::Denied, t().interrupted);
+        for entry in self.entries.iter_mut().filter(|entry| is_draft(entry, None)) {
+            if let Block::Step { state, summary, draft, .. } = &mut entry.block {
+                (*state, *summary, *draft) = (StepState::Denied, t().interrupted.into(), None);
+                entry.lines = None;
+            }
+        }
         match result {
             Ok(answer) => {
                 let note = match answer.stop {
@@ -1320,13 +1771,30 @@ impl App {
     }
 }
 
+/// Whether the model has not finished writing this call, of any tool or of one.
+fn is_draft(entry: &Entry, tool: Option<&str>) -> bool {
+    matches!(&entry.block, Block::Step { state: StepState::Drafting, name, .. } if tool.is_none_or(|tool| tool == name))
+}
+
+/// What using a tool is like, and its plain name.
+fn doing(tool: &str) -> (Activity, &'static str) {
+    match tool {
+        "write_file" | "edit_file" => (Activity::Coding, t().working),
+        "list_files" | "search_files" | "read_file" | "git" => (Activity::Looking, t().working),
+        "run_command" => (Activity::Running, t().running_command),
+        "verify" => (Activity::Testing, t().running_tests),
+        "use_extra" | "load_extra" => (Activity::Outside, t().working),
+        _ => (Activity::Coding, t().working),
+    }
+}
+
 /// What a tool did, in words.
 pub fn step_name(name: &str, state: StepState) -> String {
     let Some((_, [doing, done, not_done])) = t().steps.iter().find(|(tool, _)| *tool == name) else {
         return name.into(); // from outside Kern
     };
     match state {
-        StepState::Running => doing,
+        StepState::Drafting | StepState::Running => doing,
         StepState::Done => done,
         // "Edited" would be a lie when the edit was refused.
         StepState::Denied | StepState::Failed => not_done,
@@ -1382,6 +1850,8 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
     use std::thread;
 
+    use super::super::tabs::{Mark, Signal};
+    use super::super::{Clock, view};
     use super::*;
     use crate::config::Config;
 
@@ -1392,6 +1862,9 @@ mod tests {
             project: "loja".into(),
             root: folder.path().into(),
             look: mpsc::channel().0,
+            news: mpsc::channel().0,
+            thinking: Dial::default(),
+            abilities: Arc::new(|| None),
             sandbox: false,
             extras: Arc::new(Catalog::new(&Config::default(), folder.path(), Vec::new())),
             about: Arc::new(Default::default),
@@ -1446,5 +1919,119 @@ mod tests {
         app.receive(News::Answered { result, history, files: Vec::new(), tests_fail: false });
         assert!(matches!(jobs.try_recv(), Ok(Job::Ask { text, .. }) if text == "dois"));
         assert_eq!(app.store.list()[0].turns.len(), 1);
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
+        app.mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+    }
+
+    /// Draws the screen as it would be, and returns its text.
+    fn draw(app: &mut App) -> String {
+        let backend = ratatui::backend::TestBackend::new(80, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mark = Mark { name: "loja".into(), signal: Signal::Quiet, twinkle: None };
+        terminal.draw(|frame| view::draw(frame, app, &[mark], 0, Clock::default())).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        (0..30).map(|y| row(y).trim_end().to_string() + "\n").collect()
+    }
+
+    /// Where a text is on the screen.
+    fn find(screen: &str, text: &str) -> (u16, u16) {
+        let (y, line) = screen.lines().enumerate().find(|(_, line)| line.contains(text)).expect(text);
+        (line[..line.find(text).unwrap()].chars().count() as u16, y as u16)
+    }
+
+    #[test]
+    fn dragging_selects_and_copies_while_a_click_still_clicks() {
+        let (_folder, mut app, _jobs) = app();
+        app.add(Block::Answer("primeira linha\n\nsegunda ação aqui".into()));
+        let screen = draw(&mut app);
+        let ((x, y), (x2, y2)) = (find(&screen, "linha"), find(&screen, "aqui"));
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x2 - 2, y2);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x2 - 2, y2);
+        draw(&mut app);
+        assert_eq!(app.copied.take().unwrap(), "linha\n\nsegunda ação");
+        // Two clicks in the same place take the word.
+        for _ in 0..2 {
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x2 + 1, y2);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x2 + 1, y2);
+        }
+        draw(&mut app);
+        assert_eq!(app.copied.take().unwrap(), "aqui");
+        // Ctrl+C with a selection copies and stops nothing.
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!((app.copied.take().as_deref(), &app.wish, app.selection.is_none()), (Some("aqui"), &None, true));
+    }
+
+    #[test]
+    fn a_selection_follows_the_conversation_when_it_scrolls() {
+        let (_folder, mut app, _jobs) = app();
+        app.add(Block::Answer((0..60).map(|n| format!("linha {n}\n\n")).collect()));
+        let screen = draw(&mut app);
+        let (x, y) = find(&screen, "linha 59");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x + 7, y);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y - 1);
+        for _ in 0..4 {
+            mouse(&mut app, MouseEventKind::ScrollUp, x, y);
+            draw(&mut app);
+        }
+        // Held above the edge, it goes on by itself.
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, 0);
+        for _ in 0..80 {
+            app.tick();
+        }
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, 0);
+        draw(&mut app);
+        let copied = app.copied.take().unwrap();
+        assert!(copied.starts_with("linha 0\n") && copied.ends_with("linha 59"), "{copied}");
+    }
+
+    #[test]
+    fn a_file_is_seen_while_it_is_written() {
+        let (_folder, mut app, _jobs) = app();
+        press(&mut app, "cria\n");
+        let mut event = |event| app.receive(News::Agent(event));
+        event(Event::Thinking { context_used: 1, context_window: 10 });
+        event(Event::Thought("Preciso de um arquivo".into()));
+        for (field, text) in
+            [("", ""), ("path", "src/"), ("path", "a.py"), ("content", "x = 1\ny"), ("content", " = 2")]
+        {
+            let (name, field, text) = ("write_file".into(), field.into(), text.into());
+            event(Event::Drafting { call: 0, name, field, text });
+        }
+        let screen = draw(&mut app);
+        for text in ["src/a.py", "1 + x = 1", "2 + y = 2"] {
+            assert!(screen.contains(text), "{text}\n{screen}");
+        }
+        assert!(!screen.contains("Preciso de um arquivo"), "the thinking closes by itself");
+        app.receive(News::Agent(Event::ToolStarted { name: "write_file".into(), target: "src/a.py".into() }));
+        let steps = |app: &App| app.entries.iter().filter(|e| matches!(e.block, Block::Step { .. })).count();
+        assert_eq!(steps(&app), 1, "the draft becomes the step");
+        // A reply that breaks takes with it what it was writing.
+        let (name, field, text) = ("edit_file".into(), String::new(), String::new());
+        app.receive(News::Agent(Event::Drafting { call: 1, name, field, text }));
+        app.receive(News::Agent(Event::Thinking { context_used: 1, context_window: 10 }));
+        assert_eq!(steps(&app), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_of_the_person_runs_and_reaches_the_model_with_the_next_request() {
+        let (_folder, mut app, jobs) = app();
+        let (news, received) = mpsc::channel();
+        app.info.news = news;
+        press(&mut app, "!echo oi | tr o O; exit 3\n");
+        assert!(jobs.try_recv().is_err() && !app.busy(), "the model is not disturbed");
+        while app.shell.is_some() {
+            app.receive(received.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
+        assert!(draw(&mut app).contains("Oi"));
+        press(&mut app, "viu\n");
+        let Ok(Job::Ask { text, ran, .. }) = jobs.try_recv() else { panic!() };
+        assert_eq!(text, "viu");
+        assert!(ran.contains("$ echo oi | tr o O; exit 3\nOi\n(exited with code 3)"), "{ran}");
+        assert_eq!(format!("{text}{ran}").split(RAN).next(), Some("viu"));
     }
 }

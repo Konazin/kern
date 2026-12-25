@@ -69,12 +69,29 @@ pub fn t() -> &'static Texts {
     }
 }
 
+/// What the model is doing, to choose what to say meanwhile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Activity {
+    #[default]
+    Thinking,
+    Answering,
+    Coding,
+    Looking,
+    Running,
+    Testing,
+    /// With a tool from outside Kern.
+    Outside,
+    /// For another tab to leave the model.
+    Waiting,
+    Tidying,
+}
+
 type With = fn(&str) -> String;
 type Count = fn(usize) -> String;
 
 pub struct Texts {
     // Commands, in the order of `COMMANDS` in `tui::app`: name and slash name.
-    pub commands: [(&'static str, &'static str); 18],
+    pub commands: [(&'static str, &'static str); 19],
     pub find_command: &'static str,
     pub find_session: &'static str,
     pub find_file: &'static str,
@@ -117,6 +134,24 @@ pub struct Texts {
     /// Tool, then how to say that it is running, that it ran, and that it did not.
     pub steps: [(&'static str, [&'static str; 3]); 11],
     pub see_changes: &'static str,
+
+    /// Said while the model works, in the order of `Activity`. Each language has its own jokes, because a joke that is
+    /// only translated is not funny.
+    pub phrases: [&'static [&'static str]; 9],
+    pub live: fn(&str, usize, usize) -> String,
+    pub thought_for: With,
+    pub show_all: Count,
+    pub copied: &'static str,
+    pub not_copied: &'static str,
+    pub your_command: &'static str,
+    pub one_command: &'static str,
+    pub call_cut: &'static str,
+    pub first_part: Count,
+    pub find_thinking: &'static str,
+    /// Name and what to expect, in the order of `Thinking::ALL`.
+    pub thinking_levels: [(&'static str, &'static str); 4],
+    pub thinking_set: With,
+    pub does_not_think: &'static str,
 
     // Git. The stars are in the order of `Stage` in `tui::star`.
     pub stars: [&'static str; 8],
@@ -334,6 +369,7 @@ pub static ENGLISH: Texts = Texts {
         ("Close this tab", "/close"),
         ("Choose the model", "/model"),
         ("Context size", "/context"),
+        ("How much it thinks", "/effort"),
         ("Skills and MCP", "/extras"),
         ("Settings", "/settings"),
         ("Language", "/language"),
@@ -390,6 +426,68 @@ pub static ENGLISH: Texts = Texts {
         ("verify", ["Running the tests", "Project tests", "Project tests"]),
     ],
     see_changes: "see changes",
+
+    phrases: [
+        &[
+            "Spilling coffee",
+            "Staring at the ceiling",
+            "Asking the rubber duck",
+            "Overthinking it",
+            "Herding electrons",
+            "Connecting the dots",
+            "Having a shower thought",
+            "Scratching its head",
+        ],
+        &[
+            "Finding the words",
+            "Dotting the i's",
+            "Clearing its throat",
+            "Spelling it out",
+            "Picking the good adjectives",
+        ],
+        &[
+            "Coding code",
+            "Arguing with brackets",
+            "Placing semicolons",
+            "Typing dramatically",
+            "Naming things, the hard part",
+            "Hiding from the linter",
+        ],
+        &[
+            "Snooping around",
+            "Following breadcrumbs",
+            "Opening every drawer",
+            "Reading the fine print",
+            "Judging your variable names",
+        ],
+        &["Pushing the big red button", "Crossing its fingers", "Holding its breath", "Here goes nothing"],
+        &["Poking it with a stick", "Kicking the tires", "Praying for green", "Trying to break it"],
+        &["Phoning a friend", "Calling in a favor", "Borrowing a tool"],
+        &["Taking a number", "Standing in line", "Humming elevator music"],
+        &["Sweeping up", "Making some room"],
+    ],
+    live: |time, tokens, speed| match (tokens, speed) {
+        (0, _) => format!("{time} · Esc stops"),
+        (_, 0) => format!("{time} · {tokens} tokens · Esc stops"),
+        _ => format!("{time} · {tokens} tokens, {speed}/s · Esc stops"),
+    },
+    thought_for: |time| format!("Thought for {time}"),
+    show_all: |n| format!("see all {n} lines"),
+    copied: "Copied",
+    not_copied: "Could not reach the clipboard. Hold Shift while selecting to use the terminal's own copy",
+    your_command: "Enter runs this on your computer, without asking",
+    one_command: "One command at a time; Esc stops the one running",
+    call_cut: "too long, cut at the limit",
+    first_part: |n| format!("first {n} lines, going on"),
+    find_thinking: "How much it thinks before answering",
+    thinking_levels: [
+        ("Off", "fastest"),
+        ("Low", "a quick thought"),
+        ("Medium", "slower"),
+        ("High", "as long as it wants, slowest"),
+    ],
+    thinking_set: |level| format!("Thinking: {level}"),
+    does_not_think: "This model does not think before answering, so there is nothing to choose",
 
     stars: ["Empty space", "Nebula", "Calm sun", "Sun with flares", "Red giant", "Pulsar", "Eclipse", "Supernova"],
     no_git: "no git",
@@ -609,6 +707,7 @@ pub static PORTUGUESE: Texts = Texts {
         ("Fechar esta aba", "/fechar"),
         ("Escolher o modelo", "/modelo"),
         ("Tamanho do contexto", "/contexto"),
+        ("Quanto ele pensa", "/pensar"),
         ("Skills e MCP", "/extras"),
         ("Configuração", "/config"),
         ("Idioma", "/idioma"),
@@ -665,6 +764,68 @@ pub static PORTUGUESE: Texts = Texts {
         ("verify", ["Rodando os testes", "Testes do projeto", "Testes do projeto"]),
     ],
     see_changes: "ver mudanças",
+
+    phrases: [
+        &[
+            "Passando um café",
+            "Matutando",
+            "Queimando a mufa",
+            "Pensando na morte da bezerra",
+            "Juntando lé com cré",
+            "Botando a cachola pra funcionar",
+            "Conversando com o pato de borracha",
+            "Coçando a cabeça",
+        ],
+        &[
+            "Procurando a palavra certa",
+            "Trocando em miúdos",
+            "Passando a limpo",
+            "Soltando o verbo",
+            "Caprichando na letra",
+        ],
+        &[
+            "Codando os códigos",
+            "Metendo a mão na massa",
+            "Caçando ponto e vírgula",
+            "Brigando com as chaves",
+            "Dando nome aos bois",
+            "Fugindo da gambiarra",
+        ],
+        &[
+            "Fuçando os arquivos",
+            "Dando aquela espiada",
+            "Procurando agulha no palheiro",
+            "Abrindo gaveta por gaveta",
+            "Lendo as letras miúdas",
+        ],
+        &["Botando pra rodar", "Apertando o botão vermelho", "Cruzando os dedos", "Seja o que Deus quiser"],
+        &["Tirando a prova dos nove", "Cutucando pra ver se cai", "Torcendo pelo verdinho", "Vendo se para em pé"],
+        &["Pedindo ajuda aos universitários", "Chamando reforço", "Pegando ferramenta emprestada"],
+        &["Pegando a senha", "Na fila do pão", "Esperando a vez"],
+        &["Passando uma vassourada", "Arrumando a casa"],
+    ],
+    live: |time, tokens, speed| match (tokens, speed) {
+        (0, _) => format!("{time} · Esc para"),
+        (_, 0) => format!("{time} · {tokens} tokens · Esc para"),
+        _ => format!("{time} · {tokens} tokens, {speed}/s · Esc para"),
+    },
+    thought_for: |time| format!("Pensou por {time}"),
+    show_all: |n| format!("ver as {n} linhas"),
+    copied: "Copiado",
+    not_copied: "Não consegui usar a área de transferência. Segure Shift ao selecionar para copiar pelo terminal",
+    your_command: "Enter roda isto no seu computador, sem perguntar",
+    one_command: "Um comando por vez; Esc para o que está rodando",
+    call_cut: "longo demais, cortado no limite",
+    first_part: |n| format!("primeiras {n} linhas, vai continuar"),
+    find_thinking: "Quanto ele pensa antes de responder",
+    thinking_levels: [
+        ("Desligado", "mais rápido"),
+        ("Baixo", "uma pensada rápida"),
+        ("Médio", "mais lento"),
+        ("Alto", "o quanto quiser, o mais lento"),
+    ],
+    thinking_set: |level| format!("Pensamento: {level}"),
+    does_not_think: "Este modelo não pensa antes de responder, então não há o que escolher",
 
     stars: [
         "Espaço vazio",
@@ -916,6 +1077,7 @@ pub static SPANISH: Texts = Texts {
         ("Cerrar esta pestaña", "/cerrar"),
         ("Elegir el modelo", "/modelo"),
         ("Tamaño del contexto", "/contexto"),
+        ("Cuánto piensa", "/pensar"),
         ("Skills y MCP", "/extras"),
         ("Configuración", "/config"),
         ("Idioma", "/idioma"),
@@ -972,6 +1134,62 @@ pub static SPANISH: Texts = Texts {
         ("verify", ["Ejecutando las pruebas", "Pruebas del proyecto", "Pruebas del proyecto"]),
     ],
     see_changes: "ver cambios",
+
+    phrases: [
+        &[
+            "Preparando un cafecito",
+            "Dándole al coco",
+            "Rumiando la idea",
+            "Atando cabos",
+            "Mirando las musarañas",
+            "Consultándolo con la almohada",
+            "Hablando con el patito de goma",
+            "Rascándose la cabeza",
+        ],
+        &["Buscando las palabras", "Poniendo los puntos sobre las íes", "Pasando a limpio", "Hablando en cristiano"],
+        &[
+            "Tirando código",
+            "Manos a la obra",
+            "Cazando puntos y comas",
+            "Peleando con las llaves",
+            "Aporreando el teclado",
+            "Huyendo de la chapuza",
+        ],
+        &[
+            "Husmeando los archivos",
+            "Echando un vistazo",
+            "Buscando la aguja en el pajar",
+            "Abriendo cajones",
+            "Leyendo la letra pequeña",
+        ],
+        &["Dándole al botón rojo", "Cruzando los dedos", "Que sea lo que Dios quiera", "Echándolo a andar"],
+        &["Haciendo la prueba del nueve", "Buscándole las cosquillas", "Rezando por el verde", "Viendo si aguanta"],
+        &["Usando el comodín de la llamada", "Pidiendo refuerzos", "Pidiendo una herramienta prestada"],
+        &["Sacando número", "Haciendo cola", "Esperando el turno"],
+        &["Pasando la escoba", "Haciendo hueco"],
+    ],
+    live: |time, tokens, speed| match (tokens, speed) {
+        (0, _) => format!("{time} · Esc detiene"),
+        (_, 0) => format!("{time} · {tokens} tokens · Esc detiene"),
+        _ => format!("{time} · {tokens} tokens, {speed}/s · Esc detiene"),
+    },
+    thought_for: |time| format!("Pensó durante {time}"),
+    show_all: |n| format!("ver las {n} líneas"),
+    copied: "Copiado",
+    not_copied: "No pude usar el portapapeles. Mantén Shift al seleccionar para copiar con la terminal",
+    your_command: "Enter ejecuta esto en tu computadora, sin preguntar",
+    one_command: "Un comando a la vez; Esc detiene el que está en marcha",
+    call_cut: "demasiado largo, cortado en el límite",
+    first_part: |n| format!("primeras {n} líneas, sigue"),
+    find_thinking: "Cuánto piensa antes de responder",
+    thinking_levels: [
+        ("Apagado", "lo más rápido"),
+        ("Bajo", "una idea rápida"),
+        ("Medio", "más lento"),
+        ("Alto", "todo lo que quiera, lo más lento"),
+    ],
+    thinking_set: |level| format!("Pensamiento: {level}"),
+    does_not_think: "Este modelo no piensa antes de responder, así que no hay nada que elegir",
 
     stars: [
         "Espacio vacío",

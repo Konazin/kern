@@ -6,11 +6,15 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
+use kern_llm::{Dial, Thinking};
 use kern_tools::{Sandbox, ServerConfig, sandbox_available};
-use serde::Deserialize;
+use serde::de::Error;
+use serde::{Deserialize, Deserializer};
 
 use crate::language::t;
 
+/// File with the level of thinking chosen in the menu.
+const THINKING: &str = "thinking";
 const DEFAULT_URL: &str = "http://127.0.0.1:8080";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -19,8 +23,9 @@ pub struct Config {
     pub url: Option<String>,
     /// Output limit per reply, in tokens.
     pub max_output: Option<usize>,
-    pub thinking: Option<bool>,
-    /// Off leaves the mouse to the terminal, which then selects text without Shift.
+    /// How much the model thinks: a level, or just on and off.
+    pub thinking: Option<Level>,
+    /// Off leaves the mouse to the terminal, with its own way to select text.
     pub mouse: bool,
     /// Score from which a command runs without asking, up to 1000.
     pub score: Option<u16>,
@@ -31,6 +36,26 @@ pub struct Config {
     pub server: Server,
     /// Servers of tools, by name.
     pub mcp: BTreeMap<String, ServerConfig>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Level(pub Thinking);
+
+impl<'de> Deserialize<'de> for Level {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Switch(bool),
+            Name(String),
+        }
+        Ok(Self(match Written::deserialize(from)? {
+            Written::Switch(false) => Thinking::Off,
+            Written::Switch(true) => Thinking::Medium,
+            Written::Name(name) => Thinking::from_code(&name)
+                .ok_or_else(|| D::Error::custom(format!("thinking = \"{name}\": off, low, medium or high")))?,
+        }))
+    }
 }
 
 impl Default for Config {
@@ -75,6 +100,15 @@ impl Config {
         }
     }
 
+    /// What the agent needs to know, with the thinking chosen in the menu when the file says nothing.
+    pub fn agent(&self, data: &Path) -> kern_core::Config {
+        let mut settings = kern_core::Config::default();
+        settings.max_output = self.max_output.unwrap_or(settings.max_output);
+        let saved = || Thinking::from_code(&fs::read_to_string(data.join(THINKING)).ok()?);
+        settings.thinking = Dial::new(self.thinking.map(|level| level.0).or_else(saved).unwrap_or_default());
+        settings
+    }
+
     /// With a Qwen3.5 of 4B, no risky command of `bench/judge.py` went over 728.
     pub fn cut(&self) -> u16 {
         self.score.unwrap_or(850)
@@ -102,6 +136,10 @@ impl Config {
     }
 }
 
+pub fn save_thinking(data: &Path, level: Thinking) -> std::io::Result<()> {
+    fs::write(data.join(THINKING), level.code())
+}
+
 fn folders() -> Result<ProjectDirs, String> {
     ProjectDirs::from("", "", "kern").ok_or_else(|| t().no_home.into())
 }
@@ -118,4 +156,18 @@ pub fn skills_folder() -> Result<PathBuf, String> {
 /// Undo history and logs. Local on purpose: on Windows the roaming folder may be synchronised.
 pub fn data_folder() -> Result<PathBuf, String> {
     Ok(folders()?.data_local_dir().to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thinking_is_a_level_or_a_switch() {
+        let level = |text: &str| toml::from_str::<Config>(text).map(|config| config.thinking.map(|level| level.0));
+        assert_eq!(level("").unwrap(), None);
+        assert_eq!(level("thinking = false").unwrap(), Some(Thinking::Off));
+        assert_eq!(level("thinking = \"low\"").unwrap(), Some(Thinking::Low));
+        assert!(level("thinking = \"muito\"").unwrap_err().to_string().contains("off, low, medium or high"));
+    }
 }

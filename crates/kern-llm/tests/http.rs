@@ -5,11 +5,13 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kern_llm::{Backend, Cancel, Error, HttpBackend, Message, Request};
+use kern_llm::{Backend, Cancel, Error, HttpBackend, Message, Piece, Request, Thinking};
 
-fn read_request(stream: &TcpStream) -> String {
+/// The first line and the body.
+fn read_request(stream: &TcpStream) -> (String, String) {
     let mut reader = BufReader::new(stream);
-    let (mut length, mut line) = (0, String::new());
+    let (mut length, mut line, mut first) = (0, String::new(), String::new());
+    reader.read_line(&mut first).unwrap();
     while reader.read_line(&mut line).unwrap() > 2 {
         if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
             length = value.trim().parse().unwrap();
@@ -18,7 +20,7 @@ fn read_request(stream: &TcpStream) -> String {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    String::from_utf8(body).unwrap()
+    (first, String::from_utf8(body).unwrap())
 }
 
 /// Serves one streamed reply, waiting `pause` before each event.
@@ -26,8 +28,15 @@ fn serve(events: &'static [&'static str], pause: Duration) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        read_request(&stream);
+        let mut stream = loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (first, _) = read_request(&stream);
+            if first.starts_with("POST") {
+                break stream;
+            }
+            // The question about the chat template.
+            let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        };
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
             .unwrap();
         for event in events {
@@ -42,12 +51,12 @@ fn serve(events: &'static [&'static str], pause: Duration) -> String {
     url
 }
 
-fn ask(url: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<kern_llm::Turn, Error> {
+fn ask(url: &str, cancel: &Cancel, on_piece: &mut dyn FnMut(Piece)) -> Result<kern_llm::Turn, Error> {
     let messages = [Message::user("oi")];
     HttpBackend::new(url).chat(
-        &Request { messages: &messages, tools: &[], max_tokens: 64, thinking: Some(false), must_act: false },
+        &Request { messages: &messages, tools: &[], max_tokens: 64, thinking: Thinking::Off, must_act: false },
         cancel,
-        on_text,
+        on_piece,
     )
 }
 
@@ -66,8 +75,9 @@ fn assembles_text_tool_calls_and_usage() {
         Duration::ZERO,
     );
     let mut seen = Vec::new();
-    let turn = ask(&url, &Cancel::default(), &mut |text| seen.push(text.to_string())).unwrap();
-    assert_eq!(seen, ["Vou ", "ler."]);
+    let turn = ask(&url, &Cancel::default(), &mut |piece| seen.push(format!("{piece:?}"))).unwrap();
+    assert_eq!(seen[..2], [r#"Text("Vou ")"#, r#"Text("ler.")"#]);
+    assert_eq!(seen[3], r#"Call { index: 0, name: "read_file", arguments: "th\":\"x.py\"}" }"#);
     assert_eq!(turn.tool_calls[0].arguments.as_ref().unwrap()["path"], "x.py");
     assert_eq!((turn.usage.prompt, turn.usage.completion), (12, 7));
 }
@@ -137,7 +147,8 @@ fn a_connection_closed_between_requests_loses_nothing() {
     let backend = HttpBackend::new(&url);
     let messages = [Message::user("oi")];
     for _ in 0..2 {
-        let request = Request { messages: &messages, tools: &[], max_tokens: 8, thinking: None, must_act: false };
+        let request =
+            Request { messages: &messages, tools: &[], max_tokens: 8, thinking: Thinking::Off, must_act: false };
         backend.chat(&request, &Cancel::default(), &mut |_| {}).unwrap();
         thread::sleep(Duration::from_millis(100));
     }

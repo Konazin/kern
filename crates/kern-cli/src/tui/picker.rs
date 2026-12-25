@@ -16,6 +16,7 @@ pub enum Kind {
     Models,
     ModelFolder,
     Contexts,
+    Thinking,
     Extras,
 }
 
@@ -52,6 +53,7 @@ impl Picker {
             Kind::Models => t().find_model,
             Kind::ModelFolder => t().find_model_folder,
             Kind::Contexts => t().find_context,
+            Kind::Thinking => t().find_thinking,
             Kind::Extras => t().find_extra,
         }
     }

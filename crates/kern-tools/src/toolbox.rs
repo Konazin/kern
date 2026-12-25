@@ -50,6 +50,10 @@ pub enum Summary {
     TimedOut,
     ExitCode(i32),
     Interrupted,
+    /// Only the first lines of a file, because the model reached its limit.
+    FirstPart(usize),
+    /// The model reached its limit before the end of the call.
+    CutOff,
     /// Why it failed or was blocked, in English.
     Reason(String),
 }
@@ -81,6 +85,20 @@ impl ToolResult {
         Self { status: Status::Denied, text, summary: Summary::Plain, changed: None }
     }
 
+    /// For a call that did not arrive whole. Without the reason, the model would send the same one again.
+    fn cut_off(tool: &str, limit: u64) -> Self {
+        let advice = match tool {
+            "write_file" | "edit_file" => "Change the file with several small edit_file calls.",
+            _ => "Send a shorter call.",
+        };
+        let text = format!(
+            "Error: your reply reached {} and was cut before this call ended, so nothing was \
+             done. Do not send the same call again. {advice}",
+            limit_name(limit)
+        );
+        Self { status: Status::Failed, text, summary: Summary::CutOff, changed: None }
+    }
+
     pub fn failed(reason: String) -> Self {
         let summary = reason.lines().next().unwrap_or_default().chars().take(100).collect::<String>();
         Self {
@@ -90,6 +108,53 @@ impl ToolResult {
             changed: None,
         }
     }
+}
+
+/// The server does not say the size when Kern stops a reply that only repeats itself.
+fn limit_name(limit: u64) -> String {
+    if limit > 0 { format!("the limit of {limit} tokens") } else { "the limit".into() }
+}
+
+/// What comes after what is already in a file that is being written in parts. The model may start over, or repeat the
+/// lines that it was shown.
+fn joined(before: &str, more: &str) -> String {
+    let first = |text: &str| text.lines().find(|line| !line.trim().is_empty()).map(str::to_string);
+    if before.lines().count() > 1 && first(before) == first(more) {
+        return more.into();
+    }
+    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), more.lines().collect());
+    let after = |lines: usize| more.split_inclusive('\n').skip(lines).collect::<String>();
+    let repeated = (1..=old.len().min(new.len())).rev().find(|&size| old[old.len() - size..] == new[..size]);
+    if let Some(lines) = repeated {
+        return format!("{before}{}", after(lines));
+    }
+    // It may also write again something that is already there, in other words.
+    let names = |lines: &[&str]| -> Vec<(usize, String)> {
+        lines.iter().enumerate().filter_map(|(at, line)| Some((at, declared(line)?))).collect()
+    };
+    let outer = |line: &str| !line.starts_with(char::is_whitespace);
+    let again = names(&new).into_iter().find(|(at, _)| outer(new[*at]));
+    let Some((start, name)) = again else { return format!("{before}{more}") };
+    let Some(at) = old.iter().position(|line| outer(line) && declared(line).as_ref() == Some(&name)) else {
+        return format!("{before}{more}");
+    };
+    let (inside, more_inside) = (names(&old[at + 1..]), names(&new[start + 1..]));
+    if !inside.is_empty() && !more_inside.iter().any(|(_, name)| inside.iter().any(|(_, old)| old == name)) {
+        return format!("{before}{}", after(start + 1)); // the same class, with only the methods that were missing
+    }
+    let first_one = !old[..at].iter().any(|line| declared(line).is_some());
+    if first_one && start > 0 {
+        return more.into();
+    }
+    before.split_inclusive('\n').take(at).chain([more]).collect()
+}
+
+/// What a line of code declares, such as `class Stock`.
+fn declared(line: &str) -> Option<String> {
+    const KINDS: [&str; 9] = ["class", "def", "fn", "struct", "enum", "trait", "interface", "function", "func"];
+    let words: Vec<&str> = line.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+    let at = words.iter().take(4).position(|word| KINDS.contains(word))?;
+    Some(format!("{} {}", words[at], words.get(at + 1)?))
 }
 
 pub struct Toolbox {
@@ -106,6 +171,8 @@ pub struct Toolbox {
     fresh: RefCell<Option<Verification>>,
     /// The person approved the tests during this request, so they are not asked about after each edit.
     tests_approved: Cell<bool>,
+    /// A new file that only has its first part, because the reply with it was cut.
+    unfinished: Option<String>,
 }
 
 impl Toolbox {
@@ -123,6 +190,7 @@ impl Toolbox {
             sandbox: None,
             fresh: RefCell::default(),
             tests_approved: Cell::default(),
+            unfinished: None,
         })
     }
 
@@ -182,6 +250,7 @@ impl Toolbox {
     pub fn begin(&mut self, request: &str) {
         self.forget_tests();
         self.tests_approved.set(false);
+        self.unfinished = None;
         self.journal.begin(request);
     }
 
@@ -190,12 +259,61 @@ impl Toolbox {
             Ok(value) => value.clone(),
             Err(_) => {
                 return ToolResult::failed(
-                    "the arguments were not valid JSON, probably because the call was too long. Send a smaller edit"
+                    "the arguments were not valid JSON. Send the call again, with quotes and line breaks escaped"
                         .into(),
                 );
             }
         };
         self.dispatch(&call.name, &Arguments(&arguments), cancel).unwrap_or_else(ToolResult::failed)
+    }
+
+    /// Does what can be done with a call that was cut by the limit of a reply. Without a graphics card its text took
+    /// minutes, so the part of a new file that arrived is kept, and the model goes on from there.
+    pub fn run_cut(&mut self, call: &ToolCall, limit: u64) -> ToolResult {
+        let part = || {
+            // Some models write the path last, but only one file can be going on.
+            let path = call.text("path").or_else(|| self.unfinished.clone())?;
+            let (content, _) = call.partial("content")?;
+            let content = content[..content.rfind('\n')? + 1].to_string();
+            let file = self.workspace.writable(&path).ok()?;
+            let new = !file.exists() || self.unfinished.as_ref() == Some(&self.workspace.relative(&file));
+            (new && !content.trim().is_empty()).then_some((path, content))
+        };
+        let part = if call.name == "write_file" && self.access == Access::Full { part() } else { None };
+        let Some((path, content)) = part else { return ToolResult::cut_off(&call.name, limit) };
+        let result = self.write(&path, &content).unwrap_or_else(ToolResult::failed);
+        let Some(name) = result.changed.clone() else { return result };
+        let file = self.workspace.root().join(&name);
+        let written = std::fs::read_to_string(file).unwrap_or_default();
+        let lines: Vec<&str> = written.lines().collect();
+        let text = format!(
+            "Your reply reached {} in the middle of this file, so {name} has only its first {} lines. They end with:\n\
+             {}\n\nNow call write_file with the same path and only the lines that come after these. They will be added \
+             to the end.",
+            limit_name(limit),
+            lines.len(),
+            lines[lines.len().saturating_sub(4)..].join("\n")
+        );
+        self.unfinished = Some(name);
+        ToolResult { text, summary: Summary::FirstPart(lines.len()), ..result }
+    }
+
+    /// The file that still misses its end.
+    pub fn unfinished(&self) -> Option<&str> {
+        self.unfinished.as_deref()
+    }
+
+    fn write(&mut self, path: &str, content: &str) -> Result<ToolResult, String> {
+        let going_on = self.unfinished.is_some()
+            && self.unfinished == self.workspace.writable(path).ok().map(|file| self.workspace.relative(&file));
+        let result = self.change(path, |before| match before.filter(|_| going_on) {
+            Some(before) => Ok(joined(before, content)),
+            None => Ok(content.into()),
+        })?;
+        if going_on && result.status == Status::Done {
+            self.unfinished = None;
+        }
+        Ok(result)
     }
 
     fn dispatch(&mut self, name: &str, args: &Arguments, cancel: &Cancel) -> Result<ToolResult, String> {
@@ -227,14 +345,18 @@ impl Toolbox {
             "write_file" => {
                 let path = args.text("path")?;
                 let content = args.text("content")?.to_string();
-                self.change(path, |_| Ok(content))
+                self.write(path, &content)
             }
             "edit_file" => {
                 let (old, new) = (args.text("old_text")?.to_string(), args.text("new_text")?.to_string());
-                self.change(args.text("path")?, |original| {
+                let result = self.change(args.text("path")?, |original| {
                     let original = original.ok_or("the file does not exist; use write_file to create it")?;
                     files::replace_once(original, &old, &new)
-                })
+                })?;
+                if result.changed.is_some() && result.changed == self.unfinished {
+                    self.unfinished = None; // it is going on in its own way
+                }
+                Ok(result)
             }
             "run_command" => self.command(args.text("command")?, cancel),
             "git_commit" if self.git => {
@@ -545,5 +667,35 @@ impl Arguments<'_> {
             .iter()
             .map(|v| v.as_str().map(String::from).ok_or_else(|| format!("'{key}' must be a list of texts")))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_part_goes_after_the_first_without_repeating_it() {
+        let before = "import json\n\ndef a():\n    pass\n";
+        assert_eq!(joined(before, "def b():\n"), format!("{before}def b():\n"));
+        assert_eq!(joined(before, "def a():\n    pass\ndef b():\n"), format!("{before}def b():\n"));
+        // It wrote everything again, from the start.
+        let whole = "import json\n\ndef a():\n    pass\n\ndef b():\n    pass\n";
+        assert_eq!(joined(before, whole), whole);
+    }
+
+    #[test]
+    fn a_part_that_starts_over_in_other_words_leaves_no_second_copy() {
+        let before = "import json\n\nclass Stock:\n    def add(self):\n        pass\n";
+        let again = "from json import dumps\n\nclass Stock(object):\n    def add(self):\n        self.n += 1\n";
+        assert_eq!(joined(before, again), again);
+        let without_imports = "class Stock(object):\n    def add(self):\n        self.n += 1\n";
+        assert_eq!(joined(before, without_imports), format!("import json\n\n{without_imports}"));
+        // The class is only there to say where the next methods go.
+        let methods = "class Stock:\n    def total(self):\n        return 0\n";
+        assert_eq!(joined(before, methods), format!("{before}    def total(self):\n        return 0\n"));
+        let two = "def a():\n    pass\n\ndef b():\n    x = 1\n";
+        let second = "def b():\n    x = 2\n    return x\n";
+        assert_eq!(joined(two, second), format!("def a():\n    pass\n\n{second}"));
     }
 }

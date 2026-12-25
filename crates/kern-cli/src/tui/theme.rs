@@ -8,6 +8,8 @@ const fn rgb(hex: u32) -> Color {
 pub const BG: Color = rgb(0x050304);
 pub const PANEL: Color = rgb(0x1a1015);
 pub const RAISED: Color = rgb(0x301a24);
+/// Behind what the mouse selected.
+pub const SELECTED: Color = rgb(0x7a2d52);
 pub const LINE: Color = rgb(0x593343);
 pub const TEXT: Color = rgb(0xffffff);
 pub const MUTED: Color = rgb(0xbda5af);

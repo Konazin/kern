@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod art;
+mod clipboard;
 mod editor;
 pub mod picker;
 pub mod star;
@@ -19,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, io, panic};
 
-use kern_llm::{Backend, Cancel, Error, HttpBackend, LocalServer, Request, ServerOptions, Turn};
+use kern_llm::{Abilities, Backend, Cancel, Error, HttpBackend, LocalServer, Piece, Request, ServerOptions, Turn};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::cursor::Hide;
 use ratatui::crossterm::event::{
@@ -29,6 +30,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 
+use self::clipboard::Copier;
 pub use self::tabs::Shared;
 use self::tabs::{MakeSandbox, Tabs};
 use crate::config::{self, Config};
@@ -54,9 +56,7 @@ pub fn open(project: &Path, config: &Config) -> Result<ExitCode, String> {
 /// Everything that the tabs need to work with a real model.
 pub fn shared(config: &Config) -> Result<Shared, String> {
     let data = config::data_folder()?;
-    let mut settings = kern_core::Config::default();
-    settings.max_output = config.max_output.unwrap_or(settings.max_output);
-    settings.thinking = config.thinking.or(settings.thinking);
+    let settings = config.agent(&data);
     let (models, file) = (Arc::new(Models::new(config, &data)), config::file()?);
     let described = models.clone();
     let held = config.sandbox_state();
@@ -76,6 +76,14 @@ pub fn shared(config: &Config) -> Result<Shared, String> {
         prepare: Arc::new(move |cancel| lazy.prepare(cancel)),
         data,
     })
+}
+
+/// How long something took, to be read at a glance.
+pub fn clock_time(time: Duration) -> String {
+    match time.as_secs().max(1) {
+        seconds @ ..60 => format!("{seconds}s"),
+        seconds => format!("{}min{:02}s", seconds / 60, seconds % 60),
+    }
 }
 
 pub fn sandbox(config: &Config, data: &Path) -> MakeSandbox {
@@ -135,6 +143,7 @@ fn watch(terminal: &mut DefaultTerminal, tabs: &mut Tabs) -> io::Result<()> {
     let mut clock = Clock::default();
     let mut drawn: Option<Instant> = None;
     let mut changed = true;
+    let mut copier = Copier::default();
     while !tabs.app().quit {
         changed |= tabs.receive();
         let since = drawn.map_or(FRAME, |drawn| drawn.elapsed());
@@ -157,6 +166,11 @@ fn watch(terminal: &mut DefaultTerminal, tabs: &mut Tabs) -> io::Result<()> {
             execute!(stdout(), EndSynchronizedUpdate)?;
             changed = false;
         }
+        if let Some(text) = tabs.app().copied.take().filter(|text| !text.trim().is_empty()) {
+            let copied = copier.copy(&text);
+            tabs.app().tell(if copied { t().copied } else { t().not_copied });
+            changed = true;
+        }
         // Everything already typed is handled before drawing again, or a paste would crawl.
         let mut wait = TICK;
         while !tabs.app().quit && event::poll(wait)? {
@@ -170,7 +184,7 @@ fn watch(terminal: &mut DefaultTerminal, tabs: &mut Tabs) -> io::Result<()> {
                     changed |= useful;
                     wait = Duration::ZERO;
                     // What is on the screen must match before the next click.
-                    if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                    if matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) {
                         break;
                     }
                     continue;
@@ -223,8 +237,8 @@ impl LazyModel {
 }
 
 impl Backend for LazyModel {
-    fn chat(&self, request: &Request, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error> {
-        self.backend().chat(request, cancel, on_text)
+    fn chat(&self, request: &Request, cancel: &Cancel, on_piece: &mut dyn FnMut(Piece)) -> Result<Turn, Error> {
+        self.backend().chat(request, cancel, on_piece)
     }
 
     fn yes_or_no(&self, messages: &[kern_llm::Message], cancel: &Cancel) -> Option<f64> {
@@ -241,5 +255,10 @@ impl Backend for LazyModel {
 
     fn model_name(&self) -> Option<String> {
         self.backend().model_name()
+    }
+
+    /// Asked while nothing is running too, so a new look each time: the person may have changed the model.
+    fn abilities(&self) -> Option<Abilities> {
+        HttpBackend::new(self.backend().url()).abilities()
     }
 }

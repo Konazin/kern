@@ -23,6 +23,8 @@ pub struct Texts {
     pub help: &'static str,
     pub long: &'static str,
     pub slow: &'static str,
+    /// What the model would think, when thinking is on.
+    pub thought: &'static str,
     pub still_failing: &'static str,
     pub understood: fn(&str) -> String,
     pub refused: &'static str,
@@ -68,7 +70,7 @@ There is no AI here, only ready answers. Everything else is real, on a made-up p
 - `slow` keeps thinking, to try Esc and the queue
 - `error` pretends the model went down
 
-Commands are on the `/` key. The mouse works too: scroll, open changes and click the buttons.
+Commands are on the `/` key, and `/effort` makes the demo think. A message that starts with `!`, like `!git log`, runs for real in the made-up project. The mouse scrolls, opens changes, clicks and selects text, which is copied as soon as you let go.
 
 The `+` at the top opens another project in a tab. There is one for each state of the star of git.",
     long: "\
@@ -98,6 +100,7 @@ def total(items):
 
 That is all. The text ends here.",
     slow: "I thought hard and the answer is: hi.",
+    thought: "The person wants something simple. I should look at the project first, and only then decide what to change. ",
     still_failing: "The tests still fail, as you can see above. With AI I would try again.",
     understood: |reason| format!("Got it: \"{reason}\". With AI I would redo it your way; here I stop."),
     refused: "All right, I did not touch anything.",
@@ -143,7 +146,7 @@ Aqui não tem IA, só respostas prontas. O resto é de verdade, num projeto de m
 - `demora` fica pensando, para testar o Esc e a fila
 - `erro` finge que o modelo caiu
 
-Os comandos ficam na tecla `/`. O mouse também funciona: rola, abre as mudanças e clica nos botões.
+Os comandos ficam na tecla `/`, e `/pensar` faz a demo pensar. Mensagem que começa com `!`, como `!git log`, roda de verdade no projeto de mentira. O mouse rola, abre as mudanças, clica e seleciona texto, que é copiado assim que você solta.
 
 O `+` lá em cima abre outro projeto em uma aba. Tem um para cada estado da estrela do git.",
     long: "\
@@ -173,6 +176,7 @@ def total(items):
 
 É isso. O texto acaba aqui.",
     slow: "Pensei bastante e a resposta é: oi.",
+    thought: "A pessoa quer uma coisa simples. É melhor eu olhar o projeto primeiro, e só depois decidir o que mudar. ",
     still_failing: "Os testes ainda falham, como dá para ver aqui em cima. Com IA eu tentaria de novo.",
     understood: |reason| format!("Entendi: \"{reason}\". Com IA eu refaria do seu jeito; aqui eu paro."),
     refused: "Beleza, não mexi em nada.",
@@ -218,7 +222,7 @@ Aquí no hay IA, solo respuestas preparadas. Lo demás es real, en un proyecto d
 - `tarda` se queda pensando, para probar Esc y la cola
 - `error` finge que el modelo se cayó
 
-Los comandos están en la tecla `/`. El ratón también funciona: desplaza, abre los cambios y pulsa los botones.
+Los comandos están en la tecla `/`, y `/pensar` hace pensar a la demo. Un mensaje que empieza con `!`, como `!git log`, se ejecuta de verdad en el proyecto inventado. El ratón desplaza, abre los cambios, pulsa y selecciona texto, que se copia en cuanto lo sueltas.
 
 El `+` de arriba abre otro proyecto en una pestaña. Hay uno para cada estado de la estrella de git.",
     long: "\
@@ -248,6 +252,7 @@ def total(items):
 
 Eso es todo. El texto acaba aquí.",
     slow: "Lo pensé mucho y la respuesta es: hola.",
+    thought: "La persona quiere algo sencillo. Mejor miro primero el proyecto, y solo después decido qué cambiar. ",
     still_failing: "Las pruebas siguen fallando, como se ve aquí arriba. Con IA lo intentaría de nuevo.",
     understood: |reason| format!("Entendido: \"{reason}\". Con IA lo reharía a tu manera; aquí me detengo."),
     refused: "De acuerdo, no toqué nada.",

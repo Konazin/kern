@@ -44,6 +44,132 @@ impl ThinkFilter {
     }
 }
 
+/// Reads the texts of a JSON object while it is still arriving, so a file can be seen as it is written.
+#[derive(Default)]
+pub struct Fields {
+    at: At,
+    key: String,
+    /// What came after a backslash, while the escape is not complete.
+    escape: Option<String>,
+    /// First half of a letter that JSON writes in two.
+    half: Option<u16>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum At {
+    #[default]
+    Between,
+    Key,
+    Value,
+    Text,
+    /// A number, a list or an object inside, which are only skipped.
+    Other {
+        depth: usize,
+        quoted: bool,
+        escaped: bool,
+    },
+}
+
+impl Fields {
+    /// `on_text` receives the key, more of its text, and whether the text ended.
+    pub fn feed(&mut self, part: &str, on_text: &mut dyn FnMut(&str, &str, bool)) {
+        let mut text = String::new();
+        for letter in part.chars() {
+            match self.at {
+                At::Between => {
+                    if letter == '"' {
+                        self.key.clear();
+                        self.at = At::Key;
+                    }
+                }
+                At::Key | At::Text => {
+                    let ended = letter == '"' && self.escape.is_none();
+                    let read = if ended { None } else { self.letter(letter) };
+                    if let At::Key = self.at {
+                        self.key.extend(read);
+                        if ended {
+                            self.at = At::Value;
+                        }
+                        continue;
+                    }
+                    text.extend(read);
+                    if ended {
+                        on_text(&self.key, &std::mem::take(&mut text), true);
+                        self.at = At::Between;
+                    }
+                }
+                At::Value => match letter {
+                    '"' => self.at = At::Text,
+                    '{' | '[' => self.at = At::Other { depth: 1, quoted: false, escaped: false },
+                    letter if letter == ':' || letter.is_whitespace() => {}
+                    _ => self.at = At::Other { depth: 0, quoted: false, escaped: false },
+                },
+                At::Other { depth, quoted: true, escaped } => {
+                    let quoted = escaped || letter != '"';
+                    self.at = At::Other { depth, quoted, escaped: !escaped && letter == '\\' };
+                }
+                At::Other { depth, .. } => {
+                    let depth = match letter {
+                        '{' | '[' => depth + 1,
+                        '}' | ']' => depth.saturating_sub(1),
+                        _ => depth,
+                    };
+                    let ended = depth == 0 && matches!(letter, ',' | '}' | ']');
+                    self.at =
+                        if ended { At::Between } else { At::Other { depth, quoted: letter == '"', escaped: false } };
+                }
+            }
+        }
+        if !text.is_empty() {
+            on_text(&self.key, &text, false);
+        }
+    }
+
+    /// The letter that is ready after this one, if any.
+    fn letter(&mut self, letter: char) -> Option<char> {
+        let Some(mut escape) = self.escape.take() else {
+            if letter == '\\' {
+                self.escape = Some(String::new());
+                return None;
+            }
+            return Some(letter);
+        };
+        if escape.is_empty() && letter != 'u' {
+            return Some(match letter {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                other => other,
+            });
+        }
+        escape.push(letter);
+        if escape.len() < 5 {
+            self.escape = Some(escape);
+            return None;
+        }
+        let code = u16::from_str_radix(&escape[1..], 16).ok()?;
+        if (0xd800..0xdc00).contains(&code) {
+            self.half = Some(code);
+            return None;
+        }
+        char::decode_utf16(self.half.take().into_iter().chain([code])).next()?.ok()
+    }
+}
+
+/// Longest repeated part that counts as going round in circles, and how much of it must be there.
+const LONGEST_ROUND: usize = 400;
+const ROUNDS: usize = 4000;
+
+/// Whether a text ends by repeating the same thing over and over. Small models do that until something stops them.
+pub(crate) fn goes_round(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let Some(start) = bytes.len().checked_sub(ROUNDS) else { return false };
+    let end = &bytes[start..];
+    (1..=LONGEST_ROUND).any(|size| end[size..] == end[..ROUNDS - size])
+}
+
 static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<tool_call>\s*(.*?)\s*</tool_call>").unwrap());
 static FUNCTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<function=([\w.-]+)>(.*?)</function>").unwrap());
 static PARAMETER: LazyLock<Regex> =
@@ -94,7 +220,7 @@ pub fn estimate_tokens(messages: &[Message], tools: &[Value]) -> usize {
             } else {
                 pieces(&serde_json::to_string(&message.tool_calls).unwrap_or_default())
             };
-            (pieces(&message.content) + calls) as f64 + 3.8
+            (pieces(&message.content) + pieces(&message.reasoning_content) + calls) as f64 + 3.8
         })
         .sum();
     if !tools.is_empty() {
@@ -130,6 +256,42 @@ mod tests {
         assert_eq!(calls[1].name, "edit_file");
         assert_eq!(calls[1].arguments.as_ref().unwrap()["new_text"], "    x = 1");
         assert!(tool_calls_from_text("texto <tool_call>isto não é json</tool_call>").is_none());
+    }
+
+    #[test]
+    fn texts_are_read_before_the_json_ends() {
+        let json =
+            r#"{"path": "a \"b\".py", "n": [1, {"x": "}\\"}], "line": 3, "content": "é\n\t\u00e7\ud83d\ude00 fim"}"#;
+        // Whatever the size of the pieces, the result is the same.
+        for size in [1, 3, 7, 500] {
+            let (mut fields, mut read) = (Fields::default(), Vec::<(String, String, bool)>::new());
+            let letters: Vec<char> = json.chars().collect();
+            for part in letters.chunks(size) {
+                fields.feed(&part.iter().collect::<String>(), &mut |key, text, ended| match read.last_mut() {
+                    Some(last) if last.0 == key => {
+                        last.1 += text;
+                        last.2 = ended;
+                    }
+                    _ => read.push((key.into(), text.into(), ended)),
+                });
+            }
+            let expected = [("path", "a \"b\".py"), ("content", "é\n\tç😀 fim")];
+            assert_eq!(read, expected.map(|(key, text)| (key.to_string(), text.to_string(), true)), "{size}");
+        }
+    }
+
+    #[test]
+    fn a_cut_call_still_tells_its_file() {
+        let call = ToolCall::parse("1", "write_file", r#"{"path": "src/a.java", "content": "package com"#);
+        assert_eq!((call.text("path").as_deref(), call.text("content")), (Some("src/a.java"), None));
+    }
+
+    #[test]
+    fn only_endless_repetition_counts_as_going_round() {
+        assert!(goes_round(&"não sei, ".repeat(600)));
+        assert!(!goes_round(&"ab".repeat(400)));
+        let table: String = (0..900).map(|n| format!("    ({n}, \"item\"),\n")).collect();
+        assert!(!goes_round(&table));
     }
 
     #[test]

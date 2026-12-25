@@ -1,11 +1,14 @@
 //! One request at a time: ask the model, run the tools it calls, check the result, answer.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-use kern_llm::{Backend, Cancel, Message, Request, Role, ToolCall, Turn, estimate_tokens, tool_calls_from_text};
+use kern_llm::{
+    Backend, Cancel, Dial, Fields, Message, Piece, Request, Role, Thinking, ToolCall, Turn, estimate_tokens,
+    tool_calls_from_text,
+};
 use kern_tools::{Access, Status, ToolResult, Toolbox, Verification};
 use regex::Regex;
 use serde_json::Value;
@@ -42,6 +45,8 @@ const REFUSALS: usize = 4;
 const FIX_ATTEMPTS: usize = 2;
 /// Kept free for differences between our count and the server's.
 const MARGIN: usize = 128;
+/// Room that a reply always has. When there is more, it may use more, up to `Config::max_output`.
+const LEAST_OUTPUT: usize = 2048;
 /// Share of the window that the names of skills and outside tools may take. A small model gets worse as the list grows.
 const EXTRAS_PERCENT: usize = 10;
 const LETTERS_PER_TOKEN: usize = 3;
@@ -50,15 +55,16 @@ const DEFAULT_WINDOW: usize = 4096;
 #[derive(Clone, Debug)]
 pub struct Config {
     pub prompt: String,
+    /// Longest reply, in tokens.
     pub max_output: usize,
     /// Off by default: in ZeroCoding's study, Qwen 3.5 9B solved 42 of 45 tasks without it and 27 with it.
-    pub thinking: Option<bool>,
+    pub thinking: Dial,
     pub max_rounds: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { prompt: DEFAULT_PROMPT.into(), max_output: 2048, thinking: Some(false), max_rounds: 40 }
+        Self { prompt: DEFAULT_PROMPT.into(), max_output: 8192, thinking: Dial::default(), max_rounds: 40 }
     }
 }
 
@@ -252,8 +258,9 @@ impl Agent {
             listen(Event::ExtraFailed { name, error });
         }
         let schemas = self.schemas();
-        let mut thinking = self.config.thinking;
+        let mut thinking = self.config.thinking.get();
         let (mut empty, mut unchecked, mut refusals, mut circles) = (0, false, 0, Circles::default());
+        let mut told_unfinished = false;
         let (mut acted, mut told_same, mut told_claim, mut must_act) = (false, false, false, false);
         loop {
             let mut turn = self.next_turn(&system, current, &schemas, thinking, must_act, cancel, listen)?;
@@ -271,19 +278,28 @@ impl Agent {
                 if empty > 2 {
                     return Err(Error::Empty { cut_off: turn.cut_off() });
                 }
-                thinking = Some(false);
+                thinking = Thinking::Off;
                 budget::shorten_old_results(current);
                 continue;
             }
             empty = 0;
 
             if turn.tool_calls.is_empty() {
+                if let Some(file) = self.tools.unfinished().filter(|_| !told_unfinished) {
+                    told_unfinished = true;
+                    let more = format!(
+                        "[{file} still misses its end. Call write_file with the same path and only the lines that \
+                         come after what is already there. If it is already complete, just answer.]"
+                    );
+                    self.answer_again(turn, &more, current, listen);
+                    continue;
+                }
                 if unchecked && self.report.stats.verify_failures <= FIX_ATTEMPTS {
                     unchecked = false;
                     if let Some(failure) = self.verify(cancel, listen)?
                         && self.report.stats.verify_failures <= FIX_ATTEMPTS
                     {
-                        current.push(Message::assistant(turn.content, &[]));
+                        current.push(Message::assistant(turn.content, &[]).thought(turn.reasoning));
                         current.push(Message::user(failure));
                         continue;
                     }
@@ -324,12 +340,17 @@ impl Agent {
             }
 
             self.report.stats.tool_rounds += 1;
-            current.push(Message::assistant(turn.content, &turn.tool_calls));
+            let cut = turn.cut_off();
+            if cut && turn.reasoning.len() > turn.content.len() + calls_size(&turn.tool_calls) {
+                thinking = thinking.less(); // it spent the reply thinking
+            }
+            current.push(Message::assistant(turn.content, &turn.tool_calls).thought(turn.reasoning));
             for call in &turn.tool_calls {
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
-                let mut done = self.run_tool(call, cancel, listen);
+                let limit = (cut && call.arguments.is_err()).then_some(turn.usage.completion);
+                let mut done = self.run_tool(call, limit, cancel, listen);
                 unchecked |= done.changed;
                 acted |= done.status == Status::Done && acts(&call.name);
                 refusals = if done.status == Status::Denied { refusals + 1 } else { 0 };
@@ -396,7 +417,7 @@ impl Agent {
                     and what you would try next.";
         current.push(Message::user(request));
         // The tools stay in the request: without them the server would have to read the whole prompt again.
-        let text = match self.next_turn(system, current, schemas, Some(false), false, cancel, listen) {
+        let text = match self.next_turn(system, current, schemas, Thinking::Off, false, cancel, listen) {
             Ok(turn) => turn.content.trim().to_string(),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             // The work is already done, so a failure here only costs the explanation.
@@ -420,7 +441,7 @@ impl Agent {
         system: &str,
         current: &mut Vec<Message>,
         schemas: &[Value],
-        thinking: Option<bool>,
+        thinking: Thinking,
         must_act: bool,
         cancel: &Cancel,
         listen: Listener,
@@ -428,8 +449,8 @@ impl Agent {
         let backend = Arc::clone(&self.backend);
         let window = backend.context_window().unwrap_or(DEFAULT_WINDOW);
         // On a small window the project's code needs the room more than the answer does.
-        let max_output = self.config.max_output.min(window / 4);
-        let budget = window.saturating_sub(max_output + MARGIN);
+        let reserved = self.config.max_output.min(LEAST_OUTPUT).min(window / 4);
+        let budget = window.saturating_sub(reserved + MARGIN);
         let count = |messages: &[Message]| {
             backend.count_prompt(messages, schemas).unwrap_or_else(|| estimate_tokens(messages, schemas) * 11 / 10)
         };
@@ -438,8 +459,9 @@ impl Agent {
         if let Some(before) = fitted.before {
             listen(Event::Compacted { before, after: fitted.tokens });
         }
-        let request =
-            Request { messages: &fitted.messages, tools: schemas, max_tokens: max_output as u32, thinking, must_act };
+        let free = window.saturating_sub(fitted.tokens + MARGIN);
+        let max_tokens = free.min(self.config.max_output).max(reserved) as u32;
+        let request = Request { messages: &fitted.messages, tools: schemas, max_tokens, thinking, must_act };
         let mut retried = false;
         loop {
             if cancel.is_cancelled() {
@@ -448,9 +470,24 @@ impl Agent {
             listen(Event::Thinking { context_used: fitted.tokens, context_window: window });
             self.report.stats.llm_calls += 1;
             let mut streamed = false;
-            let result = backend.chat(&request, cancel, &mut |text| {
-                streamed = true;
-                listen(Event::Text(text.to_string()));
+            let mut calls: BTreeMap<usize, Fields> = BTreeMap::new();
+            let result = backend.chat(&request, cancel, &mut |piece| match piece {
+                Piece::Text(text) => {
+                    streamed = true;
+                    listen(Event::Text(text.to_string()));
+                }
+                Piece::Thought(text) => listen(Event::Thought(text.to_string())),
+                Piece::Call { index: call, name, arguments } => {
+                    let mut draft = |field: &str, text: &str| {
+                        let (name, field, text) = (name.to_string(), field.to_string(), text.to_string());
+                        listen(Event::Drafting { call, name, field, text });
+                    };
+                    let fields = calls.entry(call).or_insert_with(|| {
+                        draft("", "");
+                        Fields::default()
+                    });
+                    fields.feed(arguments, &mut |field, text, _| draft(field, text));
+                }
             });
             match result {
                 Ok(turn) => {
@@ -470,12 +507,16 @@ impl Agent {
         }
     }
 
-    fn run_tool(&mut self, call: &ToolCall, cancel: &Cancel, listen: Listener) -> Done {
+    /// `cut` is the size of a reply that ended before this call did.
+    fn run_tool(&mut self, call: &ToolCall, cut: Option<u64>, cancel: &Cancel, listen: Listener) -> Done {
         let target = target(call);
         listen(Event::ToolStarted { name: call.name.clone(), target: target.clone() });
         let started = Instant::now();
-        let result =
-            if copied_a_cut_text(call) { ToolResult::failed(COPIED.into()) } else { self.tools.run(call, cancel) };
+        let result = match cut {
+            Some(limit) => self.tools.run_cut(call, limit),
+            None if copied_a_cut_text(call) => ToolResult::failed(COPIED.into()),
+            None => self.tools.run(call, cancel),
+        };
         let stats = &mut self.report.stats;
         stats.tool_calls += 1;
         match result.status {
@@ -528,6 +569,11 @@ impl Agent {
     }
 }
 
+/// Letters that the model wrote in its calls.
+fn calls_size(calls: &[ToolCall]) -> usize {
+    calls.iter().map(|call| call.arguments.as_ref().map_or_else(String::len, |all| all.to_string().len())).sum()
+}
+
 fn acts(tool: &str) -> bool {
     !LOOKING.contains(&tool)
 }
@@ -540,8 +586,6 @@ fn copied_a_cut_text(call: &ToolCall) -> bool {
 
 /// Short description of what a call touches.
 fn target(call: &ToolCall) -> String {
-    let Ok(arguments) = &call.arguments else { return String::new() };
-    let text = |key: &str| arguments.get(key).and_then(Value::as_str);
-    let value = ["command", "pattern", "path", "action", "message", "name"].iter().find_map(|key| text(key));
-    one_line(value.unwrap_or_default(), 90)
+    let value = ["command", "pattern", "path", "action", "message", "name"].iter().find_map(|key| call.text(key));
+    one_line(&value.unwrap_or_default(), 90)
 }

@@ -1,6 +1,8 @@
 //! Turns the conversation into what the window draws.
 
-use kern_cli::tui::app::{Block, Entry, StepState, step_name};
+use kern_cli::language::t;
+use kern_cli::tui::app::{Block, Entry, SHORT_OUTPUT, StepState, step_name};
+use kern_cli::tui::clock_time;
 use slint::{Color, StyledText};
 
 use crate::{DiffLine, Piece, PieceKind};
@@ -92,6 +94,25 @@ fn piece(kind: PieceKind, text: &str) -> Piece {
     Piece { kind, text: text.into(), color: PINK, ..Piece::default() }
 }
 
+/// Lines of a file or of a thought that are seen while the model writes them.
+const LIVE_LINES: usize = 12;
+const THOUGHT_LETTERS: usize = 280;
+
+fn color(state: StepState) -> Color {
+    match state {
+        StepState::Drafting | StepState::Running => PINK,
+        StepState::Done => GREEN,
+        StepState::Denied => YELLOW,
+        StepState::Failed => RED,
+    }
+}
+
+/// The end of a text, in whole lines.
+fn tail(text: &str, most: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(most)..].join("\n")
+}
+
 /// The pieces of one entry.
 pub fn of(entry: &Entry) -> Vec<Piece> {
     match &entry.block {
@@ -103,18 +124,40 @@ pub fn of(entry: &Entry) -> Vec<Piece> {
                 Part::Code(code) => piece(PieceKind::Code, &code),
             })
             .collect(),
-        Block::Step { name, target, state, summary, diff } => vec![Piece {
-            target: target.into(),
-            result: summary.into(),
-            color: match state {
-                StepState::Running => PINK,
-                StepState::Done => GREEN,
-                StepState::Denied => YELLOW,
-                StepState::Failed => RED,
-            },
-            changes: diff.is_some(),
-            ..piece(PieceKind::Step, &step_name(name, *state))
-        }],
+        Block::Thought { text, took: None, .. } => {
+            let skipped = text.chars().count().saturating_sub(THOUGHT_LETTERS);
+            let text: String = text.chars().skip(skipped).collect();
+            vec![piece(PieceKind::Note, text.trim())]
+        }
+        Block::Thought { text, took: Some(took), .. } => {
+            let title = Piece { changes: true, ..piece(PieceKind::Step, &(t().thought_for)(&clock_time(*took))) };
+            let text = entry.open.then(|| piece(PieceKind::Note, text.trim()));
+            [title].into_iter().chain(text).collect()
+        }
+        Block::Shell { command, output, state, summary } => {
+            let long = output.lines().count() > SHORT_OUTPUT;
+            let title = Piece {
+                target: command.into(),
+                result: summary.into(),
+                color: color(*state),
+                changes: long,
+                ..piece(PieceKind::Step, "!")
+            };
+            let shown = if long && !entry.open { tail(output, SHORT_OUTPUT) } else { output.clone() };
+            let output = (!shown.is_empty()).then(|| piece(PieceKind::Code, &shown));
+            [title].into_iter().chain(output).collect()
+        }
+        Block::Step { name, target, state, summary, diff, draft } => {
+            let step = Piece {
+                target: target.into(),
+                result: summary.into(),
+                color: color(*state),
+                changes: diff.is_some(),
+                ..piece(PieceKind::Step, &step_name(name, *state))
+            };
+            let written = draft.as_ref().map(|draft| tail(&draft.new, LIVE_LINES)).filter(|text| !text.is_empty());
+            [step].into_iter().chain(written.map(|text| piece(PieceKind::Code, &text))).collect()
+        }
         Block::Note(text) => vec![piece(PieceKind::Note, text)],
         Block::Error(text) => vec![piece(PieceKind::Error, text)],
     }

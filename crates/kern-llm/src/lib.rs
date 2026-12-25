@@ -6,6 +6,7 @@ mod http;
 mod machine;
 mod server;
 mod text;
+mod thinking;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -19,7 +20,8 @@ pub use gguf::ModelFile;
 pub use http::HttpBackend;
 pub use machine::{Card, Machine, Place, Plan};
 pub use server::{LocalServer, ServerOptions};
-pub use text::{estimate_tokens, tool_calls_from_text};
+pub use text::{Fields, estimate_tokens, tool_calls_from_text};
+pub use thinking::{Abilities, Dial, Thinking};
 
 /// Shared stop flag, checked while waiting for tokens and between tool calls.
 #[derive(Clone, Default, Debug)]
@@ -48,6 +50,9 @@ pub enum Role {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// What the model thought before this message. It goes back while the request is not finished.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning_content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<WireCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,7 +63,14 @@ pub struct Message {
 
 impl Message {
     fn new(role: Role, content: impl Into<String>) -> Self {
-        Self { role, content: content.into(), tool_calls: Vec::new(), tool_call_id: None, name: None }
+        Self {
+            role,
+            content: content.into(),
+            reasoning_content: String::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
     }
 
     pub fn system(content: impl Into<String>) -> Self {
@@ -71,6 +83,10 @@ impl Message {
 
     pub fn assistant(content: impl Into<String>, calls: &[ToolCall]) -> Self {
         Self { tool_calls: calls.iter().map(WireCall::from).collect(), ..Self::new(Role::Assistant, content) }
+    }
+
+    pub fn thought(self, reasoning: impl Into<String>) -> Self {
+        Self { reasoning_content: reasoning.into(), ..self }
     }
 
     pub fn tool(call: &ToolCall, content: impl Into<String>) -> Self {
@@ -122,6 +138,28 @@ impl ToolCall {
         };
         Self { id: id.into(), name: name.into(), arguments }
     }
+
+    /// One text among the arguments, even when the call was cut after it.
+    pub fn text(&self, key: &str) -> Option<String> {
+        self.partial(key).and_then(|(text, whole)| whole.then_some(text))
+    }
+
+    /// The same, but also with a text that was cut in the middle. Says whether it is whole.
+    pub fn partial(&self, key: &str) -> Option<(String, bool)> {
+        let raw = match &self.arguments {
+            Ok(arguments) => return Some((arguments.get(key)?.as_str()?.into(), true)),
+            Err(raw) => raw,
+        };
+        let mut found: Option<(String, bool)> = None;
+        Fields::default().feed(raw, &mut |field, text, ended| {
+            if field == key {
+                let (all, whole) = found.get_or_insert_default();
+                *all += text;
+                *whole |= ended;
+            }
+        });
+        found
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,13 +189,26 @@ impl Turn {
     }
 }
 
+/// A part of a reply, as it arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Text(&'a str),
+    /// Private reasoning.
+    Thought(&'a str),
+    /// More of the arguments of a tool call, which are JSON. The name is whole from the start.
+    Call {
+        index: usize,
+        name: &'a str,
+        arguments: &'a str,
+    },
+}
+
 pub struct Request<'a> {
     pub messages: &'a [Message],
     /// JSON tool schemas; empty when the model should only talk.
     pub tools: &'a [Value],
     pub max_tokens: u32,
-    /// `None` leaves the choice to the model's chat template.
-    pub thinking: Option<bool>,
+    pub thinking: Thinking,
     /// The reply has to be a tool call.
     pub must_act: bool,
 }
@@ -202,8 +253,8 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub trait Backend: Send + Sync {
-    /// Ask for one reply. `on_text` receives visible text as it arrives, never private reasoning.
-    fn chat(&self, request: &Request, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error>;
+    /// Asks for one reply, which is also shown piece by piece as it arrives.
+    fn chat(&self, request: &Request, cancel: &Cancel, on_piece: &mut dyn FnMut(Piece)) -> Result<Turn, Error>;
 
     /// Asks a question on the side, without disturbing the conversation. Returns how likely "yes" is against "no",
     /// or `None` when the backend cannot tell or the model wants to say something else.
@@ -218,4 +269,9 @@ pub trait Backend: Send + Sync {
     fn context_window(&self) -> Option<usize>;
 
     fn model_name(&self) -> Option<String>;
+
+    /// How the model thinks, or `None` when the backend cannot tell.
+    fn abilities(&self) -> Option<Abilities> {
+        None
+    }
 }

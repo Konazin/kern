@@ -150,7 +150,13 @@ impl Tabs {
             extras: shared.extras.clone(),
             data: shared.data.clone(),
             models: shared.models.clone(),
-            look: watch_git(workspace.clone(), sender),
+            look: watch_git(workspace.clone(), sender.clone()),
+            news: sender,
+            thinking: shared.settings.thinking.clone(),
+            abilities: {
+                let model = shared.model.clone();
+                Arc::new(move || model.abilities())
+            },
         };
         let store = Store::open(&shared.data, &workspace);
         let app = App::new(info, workspace, store, rules, jobs);

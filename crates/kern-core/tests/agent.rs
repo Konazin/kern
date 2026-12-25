@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use kern_core::{Agent, Answer, Config, Error, Event, Exchange, Stop};
-use kern_llm::{Backend, Cancel, Message, Request, Role, ToolCall, Turn};
-use kern_tools::{Access, Approval, ExternalTool, Toolbox};
+use kern_llm::{Backend, Cancel, Dial, Message, Piece, Request, Role, Thinking, ToolCall, Turn};
+use kern_tools::{Access, Approval, ExternalTool, Summary, Toolbox};
 use serde_json::{Value, json};
 
 type Reply = Result<Turn, kern_llm::Error>;
@@ -18,18 +18,25 @@ struct Script {
     tools: Mutex<Vec<String>>,
     /// Whether each request demanded a tool call.
     must_act: Mutex<Vec<bool>>,
+    /// Largest reply that each request allowed, and how much thinking it asked for.
+    asked: Mutex<Vec<(u32, Thinking)>>,
     window: usize,
 }
 
 impl Backend for Script {
-    fn chat(&self, request: &Request, _: &Cancel, on_text: &mut dyn FnMut(&str)) -> Reply {
+    fn chat(&self, request: &Request, _: &Cancel, on_piece: &mut dyn FnMut(Piece)) -> Reply {
         self.seen.lock().unwrap().push(request.messages.to_vec());
         self.must_act.lock().unwrap().push(request.must_act);
+        self.asked.lock().unwrap().push((request.max_tokens, request.thinking));
         let name = |tool: &Value| tool["function"]["name"].as_str().unwrap().to_string();
         *self.tools.lock().unwrap() = request.tools.iter().map(name).collect();
         let turn = self.replies.lock().unwrap().remove(0)?;
+        for (index, call) in turn.tool_calls.iter().enumerate() {
+            let arguments = call.arguments.as_ref().map_or_else(String::clone, Value::to_string);
+            on_piece(Piece::Call { index, name: &call.name, arguments: &arguments });
+        }
         if !turn.content.is_empty() {
-            on_text(&turn.content);
+            on_piece(Piece::Text(&turn.content));
         }
         Ok(turn)
     }
@@ -70,6 +77,7 @@ struct Run {
     root: PathBuf,
     agent: Agent,
     script: Arc<Script>,
+    thinking: Dial,
     events: Vec<Event>,
 }
 
@@ -86,13 +94,16 @@ impl Run {
             seen: Mutex::default(),
             tools: Mutex::default(),
             must_act: Mutex::default(),
+            asked: Mutex::default(),
             window,
         });
         let tools =
             Toolbox::new(&root, Path::new(&base.path().join("data")), Access::Full, Arc::new(|_: &Approval| true))
                 .unwrap();
-        let agent = Agent::new(script.clone(), tools, Config::default());
-        Self { _base: base, root, agent, script, events: Vec::new() }
+        let config = Config::default();
+        let thinking = config.thinking.clone();
+        let agent = Agent::new(script.clone(), tools, config);
+        Self { _base: base, root, agent, script, thinking, events: Vec::new() }
     }
 
     fn ask(&mut self, text: &str) -> Result<Answer, Error> {
@@ -124,6 +135,63 @@ fn a_wrong_fix_is_caught_by_the_tests_and_corrected() {
     assert_eq!((report.stats.verify_runs, report.stats.verify_failures), (2, 1));
     assert!(report.verification.as_ref().unwrap().ok);
     assert_eq!(report.files_changed, ["calc.py"]);
+}
+
+#[test]
+fn a_call_cut_by_the_limit_is_explained_and_costs_less_thinking() {
+    let raw = r#"{"path": "src/App.java", "content": "package com;\n\nclass"#;
+    let cut = Ok(Turn {
+        tool_calls: vec![ToolCall::parse("c", "write_file", raw)],
+        reasoning: "Vamos ver. ".repeat(40),
+        finish_reason: "length".into(),
+        ..Turn::default()
+    });
+    let mut run = Run::new(vec![cut, say("Vou em partes."), say("Está completo.")], 16384);
+    run.fix();
+    run.thinking.set(Thinking::Medium);
+    run.ask("cria").unwrap();
+    assert!(run.events.iter().any(|event| matches!(
+        event,
+        Event::ToolFinished { target, summary: Summary::FirstPart(2), .. } if target == "src/App.java"
+    )));
+    let draft = |event: &Event| matches!(event, Event::Drafting { field, text, .. } if field == "content" && text == "package com;\n\nclass");
+    assert!(run.events.iter().any(draft), "the file is seen while it is written");
+    let seen = run.script.seen.lock().unwrap();
+    assert!(seen[1].last().unwrap().content.contains("only its first 2 lines"));
+    assert!(seen[1][seen[1].len() - 2].reasoning_content.starts_with("Vamos ver."), "the thinking goes back");
+    let asked = run.script.asked.lock().unwrap();
+    assert_eq!((asked[0].1, asked[1].1), (Thinking::Medium, Thinking::Low));
+    assert!(asked[0].0 > 8000, "a reply may use the free room: {}", asked[0].0);
+}
+
+#[test]
+fn a_file_cut_by_the_limit_is_kept_and_continued() {
+    let write = |content: &str, whole: bool| {
+        let raw = json!({"path": "new.py", "content": content}).to_string();
+        // The keys come in alphabetical order, so the path is put first by hand.
+        let raw = format!("{{\"path\": \"new.py\", {}", &raw[1..raw.find(",\"path\"").unwrap()]);
+        let raw = if whole { raw + "}" } else { raw[..raw.len() - 1].to_string() };
+        let finish_reason = if whole { "tool_calls" } else { "length" }.into();
+        Ok(Turn { tool_calls: vec![ToolCall::parse("c", "write_file", &raw)], finish_reason, ..Turn::default() })
+    };
+    let replies = vec![write("a = 1\nb = 2\nc =", false), say("Pronto."), write("b = 2\nc = 3\n", true), say("Feito.")];
+    let mut run = Run::new(replies, 8192);
+    run.fix();
+    assert_eq!(run.ask("cria").unwrap().text, "Feito.");
+    assert_eq!(fs::read_to_string(run.root.join("new.py")).unwrap(), "a = 1\nb = 2\nc = 3\n");
+    let seen = run.script.seen.lock().unwrap();
+    assert!(seen[2].last().unwrap().content.contains("still misses its end"));
+    drop(seen);
+    // A file that was already there is never replaced by a part of another.
+    let raw = r#"{"path": "calc.py", "content": "x = 1\ny"#;
+    let cut = Turn {
+        tool_calls: vec![ToolCall::parse("c", "write_file", raw)],
+        finish_reason: "length".into(),
+        ..Turn::default()
+    };
+    run.script.replies.lock().unwrap().extend([Ok(cut), say("Não deu.")]);
+    run.ask("muda").unwrap();
+    assert!(fs::read_to_string(run.root.join("calc.py")).unwrap().contains("def double"));
 }
 
 #[test]

@@ -148,19 +148,35 @@ impl Editor {
     fn places(&self, width: usize) -> (Vec<String>, Vec<(usize, usize, usize)>) {
         let width = width.max(1);
         let mut rows = vec![String::new()];
-        let mut places = Vec::new();
+        let mut places: Vec<(usize, usize, usize)> = Vec::new();
+        // Where the word being written starts: its place, and its byte in the row.
+        let mut word = (0, 0);
         for (at, letter) in self.text.grapheme_indices(true) {
             let shown = if letter == "\t" { "    " } else { letter };
             let used = rows[rows.len() - 1].width();
-            if letter != "\n" && used + shown.width() > width && used > 0 {
-                rows.push(String::new());
+            let space = letter.chars().all(char::is_whitespace);
+            // A space never starts a row: it stays after the last word, even past the edge.
+            if !space && used + shown.width() > width && used > 0 {
+                let (first, byte) = if word.1 > 0 { word } else { (places.len(), rows[rows.len() - 1].len()) };
+                let last = rows.len() - 1;
+                let moved = rows[last].split_off(byte);
+                let before = rows[last].width();
+                for place in &mut places[first..] {
+                    *place = (place.0, last + 1, place.2 - before);
+                }
+                rows.push(moved);
+                word = (first, 0);
             }
             let row = rows.len() - 1;
-            places.push((at, row, rows[row].width()));
+            places.push((at, row, rows[row].width().min(width)));
             if letter == "\n" {
                 rows.push(String::new());
+                word = (places.len(), 0);
             } else {
                 rows[row].push_str(shown);
+                if space {
+                    word = (places.len(), rows[row].len());
+                }
             }
         }
         if rows[rows.len() - 1].width() >= width {
@@ -219,6 +235,20 @@ mod tests {
         assert_eq!(with("abc").rows(3).1, (1, 0));
         editor.home();
         assert_eq!(editor.rows(3).1, (0, 0));
+    }
+
+    #[test]
+    fn a_word_that_does_not_fit_goes_down_whole() {
+        let mut editor = with("eu quero isso aqui");
+        assert_eq!(editor.rows(10), (vec!["eu quero ".into(), "isso aqui".into()], (1, 9)));
+        // Longer than a row, it has to break somewhere.
+        assert_eq!(with("um abcdefghijkl").rows(6).0, ["um ", "abcdef", "ghijkl", ""]);
+        assert_eq!(with("ação 日本語 é").rows(7).0, ["ação ", "日本語 ", "é"]);
+        // A space at the edge waits there, and the next word starts the row below.
+        assert_eq!(with("abcd ef").rows(4).0, ["abcd ", "ef"]);
+        editor.click(10, 1, 1);
+        editor.insert("|");
+        assert_eq!(editor.text(), "eu quero i|sso aqui");
     }
 
     #[test]

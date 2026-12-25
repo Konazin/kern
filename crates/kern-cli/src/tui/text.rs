@@ -1,5 +1,7 @@
 //! Turns text into lines that fit the screen.
 
+use std::ops::Range;
+
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
@@ -7,8 +9,99 @@ use unicode_width::UnicodeWidthStr;
 
 use super::theme::{ACCENT, ADDED, GREEN, MUTED, PANEL, RED, REMOVED, TEXT, YELLOW, bold, span};
 
+/// A line on the screen, and what of it is text that a person would want to copy.
+#[derive(Clone, Debug, Default)]
+pub struct Row {
+    pub line: Line<'static>,
+    /// Columns where the text starts and ends. Marks, numbers and filling stay outside.
+    start: u16,
+    end: u16,
+    /// It goes on with the text of the row above, which was only broken to fit.
+    pub joined: bool,
+}
+
+impl From<Line<'static>> for Row {
+    fn from(line: Line<'static>) -> Self {
+        Self { start: 0, end: line.width() as u16, line, joined: false }
+    }
+}
+
+impl Row {
+    /// Puts something before the text.
+    fn after(mut self, marks: impl IntoIterator<Item = Span<'static>>) -> Self {
+        let marks: Vec<Span> = marks.into_iter().collect();
+        let width = marks.iter().map(Span::width).sum::<usize>() as u16;
+        self.line.spans.splice(0..0, marks);
+        self.start += width;
+        self.end += width;
+        self
+    }
+
+    pub fn indent(self, by: usize, style: Style) -> Self {
+        self.after([Span::styled(" ".repeat(by), style)])
+    }
+
+    /// Gives a background to the whole width.
+    pub fn fill(mut self, width: usize, style: Style) -> Self {
+        let rest = width.saturating_sub(self.line.width());
+        self.line.push_span(Span::raw(" ".repeat(rest)));
+        self.line = self.line.style(style);
+        self
+    }
+
+    /// The part of a selection that is text, as columns.
+    pub fn selected(&self, from: u16, to: u16) -> Range<u16> {
+        from.max(self.start)..to.min(self.end).max(from.max(self.start))
+    }
+
+    fn text(&self, columns: Range<u16>) -> String {
+        let mut at = 0;
+        let mut text = String::new();
+        for letter in self.line.spans.iter().flat_map(|span| span.content.graphemes(true)) {
+            if columns.contains(&at) {
+                text.push_str(letter);
+            }
+            at += letter.width() as u16;
+        }
+        text
+    }
+
+    /// The word under a column, or the space between two.
+    pub fn word(&self, column: u16) -> Range<u16> {
+        let mut at = 0;
+        let mut found: Option<(Range<u16>, bool)> = None;
+        for letter in self.line.spans.iter().flat_map(|span| span.content.graphemes(true)) {
+            let next = at + letter.width() as u16;
+            // Paths and names of the code are taken whole.
+            let part = letter.chars().all(|c| c.is_alphanumeric() || "_-./\\~@".contains(c));
+            match &mut found {
+                Some((range, kind)) if *kind == part => range.end = next,
+                Some((range, _)) if range.contains(&column) => break,
+                _ => found = Some((at..next, part)),
+            }
+            at = next;
+        }
+        found.map_or(column..column, |(range, _)| self.selected(range.start, range.end))
+    }
+}
+
+/// The text of a selection. Lines that were broken to fit become one again.
+pub fn copy<'a>(rows: impl Iterator<Item = (Option<&'a Row>, u16, u16)>) -> String {
+    let mut text = String::new();
+    for (index, (row, from, to)) in rows.enumerate() {
+        let row_text = row.map(|row| row.text(row.selected(from, to))).unwrap_or_default();
+        if index > 0 && !row.is_some_and(|row| row.joined) {
+            text.truncate(text.trim_end_matches(' ').len());
+            text.push('\n');
+        }
+        text += &row_text;
+    }
+    text.truncate(text.trim_end_matches(' ').len());
+    text
+}
+
 /// Breaks styled text at spaces, or in the middle of a word longer than the line.
-pub fn wrap(spans: &[Span<'static>], width: usize) -> Vec<Line<'static>> {
+pub fn wrap(spans: &[Span<'static>], width: usize) -> Vec<Row> {
     let width = width.max(1);
     let letters: Vec<(&str, Style, usize)> =
         spans.iter().flat_map(|s| s.content.graphemes(true).map(|letter| (letter, s.style, letter.width()))).collect();
@@ -20,9 +113,9 @@ pub fn wrap(spans: &[Span<'static>], width: usize) -> Vec<Line<'static>> {
             space = Some(at);
         }
         if used + size > width && at > start {
-            // The space where the line breaks belongs to neither side.
-            let (end, next) = space.filter(|&s| s > start).map_or((at, at), |s| (s, s + 1));
-            lines.push(join(&letters[start..end]));
+            // The space where the line breaks stays at its end, where nobody sees it, to be there in a copy.
+            let next = space.filter(|&s| s > start).map_or(at, |s| s + 1);
+            lines.push(join(&letters[start..next]));
             (start, at, used, space) = (next, next, 0, None);
             continue;
         }
@@ -30,7 +123,8 @@ pub fn wrap(spans: &[Span<'static>], width: usize) -> Vec<Line<'static>> {
         at += 1;
     }
     lines.push(join(&letters[start..]));
-    lines
+    let row = |(index, line)| Row { joined: index > 0, ..Row::from(line) };
+    lines.into_iter().enumerate().map(row).collect()
 }
 
 fn join(letters: &[(&str, Style, usize)]) -> Line<'static> {
@@ -45,12 +139,12 @@ fn join(letters: &[(&str, Style, usize)]) -> Line<'static> {
 }
 
 /// Text of a plain paragraph list, one per line of `text`.
-pub fn plain(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+pub fn plain(text: &str, width: usize, style: Style) -> Vec<Row> {
     text.lines().flat_map(|line| wrap(&[Span::styled(tabs(line), style)], width)).collect()
 }
 
 /// The part of Markdown that models really use in answers: code, bold, titles and lists.
-pub fn markdown(text: &str, width: usize) -> Vec<Line<'static>> {
+pub fn markdown(text: &str, width: usize) -> Vec<Row> {
     let mut lines = Vec::new();
     let mut code = false;
     for line in text.lines() {
@@ -67,9 +161,7 @@ pub fn markdown(text: &str, width: usize) -> Vec<Line<'static>> {
             let indent = (line.len() - trimmed.len()).min(8);
             for (i, wrapped) in wrap(&inline(item), width.saturating_sub(indent + 2)).into_iter().enumerate() {
                 let mark = if i == 0 { "• " } else { "  " };
-                let mut spans = vec![span(" ".repeat(indent) + mark, ACCENT)];
-                spans.extend(wrapped.spans);
-                lines.push(Line::from(spans));
+                lines.push(wrapped.after([span(" ".repeat(indent) + mark, ACCENT)]));
             }
         } else {
             lines.extend(wrap(&inline(line), width));
@@ -78,17 +170,11 @@ pub fn markdown(text: &str, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn code_lines(line: &str, width: usize) -> Vec<Line<'static>> {
+fn code_lines(line: &str, width: usize) -> Vec<Row> {
     let style = Style::new().fg(YELLOW).bg(PANEL);
     wrap(&[Span::styled(tabs(line), style)], width.saturating_sub(2))
         .into_iter()
-        .map(|wrapped| {
-            let rest = width.saturating_sub(wrapped.width() + 1);
-            let mut spans = vec![Span::styled(" ", style)];
-            spans.extend(wrapped.spans);
-            spans.push(Span::styled(" ".repeat(rest), style));
-            Line::from(spans)
-        })
+        .map(|wrapped| wrapped.indent(1, style).fill(width, style))
         .collect()
 }
 
@@ -127,13 +213,13 @@ pub fn diff_size(diff: &str) -> (usize, usize) {
 }
 
 /// A unified diff with line numbers. Long lines wrap, so nothing is approved without being seen.
-pub fn diff(text: &str, width: usize) -> Vec<Line<'static>> {
+pub fn diff(text: &str, width: usize) -> Vec<Row> {
     let mut lines = Vec::new();
     let (mut old, mut new) = (0, 0);
     for line in text.lines().skip(2) {
         if line.starts_with("@@") {
             if !lines.is_empty() {
-                lines.push(Line::from(span("   ⋮", MUTED)));
+                lines.push(Row::default().after([span("   ⋮", MUTED)]));
             }
             let start = |sign: char| -> usize {
                 let from = line.split(sign).nth(1).unwrap_or_default();
@@ -143,38 +229,49 @@ pub fn diff(text: &str, width: usize) -> Vec<Line<'static>> {
             continue;
         }
         let Some(sign) = line.chars().next().filter(|c| "+- ".contains(*c)) else { continue };
-        let (number, color, back) = match sign {
-            '+' => (new, GREEN, Some(ADDED)),
-            '-' => (old, RED, Some(REMOVED)),
-            _ => (new, MUTED, None),
-        };
+        let number = if sign == '-' { old } else { new };
         old += usize::from(sign != '+');
         new += usize::from(sign != '-');
-        let code = Style::new().fg(if sign == ' ' { MUTED } else { TEXT });
-        for (i, wrapped) in
-            wrap(&[Span::styled(tabs(&line[1..]), code)], width.saturating_sub(8)).into_iter().enumerate()
-        {
-            let label = if i == 0 { format!("{number:>4} ") } else { " ".repeat(5) };
-            let mut spans = vec![
-                span(label, MUTED),
-                Span::styled(format!("{sign} "), Style::new().fg(color).add_modifier(Modifier::BOLD)),
-            ];
-            spans.extend(wrapped.spans);
-            let used: usize = spans.iter().map(Span::width).sum();
-            spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
-            let line = Line::from(spans);
-            lines.push(if let Some(back) = back { line.style(Style::new().bg(back)) } else { line });
-        }
+        lines.extend(changed_line(sign, Some(number), &line[1..], width));
     }
     lines
+}
+
+fn changed_line(sign: char, number: Option<usize>, text: &str, width: usize) -> Vec<Row> {
+    let (color, back) = match sign {
+        '+' => (GREEN, Style::new().bg(ADDED)),
+        '-' => (RED, Style::new().bg(REMOVED)),
+        _ => (MUTED, Style::new()),
+    };
+    let code = Style::new().fg(if sign == ' ' { MUTED } else { TEXT });
+    let number = number.map(|number| number.to_string()).unwrap_or_default();
+    let rows = wrap(&[Span::styled(tabs(text), code)], width.saturating_sub(8)).into_iter().enumerate();
+    rows.map(|(i, row)| {
+        let label = if i == 0 { format!("{number:>4} ") } else { " ".repeat(5) };
+        let sign = Span::styled(format!("{sign} "), Style::new().fg(color).add_modifier(Modifier::BOLD));
+        row.after([span(label, MUTED), sign]).fill(width, back)
+    })
+    .collect()
+}
+
+/// The end of a change that is still being written, in at most this many rows. What is replaced comes first, and only a
+/// new file has numbers, because the place of an edit is not known yet.
+pub fn draft(old: &str, new: &str, new_file: bool, width: usize, most: usize) -> Vec<Row> {
+    let old: Vec<(char, Option<usize>, &str)> = old.lines().map(|line| ('-', None, line)).collect();
+    let new = new.lines().enumerate().map(|(i, line)| ('+', new_file.then_some(i + 1), line));
+    let all: Vec<_> = old.into_iter().chain(new).collect();
+    let rows = all[all.len().saturating_sub(most)..].iter();
+    let mut rows: Vec<Row> = rows.flat_map(|&(sign, number, line)| changed_line(sign, number, line, width)).collect();
+    rows.drain(..rows.len().saturating_sub(most));
+    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn shown(lines: &[Line]) -> Vec<String> {
-        lines.iter().map(|line| line.to_string().trim_end().to_string()).collect()
+    fn shown(lines: &[Row]) -> Vec<String> {
+        lines.iter().map(|row| row.line.to_string().trim_end().to_string()).collect()
     }
 
     #[test]
@@ -198,5 +295,39 @@ mod tests {
         let text = "--- a\n+++ a\n@@ -9,3 +9,3 @@\n um\n-dois\n+DOIS\n três\n";
         assert_eq!(shown(&diff(text, 40)), ["   9   um", "  10 - dois", "  10 + DOIS", "  11   três"]);
         assert_eq!(diff_size(text), (1, 1));
+    }
+
+    /// Everything between two points: the first and the last row, and a column in each.
+    fn copied(rows: &[Row], from: (usize, u16), to: (usize, u16)) -> String {
+        copy(
+            rows.iter().enumerate().take(to.0 + 1).skip(from.0).map(|(i, row)| {
+                (Some(row), if i == from.0 { from.1 } else { 0 }, if i == to.0 { to.1 } else { u16::MAX })
+            }),
+        )
+    }
+
+    #[test]
+    fn a_copy_has_the_text_and_not_the_screen() {
+        let text = "um parágrafo que quebra\n\n```\nfn a() {}\n    b();\n```\n- item";
+        let rows = markdown(text, 14);
+        assert!(rows.len() == 6, "the paragraph takes two rows");
+        assert_eq!(copied(&rows, (0, 0), (rows.len() - 1, 99)), "um parágrafo que quebra\n\nfn a() {}\n    b();\nitem");
+        let rows = diff("--- a\n+++ a\n@@ -9,2 +9,2 @@\n um\n-dois\n+DOIS\n", 40);
+        assert_eq!(copied(&rows, (0, 0), (2, 99)), "um\ndois\nDOIS");
+        assert_eq!(copied(&rows, (1, 8), (2, 9)), "ois\nDO");
+    }
+
+    #[test]
+    fn a_double_click_takes_the_word_or_the_path() {
+        let row = &wrap(&[span("abre src/main.rs, ação", TEXT)], 40)[0];
+        for (column, word) in [(0, "abre"), (8, "src/main.rs"), (16, ", "), (20, "ação")] {
+            assert_eq!(row.text(row.word(column)), word);
+        }
+    }
+
+    #[test]
+    fn a_draft_shows_its_end() {
+        assert_eq!(shown(&draft("", "a\nb\nc", true, 40, 2)), ["   2 + b", "   3 + c"]);
+        assert_eq!(shown(&draft("velho", "novo", false, 40, 5)), ["     - velho", "     + novo"]);
     }
 }
