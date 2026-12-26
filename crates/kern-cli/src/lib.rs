@@ -10,6 +10,7 @@ pub mod extras;
 pub mod judge;
 pub mod language;
 pub mod models;
+pub mod persona;
 pub mod projects;
 pub mod run;
 pub mod sessions;

@@ -35,7 +35,10 @@ pub enum Event {
         summary: Summary,
         seconds: f64,
     },
-    VerifyStarted,
+    /// The project's tests are running or, when it `builds`, it is being compiled.
+    VerifyStarted {
+        builds: bool,
+    },
     VerifyFinished(Verification),
     /// There were tests, but they were not approved or could not start.
     VerifySkipped,

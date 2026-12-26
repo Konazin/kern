@@ -163,6 +163,7 @@ impl Tabs {
             news: sender,
             thinking: shared.settings.thinking.clone(),
             limited: shared.settings.limited.clone(),
+            persona: shared.settings.about.clone(),
             internet: shared.internet.clone(),
             abilities: {
                 let model = shared.model.clone();

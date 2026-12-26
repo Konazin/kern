@@ -542,7 +542,7 @@ fn question_lines(question: &Question, width: usize) -> Vec<Line<'static>> {
     let inner = width.saturating_sub(4);
     match &question.request {
         Approval::Write { diff, .. } => lines(text::diff(diff, width)).collect(),
-        Approval::Command { command } | Approval::Verify { command } => {
+        Approval::Command { command } | Approval::Verify { command, .. } => {
             let mut lines = pad(text::plain(command, inner, Style::new().fg(YELLOW)));
             if !question.note.is_empty() {
                 lines.push(Line::default());
@@ -585,7 +585,9 @@ fn ask(frame: &mut Frame, question: &mut Question, hits: &mut Vec<(Rect, Hit)>, 
         }
         Approval::Command { .. } => title.push(bold(t().run_this, TEXT)),
         Approval::Internet { .. } => title.push(bold(t().ask_internet, TEXT)),
-        Approval::Verify { .. } => title.push(bold(t().run_tests, TEXT)),
+        Approval::Verify { builds, .. } => {
+            title.push(bold(if *builds { t().compile_this } else { t().run_tests }, TEXT));
+        }
         Approval::External { tool, .. } => title.push(bold((t().use_tool)(tool), TEXT)),
         Approval::Commit { .. } => title.push(bold(t().commit_this, TEXT)),
     }

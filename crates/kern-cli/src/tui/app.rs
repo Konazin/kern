@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use kern_core::{Answer, Error, Event, Exchange, Stop};
 use kern_llm::{Abilities, Cancel, Dial, Machine, ModelFile, Place, Thinking};
 use kern_tools::{
-    Approval, Decision, Extra, Journal, Moment, Reach, RepositoryState, Status, Summary, UndoReport, Workspace,
-    command_words, needs_person, reach,
+    Approval, Decision, Extra, Journal, Moment, Reach, RepositoryState, Status, Summary, UndoReport, Verification,
+    Workspace, command_words, needs_person, reach,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -29,6 +29,7 @@ use crate::explain::{describe, explain};
 use crate::extras::Catalog;
 use crate::language::{Activity, Language, t};
 use crate::models::{self, Models, Suggestion};
+use crate::persona::{Knows, LONGEST, Persona, Voice};
 use crate::projects;
 use crate::sessions::{Session, Store, age, now};
 
@@ -106,6 +107,9 @@ pub enum Action {
     /// Turns the limit of steps on or off.
     StepLimit,
     Internet,
+    /// How the model talks and what the person knows.
+    Persona,
+    SetPersona(Persona),
     Projects,
     OpenTab(PathBuf),
     Reopen,
@@ -118,7 +122,7 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 22] = [
+pub const COMMANDS: [(Action, &str); 23] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Plan, "Shift+Tab"),
@@ -135,6 +139,7 @@ pub const COMMANDS: [(Action, &str); 22] = [
     (Action::Models, ""),
     (Action::Contexts, ""),
     (Action::Thinking, ""),
+    (Action::Persona, ""),
     (Action::StepLimit, ""),
     (Action::Internet, ""),
     (Action::Extras, ""),
@@ -373,6 +378,8 @@ pub struct Info {
     pub thinking: Dial,
     /// Whether a request ends after many steps, in every tab.
     pub limited: Arc<AtomicBool>,
+    /// What the model reads about how to talk to this person, in every tab.
+    pub persona: Arc<Mutex<String>>,
     /// Whether commands of the model have internet without asking, in every tab.
     pub internet: Arc<AtomicBool>,
     /// `None` when the model is not open yet.
@@ -965,6 +972,13 @@ impl App {
             }
             return;
         }
+        if picker.kind == Kind::Persona {
+            let items = persona_items(&Persona::load(&self.info.data), picker.query.text());
+            if let Some(picker) = &mut self.picker {
+                picker.items = items;
+            }
+            return;
+        }
         let action = match picker.kind {
             Kind::Projects => Action::OpenTab,
             Kind::ModelFolder => Action::ModelFolder,
@@ -997,9 +1011,16 @@ impl App {
     }
 
     pub fn pick(&mut self) {
-        if let Some(action) = self.picker.as_ref().and_then(Picker::chosen) {
-            self.picker = None;
-            self.act(action);
+        let Some(picker) = &self.picker else { return };
+        let Some(action) = picker.chosen() else { return };
+        // Whoever picks how it talks usually also says what they know.
+        let stays =
+            matches!(action, Action::SetPersona(_)).then(|| if picker.query.is_empty() { picker.selected } else { 0 });
+        self.picker = None;
+        self.act(action);
+        if let Some(selected) = stays {
+            self.act(Action::Persona);
+            self.picker.iter_mut().for_each(|picker| picker.selected = selected.min(picker.items.len() - 1));
         }
     }
 
@@ -1047,7 +1068,7 @@ impl App {
             Choice::Always => {
                 let mut rules = self.rules.lock().unwrap();
                 match &question.request {
-                    Approval::Command { command } | Approval::Verify { command } => {
+                    Approval::Command { command } | Approval::Verify { command, .. } => {
                         rules.commands.insert(command.clone());
                     }
                     Approval::Internet { command } => {
@@ -1422,6 +1443,15 @@ impl App {
                     Err(error) => self.tell((t().not_saved)(&error.to_string())),
                 }
             }
+            Action::Persona => {
+                self.picker = Some(Picker::new(Kind::Persona, persona_items(&Persona::load(&self.info.data), "")));
+            }
+            Action::SetPersona(persona) => {
+                *self.info.persona.lock().unwrap() = persona.prompt();
+                if let Err(error) = persona.save(&self.info.data) {
+                    self.tell((t().not_saved)(&error.to_string()));
+                }
+            }
             Action::Think(level) => {
                 self.info.thinking.set(level);
                 match config::save_thinking(&self.info.data, level) {
@@ -1794,7 +1824,7 @@ impl App {
                     return; // dropping `reply` answers no
                 }
                 let argv = match &request {
-                    Approval::Command { command } | Approval::Verify { command } => command_words(command).ok(),
+                    Approval::Command { command } | Approval::Verify { command, .. } => command_words(command).ok(),
                     _ => None,
                 };
                 let risky = argv.as_ref().is_some_and(|argv| needs_person(argv, &self.workspace));
@@ -1843,9 +1873,9 @@ impl App {
                     entry.lines = None;
                 }
             }
-            News::Answered { result, history, files, tests_fail } => {
+            News::Answered { result, history, files, failed } => {
                 self.look();
-                self.answered(result, history, &files, tests_fail);
+                self.answered(result, history, &files, failed);
             }
             News::Undone(result) => {
                 self.look();
@@ -1869,7 +1899,7 @@ impl App {
                 match result {
                     Some(result) => {
                         let state = if result.ok { StepState::Done } else { StepState::Failed };
-                        self.finish_step(state, if result.ok { t().passed } else { t().failed });
+                        self.finish_step(state, how_it_went(&result));
                         if !result.ok {
                             self.add(Block::Note(result.output));
                         }
@@ -1958,13 +1988,13 @@ impl App {
                 Status::Failed if summary == Summary::CutOff => self.finish_step(StepState::Failed, t().call_cut),
                 Status::Failed => self.finish_step(StepState::Failed, t().did_not_work),
             },
-            Event::VerifyStarted => {
-                self.doing(Activity::Testing, t().running_tests);
-                self.step("verify", "");
+            Event::VerifyStarted { builds } => {
+                self.doing(Activity::Testing, if builds { t().compiling } else { t().running_tests });
+                self.step(if builds { "build" } else { "verify" }, "");
             }
             Event::VerifyFinished(result) => {
                 let state = if result.ok { StepState::Done } else { StepState::Failed };
-                self.finish_step(state, if result.ok { t().passed } else { t().failed });
+                self.finish_step(state, how_it_went(&result));
             }
             Event::VerifySkipped => self.finish_step(StepState::Denied, t().did_not_run),
             Event::ExtraFailed { name, error } => self.add(Block::Note((t().extra_failed)(&name, &error))),
@@ -2081,7 +2111,13 @@ impl App {
         }
     }
 
-    fn answered(&mut self, result: Result<Answer, Error>, history: Vec<Exchange>, files: &[String], tests_fail: bool) {
+    fn answered(
+        &mut self,
+        result: Result<Answer, Error>,
+        history: Vec<Exchange>,
+        files: &[String],
+        failed: Option<Verification>,
+    ) {
         self.question = None;
         self.work = Work::Idle;
         self.close_thought();
@@ -2105,8 +2141,9 @@ impl App {
                 if let Some(note) = note {
                     self.add(Block::Note(note.into()));
                 }
-                if tests_fail {
-                    self.add(Block::Note(t().tests_still_fail.into()));
+                if let Some(check) = failed {
+                    let note = if check.builds { t().does_not_compile } else { t().tests_still_fail };
+                    self.add(Block::Note(note.into()));
                 }
                 self.save(history);
             }
@@ -2175,6 +2212,38 @@ pub fn step_name(name: &str, state: StepState) -> String {
     .to_string()
 }
 
+/// The ways of talking, what the person knows and, last, what they wrote.
+fn persona_items(now: &Persona, written: &str) -> Vec<Item> {
+    let texts = &t().persona;
+    let item = |name: &str, detail: &str, persona: Persona| {
+        let mark = if persona == *now { "● " } else { "" };
+        Item { label: format!("{mark}{name}"), detail: detail.into(), action: Action::SetPersona(persona) }
+    };
+    let voice = |(voice, name): (&Voice, &&str)| item(name, texts.voice, Persona { voice: *voice, ..now.clone() });
+    let knows = |(knows, name): (&Knows, &&str)| item(name, texts.knows, Persona { knows: *knows, ..now.clone() });
+    let mut items: Vec<Item> = Voice::ALL.iter().zip(&texts.voices).map(voice).collect();
+    items.extend(Knows::ALL.iter().zip(&texts.levels).map(knows));
+    let written = written.trim();
+    if !written.is_empty() {
+        let action = Action::SetPersona(Persona { words: written.chars().take(LONGEST).collect(), ..now.clone() });
+        items.push(Item { label: written.into(), detail: texts.use_words.into(), action });
+    } else if !now.words.is_empty() {
+        let action = Action::SetPersona(Persona { words: String::new(), ..now.clone() });
+        items.push(Item { label: format!("● {}", now.words), detail: texts.forget_words.into(), action });
+    }
+    items
+}
+
+/// What the tests, or the compiler, said.
+pub fn how_it_went(check: &Verification) -> &'static str {
+    match (check.builds, check.ok) {
+        (true, true) => t().compiled,
+        (true, false) => t().not_compiled,
+        (false, true) => t().passed,
+        (false, false) => t().failed,
+    }
+}
+
 /// The models of this computer, then the ones worth getting.
 fn model_items(models: &Models) -> Vec<Item> {
     let (found, chosen) = (models.find(), models.chosen());
@@ -2238,6 +2307,7 @@ mod tests {
             news: mpsc::channel().0,
             thinking: Dial::default(),
             limited: Arc::new(AtomicBool::new(true)),
+            persona: Arc::default(),
             internet: Arc::default(),
             abilities: Arc::new(|| None),
             sandbox: false,
@@ -2291,7 +2361,7 @@ mod tests {
         assert!(jobs.try_recv().is_err());
         let result = Ok(Answer { text: "oi".into(), stop: Stop::Finished });
         let history = vec![Exchange::new("um", "oi")];
-        app.receive(News::Answered { result, history, files: Vec::new(), tests_fail: false });
+        app.receive(News::Answered { result, history, files: Vec::new(), failed: None });
         assert!(matches!(jobs.try_recv(), Ok(Job::Ask { text, .. }) if text == "dois"));
         assert_eq!(app.store.list()[0].turns.len(), 1);
     }
@@ -2443,12 +2513,7 @@ mod tests {
         app.submit();
         let exchange = Exchange { question: question.into(), answer: "ok".into(), ..Exchange::default() };
         let answer = Answer { text: "ok".into(), stop: Stop::Finished };
-        app.receive(News::Answered {
-            result: Ok(answer),
-            history: vec![exchange],
-            files: Vec::new(),
-            tests_fail: false,
-        });
+        app.receive(News::Answered { result: Ok(answer), history: vec![exchange], files: Vec::new(), failed: None });
     }
 
     #[test]
@@ -2491,5 +2556,29 @@ mod tests {
         let report = UndoReport { label: "um".into(), restored: vec!["a.txt".into()], deleted: Vec::new() };
         app.receive(News::WentBack { result: Ok(Some(report)), message: Some(0) });
         assert!(app.at_home());
+    }
+
+    #[test]
+    fn the_persona_is_picked_in_one_go_and_reaches_the_model() {
+        let (_folder, mut app, _jobs) = app();
+        app.act(Action::Persona);
+        let pick = |app: &mut App, written: &str| {
+            app.picker.as_mut().unwrap().query.clear();
+            app.picker.as_mut().unwrap().write(written);
+            app.suggest();
+            app.pick();
+        };
+        pick(&mut app, "direct");
+        pick(&mut app, "experienced");
+        // What the person writes may have any word, also one that no item has.
+        pick(&mut app, "Uso Vue no trabalho");
+        let read = app.info.persona.lock().unwrap().clone();
+        assert!(read.contains("Be direct") && read.contains("experienced") && read.contains("Uso Vue"), "{read}");
+        let kept = |app: &App| app.picker.as_ref().unwrap().items.iter().filter(|i| i.label.starts_with('●')).count();
+        assert_eq!(kept(&app), 3);
+        let last = app.picker.as_ref().unwrap().items.len() - 1;
+        app.picker.as_mut().unwrap().selected = last;
+        app.pick();
+        assert_eq!((kept(&app), Persona::load(&app.info.data).words.as_str()), (2, ""));
     }
 }

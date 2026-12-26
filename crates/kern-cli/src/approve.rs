@@ -54,7 +54,7 @@ pub fn describe(request: &Approval, texts: &Texts) -> String {
         Approval::Write { path, .. } => (texts.denied_edit)(path),
         Approval::Command { command } => (texts.denied_run)(command),
         Approval::Internet { command } => (texts.denied_internet)(command),
-        Approval::Verify { command } => (texts.denied_test)(command),
+        Approval::Verify { command, .. } => (texts.denied_test)(command),
         Approval::External { source, tool, .. } => (texts.denied_tool)(tool, source),
         Approval::Commit { message, .. } => format!("commit: {message}"),
     }
@@ -67,7 +67,8 @@ impl Approver for Rules {
                 let listed = self.only.is_empty() || self.only.iter().any(|file| Path::new(file) == Path::new(path));
                 self.write && listed
             }
-            Approval::Command { command } | Approval::Verify { command } => self.command(command),
+            Approval::Verify { held: true, .. } if self.commands == Commands::Auto => true,
+            Approval::Command { command } | Approval::Verify { command, .. } => self.command(command),
             Approval::Internet { command } => self.listed(command),
             Approval::External { tool, .. } => self.tools.contains(tool),
             Approval::Commit { .. } => self.commit,

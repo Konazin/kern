@@ -5,6 +5,7 @@ use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 use super::app::Action;
 use super::editor::Editor;
 use crate::language::t;
+use crate::persona::Persona;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -18,6 +19,7 @@ pub enum Kind {
     ModelFolder,
     Contexts,
     Thinking,
+    Persona,
     Extras,
     Messages,
     Back,
@@ -58,6 +60,7 @@ impl Picker {
             Kind::ModelFolder => t().find_model_folder,
             Kind::Contexts => t().find_context,
             Kind::Thinking => t().find_thinking,
+            Kind::Persona => t().persona.find,
             Kind::Extras => t().find_extra,
             Kind::Messages => t().find_message,
             Kind::Back => t().find_back,
@@ -78,7 +81,10 @@ impl Picker {
             .iter()
             .filter(|item| {
                 // It says what was written, but never shows a key.
-                if matches!(item.action, Action::AddEndpoint(_)) {
+                let written = |persona: &Persona| !persona.words.is_empty() && item.label == self.query.text().trim();
+                if matches!(&item.action, Action::AddEndpoint(_))
+                    || matches!(&item.action, Action::SetPersona(persona) if written(persona))
+                {
                     return true;
                 }
                 let text = simple(&format!("{} {}", item.label, item.detail));

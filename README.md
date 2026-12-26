@@ -125,11 +125,13 @@ Arraste o mouse para selecionar: o texto vai para a área de transferência quan
 
 Uma mensagem que começa com `!` roda o comando no seu terminal, sem passar pelo modelo e fora da sandbox: `!git log`. A saída aparece na conversa e vai junto no próximo pedido. Vários rodam ao mesmo tempo, então um servidor pode ficar aberto (`!npm run dev`); `Esc` para o último, e fechar o Kern para todos. Também funciona com uma pergunta do Kern aberta.
 
+`/personalidade` escolhe o jeito do modelo falar (padrão, direto, colega ou professor) e quanto você sabe de programação, e aceita um texto seu, de até 600 letras. Só o que você escolher entra no prompt, no fim dele, em umas 20 a 60 palavras mais o seu texto. Vale para todas as abas, a partir do próximo pedido.
+
 `/pensar` escolhe quanto o modelo pensa antes de agir: desligado, pouco, médio ou muito. O Kern lê do próprio modelo se ele aceita isso. O pensamento volta para o modelo enquanto ele faz a mesma tarefa e sai do contexto quando falta espaço.
 
 Quando uma resposta bate no limite de tokens no meio de um arquivo novo, o Kern guarda a parte que chegou e o modelo continua dali.
 
-Depois de editar, o Kern roda os testes do projeto e devolve as falhas ao modelo. Se o modelo acabou de rodar os mesmos testes e nada mudou, ele usa esse resultado em vez de rodar de novo. Quando uma edição apaga ou renomeia uma função, ele mostra ao modelo onde o projeto ainda usa o nome antigo.
+Depois de editar, o Kern roda os testes do projeto e devolve as falhas ao modelo. Se o projeto não tem testes, ele compila. Vale também para projetos em subpastas, como `backend/pom.xml`: ele escolhe o que foi editado. Reconhece Cargo, Go, Maven, Gradle, npm e Python. Se o modelo acabou de rodar os mesmos testes e nada mudou, ele usa esse resultado em vez de rodar de novo. Quando uma edição apaga ou renomeia uma função, ele mostra ao modelo onde o projeto ainda usa o nome antigo.
 
 Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interrompido.
 

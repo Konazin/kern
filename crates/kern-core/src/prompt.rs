@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use kern_tools::{Access, Workspace, detect_command};
+use kern_tools::{Access, Workspace, checks};
 
 pub const DEFAULT_PROMPT: &str = "\
 You are Kern, a coding agent working in the user's project on their computer.
@@ -25,18 +25,29 @@ const INSTRUCTION_FILES: [&str; 3] = ["KERN.md", "AGENTS.md", "CLAUDE.md"];
 /// A long file would take the place of the code in a small window.
 const INSTRUCTION_CHARS: usize = 2000;
 
-pub fn build(base: &str, workspace: &Workspace, access: Access) -> String {
+/// How to check the project. Small models otherwise guess one command after another.
+pub fn how_to_check(workspace: &Workspace) -> String {
+    let checks = checks(workspace);
+    let say = |check: &kern_tools::Check| match check.builds {
+        false => format!(" Run the tests with exactly `{}`.", check.command),
+        true => format!(" There are no tests; compile with exactly `{}`.", check.command),
+    };
+    checks.iter().map(say).collect()
+}
+
+/// `about` is how to talk to this person.
+pub fn build(base: &str, workspace: &Workspace, access: Access, check: &str, about: &str) -> String {
     let mut prompt = format!("{base}\n\nOperating system: {}.", system_name());
-    // Small models otherwise guess one command after another.
-    if let Some(command) = detect_command(workspace) {
-        prompt += &format!(" Run the tests with exactly `{command}`.");
-    }
+    prompt += check;
     if access == Access::Read {
         prompt += "\n\n";
         prompt += PLANNING;
     }
     if let Some((name, text)) = instructions(workspace) {
         prompt += &format!("\n\nProject instructions from {name}:\n{text}");
+    }
+    if !about.is_empty() {
+        prompt += &format!("\n\n{about}");
     }
     prompt
 }
