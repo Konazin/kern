@@ -122,6 +122,7 @@ struct Lists {
     pieces: List<Piece>,
     lines: List<DiffLine>,
     choices: List<Choice>,
+    sides: List<SharedString>,
     extras: List<Extra>,
     bits: List<Bit>,
     modes: List<Mode>,
@@ -353,6 +354,7 @@ impl Gui {
             pieces: List::new(),
             lines: List::new(),
             choices: List::new(),
+            sides: List::new(),
             extras: List::new(),
             bits: List::new(),
             modes: List::new(),
@@ -363,6 +365,7 @@ impl Gui {
         ui.set_pieces(lists.pieces.model());
         ui.set_panel_lines(lists.lines.model());
         ui.set_choices(lists.choices.model());
+        ui.set_sides(lists.sides.model());
         ui.set_extras(lists.extras.model());
         ui.set_bits(lists.bits.model());
         ui.set_modes(lists.modes.model());
@@ -622,8 +625,15 @@ impl Gui {
             }
             stays = matches!(
                 action,
-                Some(Action::UseModel(_) | Action::UseContext(_) | Action::Think(_) | Action::GetModel(_))
-                    | Some(Action::StopModel | Action::Speak(_))
+                Some(
+                    Action::UseModel(_)
+                        | Action::UseEndpoint { .. }
+                        | Action::UseContext(_)
+                        | Action::Think(_)
+                        | Action::GetModel(_)
+                        | Action::StopModel
+                        | Action::Speak(_)
+                )
             );
             app.pick();
         }
@@ -1514,6 +1524,10 @@ impl Gui {
         ui.set_pick_hint(if commands { words().find_all } else { picker.title() }.into());
         let computer = app.info.models.as_ref().filter(|_| picker.kind == Kind::Models);
         ui.set_pick_top(computer.map(|models| models::computer(models.machine())).unwrap_or_default().into());
+        let sides = picker.sides();
+        let side = sides.map_or(0, |sides| sides.iter().position(|(kind, _)| *kind == picker.kind).unwrap_or_default());
+        ui.set_side(side as i32);
+        self.lists.sides.set(sides.iter().flatten().map(|(_, name)| (*name).into()).collect());
         if ui.get_query() != picker.query.text() {
             ui.set_query(picker.query.text().into());
         }
@@ -1797,6 +1811,10 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
         if let Some(picker) = &mut gui.tabs.app().picker {
             picker.step(by as isize);
         }
+        gui.show();
+    });
+    on!(on_next_side, |gui| {
+        gui.tabs.app().next_side();
         gui.show();
     });
     on!(on_pick_complete, |gui| {

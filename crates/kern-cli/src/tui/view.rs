@@ -762,7 +762,9 @@ fn search(frame: &mut Frame, picker: &Picker, hits: &mut Vec<(Rect, Hit)>) {
     let gaps = picker.kind == Kind::Commands && picker.query.is_empty() && area.height >= 27;
     // Places of the blank lines between groups of commands.
     let gap_before = |i: usize| gaps && matches!(i, 2 | 5 | 9 | 11);
-    let lines = found.len().max(1) + if gaps { 4 } else { 0 };
+    let sides = picker.sides();
+    let above = if sides.is_some() { 2 } else { 0 };
+    let lines = found.len().max(1) + if gaps { 4 } else { 0 } + usize::from(above);
     let height = (lines as u16 + 6).min(area.height - 2).min(25);
     let width = 76.min(area.width - 4);
     let popup = Rect::new((area.width - width) / 2, (area.height - height) / 2, width, height);
@@ -771,7 +773,7 @@ fn search(frame: &mut Frame, picker: &Picker, hits: &mut Vec<(Rect, Hit)>) {
         .border_style(Style::new().fg(LINE))
         .style(Style::new().bg(PANEL))
         .padding(Padding::new(2, 2, 1, 1));
-    let room = height.saturating_sub(6) as usize;
+    let room = height.saturating_sub(6 + above) as usize;
     if found.len() > room {
         block = block.title_bottom(
             Line::from(span(format!(" {} ", (t().of)(picker.selected + 1, found.len())), MUTED)).right_aligned(),
@@ -782,6 +784,21 @@ fn search(frame: &mut Frame, picker: &Picker, hits: &mut Vec<(Rect, Hit)>) {
     hits.push((popup, Hit::Nothing));
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
+    if let Some(sides) = sides {
+        let mut left = 0;
+        for (kind, name) in sides {
+            let text = format!(" {name} ");
+            let place = Rect { x: inner.x + left, width: text.chars().count() as u16, height: 1, ..inner };
+            let here = kind == picker.kind;
+            let name = if here { bold(text, BG).patch_style(Style::new().bg(ACCENT)) } else { span(text, MUTED) };
+            hits.push((place.intersection(inner), Hit::Side(kind)));
+            frame.render_widget(Line::from(name), place.intersection(inner));
+            left += place.width + 1;
+        }
+        let hint = Line::from(span("Tab", MUTED)).right_aligned();
+        frame.render_widget(hint, row(inner, 0, 1));
+    }
+    let inner = Rect { y: inner.y + above, height: inner.height.saturating_sub(above), ..inner };
 
     // A long text shows only the part where the cursor is.
     let writing = Rect { x: inner.x + 2, width: inner.width.saturating_sub(2), height: 1, ..inner };

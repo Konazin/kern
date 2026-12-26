@@ -210,7 +210,7 @@ struct LazyModel {
 
 impl LazyModel {
     fn new(models: Arc<Models>) -> Self {
-        let backend = Mutex::new(Arc::new(HttpBackend::new(models.url())));
+        let backend = Mutex::new(Arc::new(HttpBackend::at(models.endpoint())));
         Self { models, server: Mutex::default(), backend }
     }
 
@@ -225,9 +225,12 @@ impl LazyModel {
                 *server = Some((options, opened));
             }
         }
-        let url = server.as_ref().map_or(self.models.url(), |(_, server)| server.url());
+        let backend = match &*server {
+            Some((_, server)) => HttpBackend::new(server.url()),
+            None => HttpBackend::at(self.models.endpoint()),
+        };
         // A new one each time, because the person may restart their server with another model.
-        *self.backend.lock().unwrap() = Arc::new(HttpBackend::new(url));
+        *self.backend.lock().unwrap() = Arc::new(backend);
         Ok(())
     }
 
@@ -259,6 +262,6 @@ impl Backend for LazyModel {
 
     /// Asked while nothing is running too, so a new look each time: the person may have changed the model.
     fn abilities(&self) -> Option<Abilities> {
-        HttpBackend::new(self.backend().url()).abilities()
+        self.backend().again().abilities()
     }
 }

@@ -4,6 +4,7 @@ pub mod approve;
 pub mod config;
 pub mod demo;
 pub mod download;
+pub mod endpoints;
 pub mod explain;
 pub mod extras;
 pub mod judge;

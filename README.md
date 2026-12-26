@@ -5,7 +5,7 @@ Agente de código para modelos locais pequenos em PCs fracos, escrito em Rust. O
 - **Leve.** Um arquivo de 6 MB, sem Node nem Python. Usou 6 MB de RAM nos testes, sem contar o modelo.
 - **Prompt curto.** Instruções e ferramentas somam uns 800 tokens. Skills e MCP só gastam prompt quando ligados, e mesmo assim entram só os nomes.
 - **Preso ao projeto.** No Linux, os comandos aprovados rodam numa sandbox: só mudam o projeto, não veem suas senhas e ficam sem internet até você deixar.
-- **Tudo no seu computador.** O Kern conversa com o `llama-server` da sua máquina. Só usa a internet quando você pede para baixar um modelo ou atualizar.
+- **Tudo no seu computador.** O Kern conversa com o `llama-server` da sua máquina, ou com o servidor de modelos que você escolher. Só usa a internet quando você pede para baixar um modelo ou atualizar.
 
 Estado: em preparação para a versão 1.0, ainda sem nada publicado. Funciona com modelos reais no Linux. No Windows, passa nos testes automáticos, mas ninguém usou no dia a dia ainda, e lá não há sandbox.
 
@@ -210,6 +210,8 @@ O Kern fala a versão 2026-07-28 do protocolo e as anteriores desde 2024-11-05. 
 ## Configurar
 
 Na primeira vez, o Kern mostra os modelos GGUF que achou no computador e diz se cada um cabe na placa de vídeo ou na RAM. Ele também recomenda um e baixa por você, se você quiser: mostra o progresso, pode parar e continuar outro dia, e confere se o arquivo é o certo. O download usa o `curl`, que já vem no Windows, no macOS e em quase todo Linux; sem ele, o Kern diz de onde baixar. Depois, `/modelo` troca quando você quiser, e a escolha fica guardada. O `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), precisa estar instalado. Se houver mais de um no computador, como o que o Unsloth traz, o Kern usa o mais novo; `kern status` mostra qual.
+
+Para usar um modelo que já está aberto em outro programa ou em outro computador, `/modelo` tem uma segunda aba, **Endpoint**. Escreve o endereço, como `127.0.0.1:8080`, e o Kern pede a lista em `/v1/models` e mostra os modelos com o endereço do lado. Serve para `llama-server`, Ollama, LM Studio, Unsloth Studio e outros com a mesma interface da OpenAI. Se o servidor pedir uma chave, escreve depois do endereço, com um espaço no meio; ela fica no arquivo `endpoints` da pasta de dados do Kern, que no Linux e no macOS só o seu usuário lê. Só funciona com `http`: a chave e a conversa vão sem criptografia, então usa só na sua máquina ou numa rede de confiança. Nesses modelos, quem escolhe o contexto é o servidor.
 
 O contexto e o uso da placa saem do tamanho do modelo e da memória do computador. `/contexto` mostra os tamanhos que o modelo aceita, diz onde cada um cabe e guarda a sua escolha para aquele modelo; também dá para escrever um número. Quando o contexto não cabe inteiro na placa, o Kern o guarda em 8 bits em vez de 16, o que usa metade da memória. O que ainda passar da placa vai para a RAM e deixa tudo mais lento. As recomendações seguem esta tabela, com 3 GB ou mais de RAM livres para o resto do sistema:
 
