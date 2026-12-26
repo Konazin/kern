@@ -473,7 +473,7 @@ fn block_rows(entry: &Entry, width: usize) -> Vec<Row> {
             }
             rows
         }
-        Block::Shell { command, output, state, summary } => {
+        Block::Shell { command, output, state, summary, .. } => {
             let (mark, color) = state_mark(*state);
             let mut title = vec![span(format!("{mark} "), color), bold(format!("! {command}"), YELLOW)];
             if !summary.is_empty() {
@@ -685,7 +685,7 @@ fn composer(frame: &mut Frame, app: &mut App, area: Rect, rows: &[String], curso
         y += 1;
     }
     let input = row(area, y, shown as u16 + 2);
-    let waiting = app.question.as_ref().is_some_and(|question| !question.explaining);
+    let waiting = app.choosing();
     let block = Box::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(LINE))

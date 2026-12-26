@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kern_llm::{Cancel, ToolCall};
@@ -169,6 +170,8 @@ pub struct Toolbox {
     verify_command: Option<String>,
     extras: Extras,
     sandbox: Option<Sandbox>,
+    /// Commands in the sandbox have internet from the start.
+    internet: Arc<AtomicBool>,
     /// The latest run of the project's tests, while nothing changed after it.
     fresh: RefCell<Option<Verification>>,
     /// The person approved the tests during this request, so they are not asked about after each edit.
@@ -190,6 +193,7 @@ impl Toolbox {
             workspace,
             extras: Extras::default(),
             sandbox: None,
+            internet: Arc::default(),
             fresh: RefCell::default(),
             tests_approved: Cell::default(),
             unfinished: None,
@@ -234,6 +238,11 @@ impl Toolbox {
     /// Holds approved commands inside the project from now on.
     pub fn set_sandbox(&mut self, sandbox: Option<Sandbox>) {
         self.sandbox = sandbox;
+    }
+
+    /// Shares the switch that gives internet to commands without asking each time.
+    pub fn set_internet(&mut self, internet: Arc<AtomicBool>) {
+        self.internet = internet;
     }
 
     /// Plugs in skills and tools from outside, in place of those from before.
@@ -526,7 +535,10 @@ impl Toolbox {
             // Reading may have been approved without a person, so the repository cannot choose programs to run.
             git::harden(&mut argv);
         }
-        let reach = policy::reach(&argv);
+        let reach = match policy::reach(&argv) {
+            Reach::Project if self.internet.load(Ordering::Relaxed) => Reach::Internet,
+            reach => reach,
+        };
         let output = self.start(&argv, reach, cancel)?;
         if self.sandbox.is_none() || reach != Reach::Project || output.success() || !wanted_internet(&output.text) {
             return Ok(output);

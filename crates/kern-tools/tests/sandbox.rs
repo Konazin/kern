@@ -103,6 +103,21 @@ fn internet_needs_its_own_yes() {
 }
 
 #[test]
+fn the_switch_gives_internet_from_the_start() {
+    let Some(mut setup) = setup() else { return };
+    let outside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let reach = format!(
+        "import socket\nsocket.create_connection(('127.0.0.1', {}), 5)\n",
+        outside.local_addr().unwrap().port()
+    );
+    fs::write(setup.folder.path().join("app/reach.py"), reach).unwrap();
+    assert!(!setup.run("python reach.py").text.contains("exit code 0"));
+    setup.tools.set_internet(Arc::new(true.into()));
+    assert!(setup.run("python reach.py").text.contains("exit code 0"));
+    assert!(!setup.asked.lock().unwrap().iter().any(|request| matches!(request, Approval::Internet { .. })));
+}
+
+#[test]
 fn stopping_reaches_what_runs_inside() {
     let Some(mut setup) = setup() else { return };
     // Its own session, which is how a program escapes from a group that is being stopped.

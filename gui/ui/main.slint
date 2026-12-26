@@ -1,11 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
 import { Look, Say, Icon, Press, Button, Mark, Name } from "base.slint";
 import { Side, Row, RowKind } from "side.slint";
-import { Chat, Changes, Piece, PieceKind, DiffLine } from "chat.slint";
+import { Chat, Changes, Piece, PieceKind, DiffLine, Changed } from "chat.slint";
 import { Composer, Mode } from "composer.slint";
 import { Settings, Setting } from "settings.slint";
+import { Console, Line, Run } from "console.slint";
 
-export { Look, Say, Row, RowKind, Piece, PieceKind, DiffLine, Mode, Setting }
+export { Look, Say, Row, RowKind, Piece, PieceKind, DiffLine, Mode, Setting, Line, Run }
 
 export enum View { home, chat, extras, settings }
 export struct Bit { x: length, y: length, letter: string, color: color, opacity: float }
@@ -163,6 +164,8 @@ export component Main inherits Window {
     in property <string> panel-added;
     in property <string> panel-removed;
     in property <[DiffLine]> panel-lines;
+    in property <[Changed]> panel-files;
+    callback pick-file(int);
     in property <string> panel-text;
     in property <string> panel-note;
     in property <bool> panel-risky;
@@ -249,6 +252,26 @@ export component Main inherits Window {
     callback add-extra;
     callback shortcut(string) -> bool;
 
+    // The terminal of the open project.
+    in property <bool> console-open;
+    in property <[Line]> console-lines;
+    in property <string> console-title;
+    in property <string> console-address;
+    in property <bool> console-selected;
+    out property <bool> console-focused: console.focused;
+    out property <int> console-columns: console.columns;
+    out property <int> console-rows: console.rows;
+    property <length> console-height: 280px;
+    callback toggle-console;
+    callback console-news;
+    callback console-typed(string, bool, bool, bool);
+    callback console-mouse(int, int, int, bool, bool);
+    callback console-scrolled(int, int, int);
+    callback console-browse;
+    callback console-cite;
+    callback console-end;
+    public function focus-console() { console.take-focus(); }
+
     // The opening covers everything, and goes away little by little.
     in property <bool> opening;
     in property <image> opening-picture;
@@ -261,6 +284,7 @@ export component Main inherits Window {
     public function put(text: string) { composer.put(text); }
     public function to-end() { chat.go-to-end(); }
     public function copy-text(text: string) { copied.text = text; copied.select-all(); copied.copy(); }
+    public function paste-text() -> string { copied.text = ""; copied.paste(); return copied.text; }
     property <bool> narrow: root.width < 760px;
     property <bool> tight: root.width < 1100px;
 
@@ -276,6 +300,9 @@ export component Main inherits Window {
         capture-key-pressed(event) => {
             // What the person types is not lost: it goes on to the box.
             if (root.opening) { root.skip-opening(); return event.text == Key.Escape || event.text == Key.Return ? accept : reject; }
+            if (event.modifiers.control && !event.modifiers.shift && event.text == "j" && !root.picking) { root.toggle-console(); return accept; }
+            // The keys belong to the programs of the terminal while it has the focus.
+            if (console.focused) { return reject; }
             if (event.modifiers.control && !event.modifiers.shift && root.shortcut(event.text)) { return accept; }
             if (event.text == Key.Escape && !root.picking && root.busy) { root.stop(); return accept; }
             return reject;
@@ -306,8 +333,10 @@ export component Main inherits Window {
                 menu(i, x, y) => { root.menu-row(i); root.menu-x = x; root.menu-y = y; root.menu-open = true; }
                 replay => { root.replay(); }
             }
+            VerticalLayout {
+            horizontal-stretch: 1;
             stage := Rectangle {
-                horizontal-stretch: 1;
+                vertical-stretch: 1;
                 clip: true;
                 VerticalLayout {
                     x: 0px;
@@ -330,9 +359,9 @@ export component Main inherits Window {
                         changed height => { root.sky-size(self.width, self.height); }
                         init => { root.sky-size(self.width, self.height); }
                         clip: true;
-                        Image { source: root.name; width: 100%; height: 100%; image-fit: fill; accessible-role: image; accessible-label: "Kern"; }
+                        Image { visible: parent.height >= 120px; source: root.name; width: 100%; height: 100%; image-fit: fill; accessible-role: image; accessible-label: "Kern"; }
                         for bit in root.bits: Text { x: bit.x - 4px; y: bit.y - 8px; text: bit.letter; color: bit.color; opacity: bit.opacity; font-family: Look.mono; font-size: 11px; }
-                        Image { source: root.disc; x: root.hole-x - self.width / 2; y: root.hole-y - self.height / 2; width: root.hole-width; height: self.width * 56 / 124; image-fit: fill; }
+                        Image { visible: parent.height >= 120px; source: root.disc; x: root.hole-x - self.width / 2; y: root.hole-y - self.height / 2; width: root.hole-width; height: self.width * 56 / 124; image-fit: fill; }
                         touch := TouchArea {
                             moved => { root.sky-pull(self.mouse-x, self.mouse-y); }
                             changed mouse-x => { if (self.has-hover) { root.sky-pull(self.mouse-x, self.mouse-y); } }
@@ -385,6 +414,8 @@ export component Main inherits Window {
                             free => { root.free(); }
                             context-size => { root.context-size(); }
                             commands => { root.search(); }
+                            console-open: root.console-open;
+                            console => { root.toggle-console(); }
                         }
                         if root.view == View.home: HorizontalLayout {
                             alignment: center;
@@ -422,6 +453,8 @@ export component Main inherits Window {
                     added: root.panel-added;
                     removed: root.panel-removed;
                     lines: root.panel-lines;
+                    files: root.panel-files;
+                    pick(i) => { root.pick-file(i); }
                     text: root.panel-text;
                     note: root.panel-note;
                     risky: root.panel-risky;
@@ -445,6 +478,25 @@ export component Main inherits Window {
                     background: Look.raised;
                     said := Text { width: min(self.preferred-width, stage.width - 76px); text: root.notice; color: Look.text; font-size: 14px; wrap: word-wrap; horizontal-alignment: center; }
                 }
+            }
+            console := Console {
+                visible: root.console-open;
+                height: root.console-open ? max(110px, min(root.console-height, root.height - 260px)) : 0px;
+                lines: root.console-lines;
+                title: root.console-title;
+                address: root.console-address;
+                selected: root.console-selected;
+                changed focused => { root.console-news(); }
+                size => { root.console-news(); }
+                drag(by) => { root.console-height = max(110px, min(self.height - by, root.height - 260px)); }
+                typed(text, control, alt, shift) => { root.console-typed(text, control, alt, shift); }
+                mouse(what, column, row, right, shift) => { root.console-mouse(what, column, row, right, shift); }
+                scrolled(lines, column, row) => { root.console-scrolled(lines, column, row); }
+                browse => { root.console-browse(); }
+                cite => { root.console-cite(); }
+                hide => { root.toggle-console(); }
+                end => { root.console-end(); }
+            }
             }
         }
     }

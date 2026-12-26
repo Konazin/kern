@@ -14,6 +14,8 @@ export struct Piece {
     end: bool,
 }
 
+/// A file that the task changed.
+export struct Changed { path: string, added: string, removed: string, shown: bool }
 export struct DiffLine { number: string, sign: string, code: string }
 
 export component Chat inherits Rectangle {
@@ -143,6 +145,8 @@ export component Chat inherits Rectangle {
 
 // The change that waits for an answer, or the one that was made.
 export component Changes inherits Rectangle {
+    in property <[Changed]> files;
+    callback pick(int);
     in property <string> title;
     in property <string> path;
     in property <string> added;
@@ -170,7 +174,30 @@ export component Changes inherits Rectangle {
             Text { text: root.title; color: Look.text; font-size: 17px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Press { width: 36px; height: 36px; label: "×"; clicked => { root.close(); } Icon { width: 14px; height: 14px; commands: "M 2 2 L 16 16 M 16 2 L 2 16"; } }
         }
-        if root.path != "": HorizontalLayout {
+        if root.files.length > 1: Flickable {
+            height: min(5.5, root.files.length) * 32px + 10px;
+            content-height: root.files.length * 32px;
+            VerticalLayout {
+                alignment: start;
+                padding-left: 10px;
+                padding-right: 10px;
+                for file[i] in root.files: Press {
+                    height: 32px;
+                    back: file.shown ? Look.raised : transparent;
+                    label: file.path;
+                    clicked => { root.pick(i); }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text { text: file.path; color: file.shown ? Look.text : Look.body; font-family: Look.mono; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Text { text: file.added; color: Look.green; font-size: 13px; vertical-alignment: center; }
+                        Text { text: file.removed; color: Look.red; font-size: 13px; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+        if root.path != "" && root.files.length < 2: HorizontalLayout {
             padding-left: 18px;
             padding-right: 18px;
             padding-bottom: 12px;

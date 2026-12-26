@@ -2,6 +2,8 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod browse;
+mod console;
 mod disc;
 mod opening;
 mod palette;

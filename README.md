@@ -123,7 +123,7 @@ Enquanto o modelo trabalha, dá para ler o que ele pensa e cada linha que ele es
 
 Arraste o mouse para selecionar: o texto vai para a área de transferência quando você solta, sem as quebras que a tela fez. Dois cliques pegam a palavra. Por SSH, a cópia depende de o terminal aceitar OSC 52.
 
-Uma mensagem que começa com `!` roda o comando no seu terminal, sem passar pelo modelo e fora do sandbox: `!git log`. A saída aparece na conversa e vai junto no próximo pedido.
+Uma mensagem que começa com `!` roda o comando no seu terminal, sem passar pelo modelo e fora da sandbox: `!git log`. A saída aparece na conversa e vai junto no próximo pedido. Vários rodam ao mesmo tempo, então um servidor pode ficar aberto (`!npm run dev`); `Esc` para o último, e fechar o Kern para todos. Também funciona com uma pergunta do Kern aberta.
 
 `/pensar` escolhe quanto o modelo pensa antes de agir: desligado, pouco, médio ou muito. O Kern lê do próprio modelo se ele aceita isso. O pensamento volta para o modelo enquanto ele faz a mesma tarefa e sai do contexto quando falta espaço.
 
@@ -144,6 +144,10 @@ cargo run --release -- PASTA    # um projeto seu; sem a pasta, abre o último us
 ```
 
 Ela tem uma abertura animada de seis segundos, com ou sem som, que vem desligada: liga na configuração. É desenhada na hora, com as cores escolhidas, e qualquer tecla ou clique pula. O som usa o `pw-play`, o `paplay` ou o `aplay` do sistema; sem nenhum deles, ela toca muda.
+
+`Ctrl+J` abre um terminal dentro da janela, um por projeto, na pasta dele. É o seu shell, com a sua conta e fora da sandbox. Ele só liga quando você abre, e escondê-lo não para o que está rodando. `Ctrl+Shift+C` e `Ctrl+Shift+V` copiam e colam; com texto selecionado, um botão manda o trecho para a mensagem; e, quando aparece um endereço local, como `localhost:5173`, outro botão abre no navegador.
+
+O painel ao lado da conversa lista todos os arquivos que a tarefa mudou, e um clique mostra as mudanças de cada um.
 
 São cinco cores, na configuração: Rosa, Eclipse, Netuno, Aurora e Nebulosa. A cor muda a janela inteira, dos fundos aos botões.
 
@@ -169,7 +173,7 @@ No Linux, com o [bubblewrap](https://github.com/containers/bubblewrap) instalado
 
 - só dá para escrever no projeto e numa pasta temporária;
 - a sua pasta pessoal é outra, vazia. Aparecem dela só as linguagens instaladas (`~/.cargo/bin`, `~/.nvm`, o que está no `PATH`), sem chaves nem senhas;
-- não há internet. Se o comando falhar por isso, o Kern pergunta se pode rodar de novo com ela;
+- não há internet. Se o comando falhar por isso, o Kern pergunta se pode rodar de novo com ela. `/internet` libera de vez para os comandos do modelo;
 - os hooks e a configuração do git ficam como estão, porque rodariam depois, do lado de fora;
 - os serviços da sua sessão, como o Docker e o D-Bus, não aparecem.
 
@@ -236,6 +240,9 @@ thinking = "off"
 
 # Para depois de 40 passos sem mudar nenhum arquivo, ou de 400 no total. É o que /limite liga e desliga.
 step_limit = true
+
+# Internet para os comandos do modelo sem perguntar. É o que /internet liga e desliga.
+internet = false
 
 # Desligado, quem cuida do mouse e da seleção é o terminal.
 mouse = true

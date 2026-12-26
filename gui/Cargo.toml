@@ -14,6 +14,8 @@ kern-cli = { path = "../crates/kern-cli" }
 kern-llm = { path = "../crates/kern-llm" }
 kern-tools = { path = "../crates/kern-tools" }
 fontdue = "0.9"
+# The screen of the terminal, and the door to its programs on each system.
+alacritty_terminal = { version = "0.26", default-features = false }
 # Drawn by the processor: no graphics card is needed, and the memory stays low.
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
 # The system's own window to pick a folder.

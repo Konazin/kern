@@ -77,6 +77,7 @@ pub enum News {
     Tested(Option<Verification>),
     /// All that the person's command said so far, and how it ended.
     Ran {
+        id: u64,
         output: String,
         end: Option<Ended>,
     },
@@ -224,23 +225,23 @@ impl Approver for Gate {
 }
 
 /// The person may be waiting for a whole build.
-const PATIENCE: Duration = Duration::from_secs(30 * 60);
+const PATIENCE: Duration = Duration::from_secs(24 * 60 * 60);
 const OUTPUT: usize = 64 * 1024;
 
 /// Runs a command of the person beside the agent, which may be busy.
-pub fn run_command(command: String, folder: PathBuf, cancel: Cancel, news: Sender<News>) {
+pub fn run_command(id: u64, command: String, folder: PathBuf, cancel: Cancel, news: Sender<News>) -> JoinHandle<()> {
     thread::spawn(move || {
         let limits = Limits { timeout: PATIENCE, output: OUTPUT };
         let result = run_for_person(&command, &folder, &limits, &cancel, &mut |output| {
-            let _ = news.send(News::Ran { output, end: None });
+            let _ = news.send(News::Ran { id, output, end: None });
         });
         let (output, end) = match result {
             Ok(done) if done.timed_out => (done.text, Ended::TimedOut),
             Ok(done) => (done.text, Ended::Code(done.code)),
             Err(error) => (String::new(), Ended::Failed(error.to_string())),
         };
-        let _ = news.send(News::Ran { output, end: Some(end) });
-    });
+        let _ = news.send(News::Ran { id, output, end: Some(end) });
+    })
 }
 
 /// Runs jobs until the sender goes away. `prepare` gets the model ready before the first request.

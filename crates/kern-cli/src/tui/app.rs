@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use kern_core::{Answer, Error, Event, Exchange, Stop};
@@ -104,6 +105,7 @@ pub enum Action {
     Think(Thinking),
     /// Turns the limit of steps on or off.
     StepLimit,
+    Internet,
     Projects,
     OpenTab(PathBuf),
     Reopen,
@@ -116,7 +118,7 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 21] = [
+pub const COMMANDS: [(Action, &str); 22] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Plan, "Shift+Tab"),
@@ -134,6 +136,7 @@ pub const COMMANDS: [(Action, &str); 21] = [
     (Action::Contexts, ""),
     (Action::Thinking, ""),
     (Action::StepLimit, ""),
+    (Action::Internet, ""),
     (Action::Extras, ""),
     (Action::Status, ""),
     (Action::Languages, ""),
@@ -223,6 +226,7 @@ pub enum Block {
     },
     /// A command that the person ran with `!`.
     Shell {
+        id: u64,
         command: String,
         output: String,
         state: StepState,
@@ -367,6 +371,8 @@ pub struct Info {
     pub thinking: Dial,
     /// Whether a request ends after many steps, in every tab.
     pub limited: Arc<AtomicBool>,
+    /// Whether commands of the model have internet without asking, in every tab.
+    pub internet: Arc<AtomicBool>,
     /// `None` when the model is not open yet.
     pub abilities: Arc<dyn Fn() -> Option<Abilities>>,
 }
@@ -423,8 +429,12 @@ pub struct App {
     pub copied: Option<String>,
     press: Option<Press>,
     pace: Pace,
-    /// Stops the command that the person is running.
-    shell: Option<Cancel>,
+    /// Stop each command that the person is running, from the oldest to the latest.
+    shells: Vec<(u64, Cancel, JoinHandle<()>)>,
+    /// How many commands the person ran.
+    commands: u64,
+    /// What was in the message box before a command took its place, while a question waits.
+    aside: Option<String>,
     /// What the person ran since the last request.
     ran: Vec<String>,
 }
@@ -470,7 +480,9 @@ impl App {
             copied: None,
             press: None,
             pace: Pace::default(),
-            shell: None,
+            shells: Vec::new(),
+            commands: 0,
+            aside: None,
             ran: Vec::new(),
         }
     }
@@ -537,7 +549,7 @@ impl App {
 
     /// Something on screen changes by itself, such as a clock or a passing notice.
     pub fn ticking(&self) -> bool {
-        self.busy() || self.shell.is_some() || self.notice.is_some() || self.beyond() != 0
+        self.busy() || !self.shells.is_empty() || self.notice.is_some() || self.beyond() != 0
     }
 
     /// What the model is doing, said with some grace.
@@ -613,13 +625,25 @@ impl App {
         self.cancel.clone()
     }
 
-    /// Stops the current task, if any.
+    /// Stops the current task or, without one, the latest command of the person. A server may stay open meanwhile.
     pub fn stop(&mut self) {
-        self.cancel.cancel();
-        if let Some(shell) = &self.shell {
+        if !self.busy()
+            && let Some((_, shell, _)) = self.shells.last()
+        {
             shell.cancel();
         }
+        self.cancel.cancel();
         self.question = None;
+    }
+
+    /// Stops everything that this conversation started.
+    pub fn close(&mut self) -> Vec<JoinHandle<()>> {
+        self.stop();
+        let stop = |(_, shell, thread): (u64, Cancel, JoinHandle<()>)| {
+            shell.cancel();
+            thread
+        };
+        self.shells.drain(..).map(stop).collect()
     }
 
     // ---------------------------------------------------------------- mouse
@@ -804,12 +828,13 @@ impl App {
 
     pub fn paste(&mut self, text: &str) {
         self.last_key = Instant::now();
+        let choosing = self.choosing();
         match &mut self.picker {
             Some(picker) => {
                 picker.write(text);
                 self.suggest();
             }
-            None if self.question.as_ref().is_some_and(|q| !q.explaining) => {}
+            None if choosing => {}
             None => self.editor.insert(text),
         }
     }
@@ -843,18 +868,29 @@ impl App {
         }
         if self.picker.is_some() {
             self.key_in_picker(key, ctrl);
-        } else if self.question.as_ref().is_some_and(|q| !q.explaining) {
+        } else if self.choosing() {
             self.key_in_question(key, typed_before);
         } else {
             self.key_in_editor(key, ctrl);
         }
+        if self.editor.is_empty()
+            && let Some(aside) = self.aside.take()
+        {
+            self.editor.insert(&aside);
+        }
+    }
+
+    /// The keys answer the question, unless the person is writing what to change or a command with `!`.
+    pub fn choosing(&self) -> bool {
+        self.question.as_ref().is_some_and(|question| !question.explaining)
+            && !self.editor.text().trim_start().starts_with('!')
     }
 
     /// Ctrl+C stops the smallest thing first and only leaves when there is nothing else to stop.
     fn interrupt(&mut self) {
         if self.picker.is_some() {
             self.picker = None;
-        } else if self.busy() || self.shell.is_some() {
+        } else if self.busy() || !self.shells.is_empty() {
             self.stop();
         } else if !self.editor.is_empty() {
             self.editor.clear();
@@ -971,6 +1007,14 @@ impl App {
                 if was_writing && question.since.elapsed() < TYPING {
                     return;
                 }
+                if letter == '!' {
+                    // The question waits while the person writes and runs a command.
+                    if !self.editor.is_empty() {
+                        self.aside = Some(self.editor.text().to_string());
+                        self.editor.clear();
+                    }
+                    return self.editor.insert("!");
+                }
                 let (letter, texts) = (letter.to_ascii_uppercase(), t());
                 if letter == texts.yes_key {
                     self.choose(Choice::Yes);
@@ -1028,7 +1072,7 @@ impl App {
                 self.editor.clear();
                 self.question.as_mut().unwrap().explaining = false;
             }
-            KeyCode::Esc if self.busy() || self.shell.is_some() => self.stop(),
+            KeyCode::Esc if self.busy() || !self.shells.is_empty() => self.stop(),
             KeyCode::Esc => self.scroll = 0,
             KeyCode::Char(letter) if ctrl && !explaining => match letter {
                 'k' => self.open_commands(),
@@ -1084,9 +1128,6 @@ impl App {
             }
             return;
         }
-        if self.running_command().is_some() && self.shell.is_some() {
-            return self.tell(t().one_command);
-        }
         let command = self.running_command().map(str::to_string);
         let text = self.editor.send();
         if let Some(command) = command {
@@ -1121,17 +1162,30 @@ impl App {
     /// The command in the message box, when it starts with `!`.
     pub fn running_command(&self) -> Option<&str> {
         let command = self.editor.text().trim_start().strip_prefix('!')?.trim();
-        (self.question.is_none() && !command.is_empty()).then_some(command)
+        (!self.question.as_ref().is_some_and(|question| question.explaining) && !command.is_empty()).then_some(command)
     }
 
     /// Runs what the person wrote. The model hears about it with the next request.
     fn run(&mut self, command: String) {
         let cancel = Cancel::default();
-        self.shell = Some(cancel.clone());
+        self.commands += 1;
+        let id = self.commands;
         self.scroll = 0;
         let (output, summary) = Default::default();
-        self.add(Block::Shell { command: command.clone(), output, state: StepState::Running, summary });
-        worker::run_command(command, self.info.root.clone(), cancel, self.info.news.clone());
+        self.add(Block::Shell { id, command: command.clone(), output, state: StepState::Running, summary });
+        let thread = worker::run_command(id, command, self.info.root.clone(), cancel.clone(), self.info.news.clone());
+        self.shells.push((id, cancel, thread));
+    }
+
+    /// What the commands that are still open, such as a server, printed so far.
+    fn still_running(&self) -> Vec<String> {
+        let said = |entry: &Entry| match &entry.block {
+            Block::Shell { command, output, state: StepState::Running, .. } => {
+                Some(format!("$ {command}\n{}\n(still running)", kern_tools::shorten(output, RAN_OUTPUT)))
+            }
+            _ => None,
+        };
+        self.entries.iter().filter_map(said).collect()
     }
 
     fn ask(&mut self, text: String) {
@@ -1143,7 +1197,8 @@ impl App {
         self.scroll = 0;
         self.streaming = None;
         let cancel = self.start(t().thinking);
-        let ran = std::mem::take(&mut self.ran);
+        let mut ran = std::mem::take(&mut self.ran);
+        ran.extend(self.still_running());
         let ran = if ran.is_empty() { String::new() } else { format!("{RAN}\n{}\n]", ran.join("\n")) };
         self.send(Job::Ask { text, ran, moment, cancel });
     }
@@ -1347,6 +1402,13 @@ impl App {
                 let on = !self.info.limited.fetch_xor(true, Ordering::Relaxed);
                 match config::save_step_limit(&self.info.data, on) {
                     Ok(()) => self.tell(t().step_limit_set[usize::from(on)]),
+                    Err(error) => self.tell((t().not_saved)(&error.to_string())),
+                }
+            }
+            Action::Internet => {
+                let on = !self.info.internet.fetch_xor(true, Ordering::Relaxed);
+                match config::save_internet(&self.info.data, on) {
+                    Ok(()) => self.tell(t().internet_set[usize::from(on)]),
                     Err(error) => self.tell((t().not_saved)(&error.to_string())),
                 }
             }
@@ -1684,9 +1746,7 @@ impl App {
         self.home_choice = 0;
         self.work = Work::Idle;
         self.ran.clear();
-        if let Some(shell) = self.shell.take() {
-            shell.cancel();
-        }
+        self.shells.drain(..).for_each(|(_, shell, _)| shell.cancel());
         let mut rules = self.rules.lock().unwrap();
         rules.commands.clear();
         rules.internet.clear();
@@ -1729,8 +1789,8 @@ impl App {
                 };
                 let risky = argv.as_ref().is_some_and(|argv| needs_person(argv, &self.workspace));
                 let note = match argv.filter(|_| self.info.sandbox).map(|argv| reach(&argv)) {
-                    Some(Reach::Project) => t().inside_project,
-                    Some(Reach::Internet) => t().inside_internet,
+                    Some(Reach::Project) if !self.info.internet.load(Ordering::Relaxed) => t().inside_project,
+                    Some(Reach::Project | Reach::Internet) => t().inside_internet,
                     Some(Reach::Computer) => t().outside_sandbox,
                     None if risky => t().risky,
                     None => "",
@@ -1807,7 +1867,7 @@ impl App {
                     None => self.finish_step(StepState::Denied, t().no_tests),
                 }
             }
-            News::Ran { output, end } => self.ran(output, end),
+            News::Ran { id, output, end } => self.ran(id, output, end),
             News::Compacted(changed) => {
                 self.work = Work::Idle;
                 self.tell(if changed { t().shortened } else { t().nothing_to_shorten });
@@ -1963,15 +2023,16 @@ impl App {
         self.entries.iter_mut().rev().find(running)
     }
 
-    fn ran(&mut self, now: String, end: Option<Ended>) {
-        let running = |entry: &&mut Entry| matches!(entry.block, Block::Shell { state: StepState::Running, .. });
+    fn ran(&mut self, which: u64, now: String, end: Option<Ended>) {
+        let running = |entry: &&mut Entry| matches!(entry.block, Block::Shell { id, .. } if id == which);
         // The person may have started another conversation meanwhile.
         let Some(entry) = self.entries.iter_mut().rev().find(running) else { return };
-        let Block::Shell { command, output, state, summary } = &mut entry.block else { return };
+        let Block::Shell { command, output, state, summary, .. } = &mut entry.block else { return };
         *output = now;
         entry.lines = None;
         let Some(end) = end else { return };
-        let stopped = self.shell.take().is_some_and(|shell| shell.is_cancelled());
+        let place = self.shells.iter().position(|(id, ..)| *id == which);
+        let stopped = place.is_some_and(|place| self.shells.remove(place).1.is_cancelled());
         (*state, *summary) = match end {
             _ if stopped => (StepState::Denied, t().interrupted.into()),
             Ended::Code(Some(0)) => (StepState::Done, String::new()),
@@ -2166,6 +2227,7 @@ mod tests {
             news: mpsc::channel().0,
             thinking: Dial::default(),
             limited: Arc::new(AtomicBool::new(true)),
+            internet: Arc::default(),
             abilities: Arc::new(|| None),
             sandbox: false,
             extras: Arc::new(Catalog::new(&Config::default(), folder.path(), Vec::new())),
@@ -2326,7 +2388,7 @@ mod tests {
         app.info.news = news;
         press(&mut app, "!echo oi | tr o O; exit 3\n");
         assert!(jobs.try_recv().is_err() && !app.busy(), "the model is not disturbed");
-        while app.shell.is_some() {
+        while !app.shells.is_empty() {
             app.receive(received.recv_timeout(Duration::from_secs(5)).unwrap());
         }
         assert!(draw(&mut app).contains("Oi"));
@@ -2335,6 +2397,34 @@ mod tests {
         assert_eq!(text, "viu");
         assert!(ran.contains("$ echo oi | tr o O; exit 3\nOi\n(exited with code 3)"), "{ran}");
         assert_eq!(format!("{text}{ran}").split(RAN).next(), Some("viu"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commands_run_side_by_side_and_do_not_answer_a_question() {
+        let (_folder, mut app, _jobs) = app();
+        let (news, received) = mpsc::channel();
+        app.info.news = news;
+        let (reply, answer) = mpsc::channel();
+        press(&mut app, "um rascunho");
+        app.receive(News::Approve { request: Approval::Command { command: "ls".into() }, score: None, reply });
+        app.question.as_mut().unwrap().since = Instant::now() - Duration::from_secs(5);
+        press(&mut app, "!sleep 30; yes yes\n");
+        assert!(answer.try_recv().is_err() && app.question.is_some(), "the letters of the command are not an answer");
+        assert_eq!(app.editor.text(), "um rascunho");
+        press(&mut app, "!echo nao\n");
+        assert!(answer.try_recv().is_err() && app.shells.len() == 2);
+        while app.shells.len() == 2 {
+            app.receive(received.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
+        assert_eq!(app.ran, ["$ echo nao\nnao\n(exit code 0)"]);
+        assert!(app.still_running()[0].starts_with("$ sleep 30; yes yes\n"));
+        press(&mut app, &t().yes_key.to_string());
+        assert_eq!(answer.try_recv(), Ok(Decision::Yes));
+        app.stop();
+        while !app.shells.is_empty() {
+            app.receive(received.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
     }
 
     fn answer(app: &mut App, question: &str) {
