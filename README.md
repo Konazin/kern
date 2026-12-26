@@ -234,6 +234,9 @@ max_output = 8192
 # Quanto o modelo pensa: "off", "low", "medium" ou "high". É o que /pensar guarda.
 thinking = "off"
 
+# Para depois de 40 passos sem mudar nenhum arquivo, ou de 400 no total. É o que /limite liga e desliga.
+step_limit = true
+
 # Desligado, quem cuida do mouse e da seleção é o terminal.
 mouse = true
 

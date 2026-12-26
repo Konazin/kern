@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use directories::ProjectDirs;
 use kern_llm::{Dial, Thinking};
@@ -15,6 +16,8 @@ use crate::language::t;
 
 /// File with the level of thinking chosen in the menu.
 const THINKING: &str = "thinking";
+/// It exists when the limit of steps was turned off in the menu.
+const NO_LIMIT: &str = "no-step-limit";
 const DEFAULT_URL: &str = "http://127.0.0.1:8080";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -25,6 +28,8 @@ pub struct Config {
     pub max_output: Option<usize>,
     /// How much the model thinks: a level, or just on and off.
     pub thinking: Option<Level>,
+    /// Off lets a request go on for as many steps as the model wants.
+    pub step_limit: Option<bool>,
     /// Off leaves the mouse to the terminal, with its own way to select text.
     pub mouse: bool,
     /// Score from which a command runs without asking, up to 1000.
@@ -64,6 +69,7 @@ impl Default for Config {
             url: None,
             max_output: None,
             thinking: None,
+            step_limit: None,
             mouse: true,
             score: None,
             sandbox: true,
@@ -100,12 +106,13 @@ impl Config {
         }
     }
 
-    /// What the agent needs to know, with the thinking chosen in the menu when the file says nothing.
+    /// What the agent needs to know, with what was chosen in the menu when the file says nothing.
     pub fn agent(&self, data: &Path) -> kern_core::Config {
         let mut settings = kern_core::Config::default();
         settings.max_output = self.max_output.unwrap_or(settings.max_output);
         let saved = || Thinking::from_code(&fs::read_to_string(data.join(THINKING)).ok()?);
         settings.thinking = Dial::new(self.thinking.map(|level| level.0).or_else(saved).unwrap_or_default());
+        settings.limited.store(self.step_limit.unwrap_or(!data.join(NO_LIMIT).exists()), Ordering::Relaxed);
         settings
     }
 
@@ -140,6 +147,15 @@ pub fn save_thinking(data: &Path, level: Thinking) -> std::io::Result<()> {
     fs::write(data.join(THINKING), level.code())
 }
 
+pub fn save_step_limit(data: &Path, on: bool) -> std::io::Result<()> {
+    let file = data.join(NO_LIMIT);
+    match on {
+        true if file.exists() => fs::remove_file(file),
+        true => Ok(()),
+        false => fs::write(file, ""),
+    }
+}
+
 fn folders() -> Result<ProjectDirs, String> {
     ProjectDirs::from("", "", "kern").ok_or_else(|| t().no_home.into())
 }
@@ -161,6 +177,20 @@ pub fn data_folder() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_step_limit_is_remembered_but_the_file_wins() {
+        let data = tempfile::tempdir().unwrap();
+        let limited = |text: &str| {
+            let config = toml::from_str::<Config>(text).unwrap();
+            config.agent(data.path()).limited.load(Ordering::Relaxed)
+        };
+        assert!(limited("") && !limited("step_limit = false"));
+        save_step_limit(data.path(), false).unwrap();
+        assert!(!limited("") && limited("step_limit = true"));
+        save_step_limit(data.path(), true).unwrap();
+        assert!(limited(""));
+    }
 
     #[test]
     fn thinking_is_a_level_or_a_switch() {
