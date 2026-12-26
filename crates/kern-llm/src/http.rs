@@ -138,6 +138,9 @@ impl HttpBackend {
         if let Some(model) = &self.endpoint.model {
             body["model"] = json!(model);
         }
+        if self.props().is_some() {
+            body["return_progress"] = json!(true);
+        }
         if self.is_ollama() {
             let effort = if request.thinking == Thinking::Off { "none" } else { request.thinking.code() };
             body["reasoning_effort"] = json!(effort);
@@ -381,6 +384,14 @@ impl Assembler {
             let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
             self.turn.usage.prompt = count("prompt_tokens");
             self.turn.usage.completion = count("completion_tokens");
+        }
+        if let Some(progress) = chunk.get("prompt_progress") {
+            let count = |key: &str| progress.get(key).and_then(Value::as_u64).unwrap_or(0);
+            let (all, read) =
+                (count("total").saturating_sub(count("cache")), count("processed").saturating_sub(count("cache")));
+            if let Some(share) = (read * 100).checked_div(all) {
+                on_piece(Piece::Read(share.min(100) as u8));
+            }
         }
         let Some(choice) = chunk.pointer("/choices/0") else { return Ok(()) };
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {

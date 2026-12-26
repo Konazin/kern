@@ -37,6 +37,10 @@ pub struct Words {
     pub question: fn(&str) -> String,
     pub apply_this: &'static str,
     pub applied: &'static str,
+    pub part: fn(usize, usize) -> String,
+    pub apply_part: fn(usize, usize) -> String,
+    pub refuse_part: &'static str,
+    pub refused_part: &'static str,
     pub files_changed: fn(usize) -> String,
     pub at_line: fn(&str) -> String,
     /// Each level of freedom, then only planning: name and what it means.
@@ -138,6 +142,10 @@ static ENGLISH: Words = Words {
     question: |project| format!("What shall we do in {project}?"),
     apply_this: "Apply this change?",
     applied: "Change applied",
+    part: |n, all| format!("Part {n} of {all}"),
+    apply_part: |n, all| format!("Apply {n} of {all} parts"),
+    refuse_part: "Refuse",
+    refused_part: "Refused",
     files_changed: |n| format!("{n} files changed"),
     at_line: |line| format!("On line {line}, "),
     modes: [
@@ -230,6 +238,10 @@ static PORTUGUESE: Words = Words {
     question: |project| format!("O que vamos fazer em {project}?"),
     apply_this: "Aplicar esta mudança?",
     applied: "Mudança aplicada",
+    part: |n, all| format!("Trecho {n} de {all}"),
+    apply_part: |n, all| format!("Aplicar {n} de {all} trechos"),
+    refuse_part: "Recusar",
+    refused_part: "Recusado",
     files_changed: |n| format!("{n} arquivos mudados"),
     at_line: |line| format!("Na linha {line}, "),
     modes: [
@@ -322,6 +334,10 @@ static SPANISH: Words = Words {
     question: |project| format!("¿Qué hacemos en {project}?"),
     apply_this: "¿Aplicar este cambio?",
     applied: "Cambio aplicado",
+    part: |n, all| format!("Parte {n} de {all}"),
+    apply_part: |n, all| format!("Aplicar {n} de {all} partes"),
+    refuse_part: "Rechazar",
+    refused_part: "Rechazada",
     files_changed: |n| format!("{n} archivos cambiados"),
     at_line: |line| format!("En la línea {line}, "),
     modes: [

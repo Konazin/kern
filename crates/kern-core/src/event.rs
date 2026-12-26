@@ -8,6 +8,8 @@ pub enum Event {
         context_used: usize,
         context_window: usize,
     },
+    /// How much of the prompt the model has read, in percent.
+    Read(u8),
     Text(String),
     /// More of the private reasoning.
     Thought(String),

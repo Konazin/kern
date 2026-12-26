@@ -14,7 +14,7 @@ use kern_core::{Agent, Answer, Error, Event, Exchange};
 use kern_llm::{Backend, Cancel};
 use kern_tools::{
     Access, Approval, Approver, Decision, Extras, Limits, Moment, RepositoryState, UndoReport, Verification, Workspace,
-    can_be_judged, command_words, is_safe, run_for_person,
+    can_be_judged, command_words, is_safe, run_for_person, split_diff,
 };
 
 pub type Prepare = Arc<dyn Fn(&Cancel) -> Result<(), kern_llm::Error> + Send + Sync>;
@@ -215,10 +215,13 @@ impl Approver for Gate {
                 score => self.ask(request, score),
             }
         };
-        if decision == Decision::Yes
-            && let Approval::Write { diff, .. } = request
-        {
-            let _ = self.place.news.send(News::Applied { diff: diff.clone() });
+        if let Approval::Write { diff, .. } = request {
+            let diff = match &decision {
+                Decision::Yes => diff.clone(),
+                Decision::Part { refused } => split_diff(diff, refused).0,
+                Decision::No { .. } => return decision,
+            };
+            let _ = self.place.news.send(News::Applied { diff });
         }
         decision
     }

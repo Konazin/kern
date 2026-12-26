@@ -316,6 +316,8 @@ struct Pace {
     /// Tokens of this reply, and when the first one came.
     tokens: usize,
     first: Option<Instant>,
+    /// How much of the prompt was read, in percent.
+    read: Option<u8>,
 }
 
 pub struct Question {
@@ -327,7 +329,7 @@ pub struct Question {
     /// What the model thinks of it, when it was asked.
     pub score: Option<u16>,
     reply: Sender<Decision>,
-    since: Instant,
+    pub since: Instant,
     /// The person is writing what to do instead.
     pub explaining: bool,
     pub scroll: usize,
@@ -563,6 +565,14 @@ impl App {
     pub fn pace(&self) -> (usize, usize) {
         let seconds = self.pace.first.map_or(0.0, |first| first.elapsed().as_secs_f32());
         (self.pace.tokens, if seconds < 1.0 { 0 } else { (self.pace.tokens as f32 / seconds).round() as usize })
+    }
+
+    /// How the reply goes, beside the phrase.
+    pub fn live(&self, time: &str) -> String {
+        match (self.pace(), self.pace.read) {
+            ((0, _), Some(share)) if share < 100 => (t().reading)(time, share),
+            ((tokens, speed), _) => (t().live)(time, tokens, speed),
+        }
     }
 
     fn activity(&mut self, activity: Activity) {
@@ -1055,7 +1065,7 @@ impl App {
         }
     }
 
-    fn answer(&mut self, decision: Decision) {
+    pub fn answer(&mut self, decision: Decision) {
         if let Some(question) = self.question.take() {
             let _ = question.reply.send(decision);
         }
@@ -1883,9 +1893,10 @@ impl App {
                 self.close_thought();
                 // Calls that never started belong to a reply that broke.
                 self.entries.retain(|entry| !is_draft(entry, None));
-                (self.pace.tokens, self.pace.first) = (0, None);
+                (self.pace.tokens, self.pace.first, self.pace.read) = (0, None, None);
                 self.doing(Activity::Thinking, t().thinking);
             }
+            Event::Read(share) => self.pace.read = Some(share),
             Event::Thought(text) => {
                 self.count();
                 self.doing(Activity::Thinking, t().thinking);

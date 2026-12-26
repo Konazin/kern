@@ -187,12 +187,11 @@ fn live_line(app: &App) -> Line<'static> {
         Work::Busy { since, .. } => since.elapsed(),
         _ => Duration::ZERO,
     };
-    let (tokens, speed) = app.pace();
     let mark = TURNING[since.as_millis() as usize / 200 % TURNING.len()];
     Line::from(vec![
         bold(format!("{mark} "), ACCENT),
         span(format!("{}…", app.phrase()), ACCENT),
-        span(format!("  {}", (t().live)(&clock_time(since), tokens, speed)), MUTED),
+        span(format!("  {}", app.live(&clock_time(since))), MUTED),
     ])
 }
 

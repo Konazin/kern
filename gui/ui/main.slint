@@ -166,6 +166,7 @@ export component Main inherits Window {
     in property <[DiffLine]> panel-lines;
     in property <[Changed]> panel-files;
     callback pick-file(int);
+    callback refuse-part(int);
     in property <string> panel-text;
     in property <string> panel-note;
     in property <bool> panel-risky;
@@ -455,6 +456,7 @@ export component Main inherits Window {
                     lines: root.panel-lines;
                     files: root.panel-files;
                     pick(i) => { root.pick-file(i); }
+                    refuse-part(i) => { root.refuse-part(i); }
                     text: root.panel-text;
                     note: root.panel-note;
                     risky: root.panel-risky;

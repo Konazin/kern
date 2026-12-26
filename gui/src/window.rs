@@ -20,7 +20,7 @@ use kern_cli::tui::worker::Level;
 use kern_cli::tui::{Shared, clock_time};
 use kern_cli::{config, models, projects};
 use kern_llm::{Machine, Message, ModelFile, Thinking, estimate_tokens};
-use kern_tools::{Approval, Extra as Addition, Workspace};
+use kern_tools::{Approval, Decision, Extra as Addition, Workspace};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
@@ -292,6 +292,8 @@ pub struct Gui {
     /// The lines of the terminal on the screen.
     console_rows: Vec<Vec<console::Run>>,
     console_at: Instant,
+    /// Parts of a change that the person refused, and the question that they belong to.
+    refused: (Option<Instant>, Vec<usize>),
     /// A later look at the terminal is already set.
     console_due: bool,
 }
@@ -470,6 +472,7 @@ impl Gui {
             console_rows: Vec::new(),
             console_at: now,
             console_due: false,
+            refused: (None, Vec::new()),
         };
         gui.paint_theme();
         Ok(gui)
@@ -624,7 +627,19 @@ impl Gui {
         if answer == Answer::Explain {
             self.ui().invoke_focus_box();
         }
-        self.tabs.app().choose(answer);
+        let (asked, refused) = std::mem::take(&mut self.refused);
+        let app = self.tabs.app();
+        let this = app.question.as_ref().map(|question| question.since);
+        match answer {
+            Answer::Yes if !refused.is_empty() && asked == this => {
+                let parts = match app.question.as_ref().map(|question| &question.request) {
+                    Some(Approval::Write { diff, .. }) => diff.lines().filter(|line| line.starts_with("@@")).count(),
+                    _ => 0,
+                };
+                app.answer(if refused.len() < parts { Decision::Part { refused } } else { false.into() });
+            }
+            _ => app.choose(answer),
+        }
         self.settle();
     }
 
@@ -1383,6 +1398,8 @@ impl Gui {
         say.set_rename(words.rename.into());
         say.set_delete(words.delete.into());
         say.set_delete_about(words.delete_about.into());
+        say.set_refuse_part(words.refuse_part.into());
+        say.set_refused_part(words.refused_part.into());
         say.set_cancel(words.cancel.into());
         say.set_save(words.save.into());
         say.set_go_back(words.go_back.into());
@@ -1604,8 +1621,7 @@ impl Gui {
         let app = self.tabs.app();
         match &app.work {
             Work::Busy { since, .. } if app.question.is_none() => {
-                let (tokens, speed) = app.pace();
-                format!("{}…  {}", app.phrase(), (t().live)(&clock_time(since.elapsed()), tokens, speed))
+                format!("{}…  {}", app.phrase(), app.live(&clock_time(since.elapsed())))
             }
             _ => String::new(),
         }
@@ -1633,6 +1649,10 @@ impl Gui {
 
         let (mut path, mut lines, mut files) = ("", Vec::new(), Vec::new());
         if let Some(question) = &app.question {
+            if self.refused.0 != Some(question.since) {
+                self.refused = (Some(question.since), Vec::new());
+            }
+            let refused = &self.refused.1;
             let (yes, always) = answers(question);
             let (text, note) = question_text(question);
             ui.set_panel_title(question_title(question).into());
@@ -1643,7 +1663,12 @@ impl Gui {
             ui.set_panel_always(always.into());
             ui.set_panel_change(question.explainable());
             if let Approval::Write { path: file, diff, .. } = &question.request {
-                (path, lines) = (file, pieces::diff(diff));
+                (path, lines) = (file, pieces::parts_of_diff(diff, refused, words().part));
+                let parts = lines.iter().filter(|line| line.sign == "@").count();
+                if !refused.is_empty() {
+                    ui.set_panel_yes((words().apply_part)(parts - refused.len(), parts).into());
+                    ui.set_panel_always("".into());
+                }
             }
         } else {
             ui.set_panel_text("".into());
@@ -1999,12 +2024,23 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
         if gui.tabs.app().question.is_some() {
             gui.tabs.app().choose(Answer::Explain);
         }
-        gui.ui().invoke_put((words().at_line)(&line).into());
+        // Each line gets a comment of its own, and all of them go in the same message.
+        let draft = gui.ui().get_draft();
+        let draft = if draft.trim().is_empty() { String::new() } else { format!("{}\n", draft.trim_end()) };
+        gui.ui().invoke_put(format!("{draft}{}", (words().at_line)(&line)).into());
     });
     on!(on_pick_file, |gui, row| {
         let files = gui.shown.map(|index| changed_files(gui.tabs.app(), index)).unwrap_or_default();
         if let Some((index, ..)) = files.get(row as usize) {
             gui.shown = Some(*index);
+        }
+        gui.show();
+    });
+    on!(on_refuse_part, |gui, part| {
+        let (part, refused) = (part as usize, &mut gui.refused.1);
+        match refused.iter().position(|&other| other == part) {
+            Some(place) => drop(refused.remove(place)),
+            None => refused.push(part),
         }
         gui.show();
     });

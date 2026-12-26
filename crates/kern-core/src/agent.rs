@@ -528,6 +528,7 @@ impl Agent {
             let mut streamed = false;
             let mut calls: BTreeMap<usize, Fields> = BTreeMap::new();
             let result = backend.chat(&request, cancel, &mut |piece| match piece {
+                Piece::Read(share) => listen(Event::Read(share)),
                 Piece::Text(text) => {
                     streamed = true;
                     listen(Event::Text(text.to_string()));
