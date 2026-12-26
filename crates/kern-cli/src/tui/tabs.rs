@@ -158,6 +158,7 @@ impl Tabs {
             look: watch_git(workspace.clone(), sender.clone()),
             news: sender,
             thinking: shared.settings.thinking.clone(),
+            limited: shared.settings.limited.clone(),
             abilities: {
                 let model = shared.model.clone();
                 Arc::new(move || model.abilities())

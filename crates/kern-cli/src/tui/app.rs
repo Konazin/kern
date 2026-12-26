@@ -1,6 +1,7 @@
 //! Everything the screen knows, and what each key does. Drawing lives in `view`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -101,6 +102,8 @@ pub enum Action {
     /// The list of levels of thinking.
     Thinking,
     Think(Thinking),
+    /// Turns the limit of steps on or off.
+    StepLimit,
     Projects,
     OpenTab(PathBuf),
     Reopen,
@@ -113,7 +116,7 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 20] = [
+pub const COMMANDS: [(Action, &str); 21] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Plan, "Shift+Tab"),
@@ -130,6 +133,7 @@ pub const COMMANDS: [(Action, &str); 20] = [
     (Action::Models, ""),
     (Action::Contexts, ""),
     (Action::Thinking, ""),
+    (Action::StepLimit, ""),
     (Action::Extras, ""),
     (Action::Status, ""),
     (Action::Languages, ""),
@@ -361,6 +365,8 @@ pub struct Info {
     pub news: Sender<News>,
     /// How much the model thinks, in every tab.
     pub thinking: Dial,
+    /// Whether a request ends after many steps, in every tab.
+    pub limited: Arc<AtomicBool>,
     /// `None` when the model is not open yet.
     pub abilities: Arc<dyn Fn() -> Option<Abilities>>,
 }
@@ -1337,6 +1343,13 @@ impl App {
                 };
                 self.picker = Some(Picker::new(Kind::Thinking, levels.iter().map(item).collect()));
             }
+            Action::StepLimit => {
+                let on = !self.info.limited.fetch_xor(true, Ordering::Relaxed);
+                match config::save_step_limit(&self.info.data, on) {
+                    Ok(()) => self.tell(t().step_limit_set[usize::from(on)]),
+                    Err(error) => self.tell((t().not_saved)(&error.to_string())),
+                }
+            }
             Action::Think(level) => {
                 self.info.thinking.set(level);
                 match config::save_thinking(&self.info.data, level) {
@@ -2152,6 +2165,7 @@ mod tests {
             look: mpsc::channel().0,
             news: mpsc::channel().0,
             thinking: Dial::default(),
+            limited: Arc::new(AtomicBool::new(true)),
             abilities: Arc::new(|| None),
             sandbox: false,
             extras: Arc::new(Catalog::new(&Config::default(), folder.path(), Vec::new())),

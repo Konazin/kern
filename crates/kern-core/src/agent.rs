@@ -1,7 +1,8 @@
 //! One request at a time: ask the model, run the tools it calls, check the result, answer.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -50,6 +51,8 @@ const LEAST_OUTPUT: usize = 2048;
 /// Share of the window that the names of skills and outside tools may take. A small model gets worse as the list grows.
 const EXTRAS_PERCENT: usize = 10;
 const LETTERS_PER_TOKEN: usize = 3;
+/// Even a request that goes well ends after this many times `max_rounds`, for whoever left it alone.
+const LONGEST: usize = 10;
 const DEFAULT_WINDOW: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -59,12 +62,21 @@ pub struct Config {
     pub max_output: usize,
     /// Off by default: in ZeroCoding's study, Qwen 3.5 9B solved 42 of 45 tasks without it and 27 with it.
     pub thinking: Dial,
+    /// Rounds of tools in a row that may go by without a new change to a file.
     pub max_rounds: usize,
+    /// Off, a request only ends when the model or the person ends it, or when it goes in circles.
+    pub limited: Arc<AtomicBool>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { prompt: DEFAULT_PROMPT.into(), max_output: 8192, thinking: Dial::default(), max_rounds: 40 }
+        Self {
+            prompt: DEFAULT_PROMPT.into(),
+            max_output: 8192,
+            thinking: Dial::default(),
+            max_rounds: 40,
+            limited: Arc::new(AtomicBool::new(true)),
+        }
     }
 }
 
@@ -261,6 +273,7 @@ impl Agent {
         let mut thinking = self.config.thinking.get();
         let (mut empty, mut unchecked, mut refusals, mut circles) = (0, false, 0, Circles::default());
         let mut told_unfinished = false;
+        let (mut idle, mut edits) = (0, HashSet::new());
         let (mut acted, mut told_same, mut told_claim, mut must_act) = (false, false, false, false);
         loop {
             let mut turn = self.next_turn(&system, current, &schemas, thinking, must_act, cancel, listen)?;
@@ -335,7 +348,10 @@ impl Agent {
                 return Ok(Answer { text: turn.content.trim().to_string(), stop });
             }
 
-            if self.report.stats.tool_rounds >= self.config.max_rounds {
+            let longest = self.config.max_rounds * LONGEST;
+            if (idle >= self.config.max_rounds || self.report.stats.tool_rounds >= longest)
+                && self.config.limited.load(Ordering::Relaxed)
+            {
                 return self.wrap_up(
                     Stop::RoundLimit,
                     unchecked,
@@ -349,6 +365,7 @@ impl Agent {
             }
 
             self.report.stats.tool_rounds += 1;
+            idle += 1;
             let cut = turn.cut_off();
             if cut && turn.reasoning.len() > turn.content.len() + calls_size(&turn.tool_calls) {
                 thinking = thinking.less(); // it spent the reply thinking
@@ -361,6 +378,10 @@ impl Agent {
                 let limit = (cut && call.arguments.is_err()).then_some(turn.usage.completion);
                 let mut done = self.run_tool(call, limit, cancel, listen);
                 unchecked |= done.changed;
+                // The same edit again only undoes another one.
+                if done.changed && edits.insert(format!("{} {:?}", call.name, call.arguments)) {
+                    idle = 0;
+                }
                 acted |= done.status == Status::Done && acts(&call.name);
                 refusals = if done.status == Status::Denied { refusals + 1 } else { 0 };
                 if circles.repeated(call, &done) {

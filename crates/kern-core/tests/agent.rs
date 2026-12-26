@@ -249,6 +249,28 @@ fn reading_again_after_each_edit_is_not_a_circle() {
 }
 
 #[test]
+fn work_goes_on_while_it_changes_files() {
+    let look = |n: usize| call("search_files", json!({"pattern": format!("word{n}")}));
+    let mut replies: Vec<Reply> =
+        (0..100)
+            .map(|n| {
+                if n % 20 == 0 { edit(&format!("n * {}", n / 20 + 3), &format!("n * {}", n / 20 + 4)) } else { look(n) }
+            })
+            .collect();
+    replies.extend([edit("n * 8", "n * 2"), say("Pronto.")]);
+    let mut run = Run::new(replies, 8192);
+    assert_eq!(run.ask("x").unwrap().stop, Stop::Finished);
+    assert_eq!(run.agent.report().stats.tool_rounds, 101);
+
+    // Undoing and doing the same again is not work.
+    let undo = |n: usize| if n % 2 == 0 { edit("n * 3", "n * 2") } else { edit("n * 2", "n * 3") };
+    let round = |n: usize| if n % 10 < 2 { undo(n) } else { look(n) };
+    let mut replies: Vec<Reply> = (0..42).map(round).collect();
+    replies.extend([look(42), say("Parei.")]);
+    assert_eq!(Run::new(replies, 8192).ask("x").unwrap().stop, Stop::RoundLimit);
+}
+
+#[test]
 fn work_cut_short_still_checks_the_edits_and_answers() {
     let mut replies = vec![edit("n * 3", "n * 4")];
     replies.extend((0..5).map(|_| call("list_files", json!({}))));
