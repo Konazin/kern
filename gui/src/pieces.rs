@@ -1,5 +1,7 @@
 //! Turns the conversation into what the window draws.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::mem;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use kern_cli::language::t;
@@ -147,6 +149,24 @@ fn tail(text: &str, most: usize) -> String {
     lines[lines.len().saturating_sub(most)..].join("\n")
 }
 
+/// Changes when the pieces of the entry would. `rest` is what else they depend on.
+pub fn mark(entry: &Entry, rest: impl Hash) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (rest, entry.open, mem::discriminant(&entry.block)).hash(&mut hash);
+    match &entry.block {
+        Block::User(text) | Block::Answer(text) | Block::Note(text) | Block::Error(text) => text.hash(&mut hash),
+        Block::Thought { text, took, .. } => (text, took).hash(&mut hash),
+        Block::Shell { command, output, state, summary } => {
+            (command, output, *state as u8, summary).hash(&mut hash);
+        }
+        Block::Step { name, target, state, summary, diff, draft } => {
+            let draft = draft.as_ref().map(|draft| &draft.new);
+            (name, target, *state as u8, summary, diff.is_some(), draft).hash(&mut hash);
+        }
+    }
+    hash.finish()
+}
+
 /// The pieces of one entry.
 pub fn of(entry: &Entry) -> Vec<Piece> {
     match &entry.block {
@@ -242,6 +262,17 @@ mod tests {
         assert_eq!(parts("## Título\ntexto"), [text("**Título**\n\ntexto")]);
         assert_eq!(parts("um\ndois\n\n\ntrês"), [text("um\ndois\n\n\u{a0}\n\ntrês")]);
         assert!(parts("\n\n").is_empty());
+    }
+
+    #[test]
+    fn an_entry_is_drawn_again_only_when_it_changed() {
+        let entry = |text: &str| Entry { block: Block::Answer(text.into()), lines: None, open: false };
+        let mark = |entry: &Entry| mark(entry, (0, true));
+        assert_eq!(mark(&entry("um")), mark(&Entry { lines: Some((80, Vec::new())), ..entry("um") }));
+        assert_ne!(mark(&entry("um")), mark(&entry("um dois")));
+        assert_ne!(mark(&entry("um")), mark(&Entry { open: true, ..entry("um") }));
+        assert_ne!(mark(&entry("um")), mark(&Entry { block: Block::Note("um".into()), ..entry("um") }));
+        assert_ne!(mark(&entry("um")), super::mark(&entry("um"), (0, false)));
     }
 
     #[test]

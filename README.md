@@ -143,11 +143,11 @@ cargo run --release -- demo     # respostas prontas, sem modelo, num projeto de 
 cargo run --release -- PASTA    # um projeto seu; sem a pasta, abre o último usado
 ```
 
-Ela abre com uma animação de seis segundos, desenhada na hora com as cores escolhidas: você vê `kern` digitado, o código vira uma galáxia, cai em um ponto e explode no nome. Qualquer tecla ou clique pula, e a configuração tira o som ou a animação toda. O som usa o `pw-play`, o `paplay` ou o `aplay` do sistema; sem nenhum deles, ela abre muda.
+Ela tem uma abertura animada de seis segundos, com ou sem som, que vem desligada: liga na configuração. É desenhada na hora, com as cores escolhidas, e qualquer tecla ou clique pula. O som usa o `pw-play`, o `paplay` ou o `aplay` do sistema; sem nenhum deles, ela toca muda.
 
 São cinco cores, na configuração: Rosa, Eclipse, Netuno, Aurora e Nebulosa. A cor muda a janela inteira, dos fundos aos botões.
 
-A janela é desenhada só pelo processador e usa uns 40 MB de RAM, sem contar o modelo. Parada na conversa, gasta uns 2,5% de um núcleo. Na tela inicial, com o buraco negro girando a 60 quadros por segundo, uns 20%; ele para quando você vai para outra janela e pode ser desligado na configuração. Durante a abertura, chega a uns 70 MB e dois núcleos, e a memória volta a 40 MB quando ela termina. Medido no Linux, em 1920x1080, em um Xeon de 2,1 GHz.
+A janela é desenhada só pelo processador e usa de 32 a 44 MB de RAM, sem contar o modelo. Parada na conversa, gasta de 1% a 2% de um núcleo. Numa conversa de 60 perguntas, gasta 3% enquanto o modelo pensa e 8% enquanto ele escreve. Na tela inicial, com o buraco negro girando a 60 quadros por segundo, são 13% em 1280x800 e 27% em 1920x1080; ele para quando você vai para outra janela e pode ser desligado na configuração. Medido no Linux, em um Xeon de 2,1 GHz.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)
 

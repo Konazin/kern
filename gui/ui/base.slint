@@ -141,7 +141,9 @@ export component Small inherits Press {
 export component Mark inherits Rectangle {
     in property <bool> moving;
     in property <color> ink: Look.accent;
-    property <angle> turn: moving ? animation-tick() / 5ms * 1deg : 0deg;
+    property <angle> turn;
+    // Not at every frame: each one looks at the whole conversation, and the model may need the processor.
+    Timer { interval: 60ms; running: root.moving; triggered => { root.turn += 12deg; } }
     height: 26px;
     width: 32px;
     Path {

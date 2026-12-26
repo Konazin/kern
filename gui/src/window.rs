@@ -36,14 +36,25 @@ use crate::tell::tell;
 use crate::words::{Words, words};
 use crate::{Bit, Choice, DiffLine, Extra, Look, Main, Mode, Piece, Row, RowKind, Say, Setting, View};
 
-/// Enough for news and for a turn that looks smooth.
+/// Enough for news while a model works.
 const TICK: Duration = Duration::from_millis(40);
+/// The same while nothing happens.
+const REST: Duration = Duration::from_millis(100);
+/// An answer grows this often. The time saved goes to the model, which may be on the same processor.
+const LIVE: Duration = Duration::from_millis(80);
+/// What nobody announces shows up after this long.
+const REVIEW: Duration = Duration::from_secs(1);
+/// How long after a change of screen its memory goes back to the system.
+const TIDY: Duration = Duration::from_secs(2);
 /// While the black hole is on the screen.
 const SMOOTH: Duration = Duration::from_millis(16);
 /// The same, on a computer that cannot keep up.
 const MODEST: Duration = Duration::from_millis(33);
-const STAR: Duration = Duration::from_millis(120);
-const STAR_SIZE: u32 = 60;
+/// A star takes this many pictures to go around. Each is drawn once, when its time comes.
+const STAR: Duration = Duration::from_millis(125);
+const STAR_TURN: usize = 32;
+/// As in the side bar.
+const STAR_SIZE: f32 = 30.0;
 /// A full turn of the extensions around the hole.
 const ORBIT: f32 = 90.0;
 // What the person chose is a file with a word, or one that exists or not.
@@ -72,6 +83,8 @@ fn give_back() {
 const GAVE_UP: Duration = Duration::from_millis(400);
 /// Old messages that stay on the screen.
 const PIECES: usize = 400;
+/// They leave in groups, since each time one leaves all of the others move.
+const GROUP: usize = 100;
 
 /// What a list shows, changed only where it is different, so only that is drawn again.
 struct List<T>(Rc<VecModel<T>>);
@@ -86,10 +99,15 @@ impl<T: Clone + PartialEq + 'static> List<T> {
     }
 
     fn set(&self, new: Vec<T>) {
-        while self.0.row_count() > new.len() {
+        self.set_from(0, new);
+    }
+
+    /// The same, but what comes before `start` stays as it is.
+    fn set_from(&self, start: usize, new: Vec<T>) {
+        while self.0.row_count() > start + new.len() {
             self.0.remove(self.0.row_count() - 1);
         }
-        for (i, item) in new.into_iter().enumerate() {
+        for (i, item) in (start..).zip(new) {
             match self.0.row_data(i) {
                 None => self.0.push(item),
                 Some(old) if old != item => self.0.set_row_data(i, item),
@@ -175,7 +193,7 @@ enum Entrance {
 }
 
 impl Entrance {
-    const ALL: [(Self, &str); 3] = [(Self::Off, "off"), (Self::Silent, "silent"), (Self::Loud, "")];
+    const ALL: [(Self, &str); 3] = [(Self::Off, ""), (Self::Silent, "silent"), (Self::Loud, "loud")];
 }
 
 /// The opening while it is on the screen.
@@ -198,6 +216,20 @@ pub struct Gui {
     places: Vec<Place>,
     /// The entry of the conversation that each piece came from.
     owners: Vec<usize>,
+    /// What each entry looked like when it was drawn, and how many pieces it made.
+    marks: Vec<(u64, usize)>,
+    /// Pieces from the start that are not on the screen.
+    cut: usize,
+    /// Something changed and is not on the screen yet.
+    due: bool,
+    shown_at: Instant,
+    /// When memory goes back to the system.
+    tidy: Option<Instant>,
+    /// Extras that are on, and when they were counted, because it takes reading folders.
+    extras_on: Option<(usize, Instant)>,
+    /// The pictures of the first screen, kept so that they are not made again for each frame.
+    name: Option<SharedPixelBuffer<Rgb8Pixel>>,
+    hole: Option<SharedPixelBuffer<Rgba8Pixel>>,
     data: PathBuf,
     demo: bool,
     page: Page,
@@ -221,6 +253,8 @@ pub struct Gui {
     small: Disc,
     turn: f32,
     stars: Vec<Star>,
+    /// The pictures of the stars that move.
+    films: Vec<(Stage, Vec<Option<Image>>)>,
     star_at: Instant,
     born: Instant,
     last: Instant,
@@ -311,7 +345,7 @@ impl Gui {
         };
         let entrance = fs::read_to_string(data.join(OPENING)).unwrap_or_default();
         let entrance =
-            Entrance::ALL.iter().find(|(_, key)| *key == entrance.trim()).map_or(Entrance::Loud, |(way, _)| *way);
+            Entrance::ALL.iter().find(|(_, key)| *key == entrance.trim()).map_or(Entrance::Off, |(way, _)| *way);
         let show = Show { opening: None, sound: None, shrink: 1, size: (0, 0), drawn: 0, spent: Duration::ZERO };
         ui.set_opening(entrance != Entrance::Off);
         let lists = Lists {
@@ -342,6 +376,14 @@ impl Gui {
             side,
             places: Vec::new(),
             owners: Vec::new(),
+            marks: Vec::new(),
+            cut: 0,
+            due: true,
+            shown_at: Instant::now(),
+            tidy: Some(Instant::now()),
+            extras_on: None,
+            name: None,
+            hole: None,
             data,
             demo,
             page: Page::Talk,
@@ -358,6 +400,7 @@ impl Gui {
             small: Disc::new(432, &THEMES[theme].ramp),
             turn: 0.0,
             stars: Vec::new(),
+            films: Vec::new(),
             star_at: now,
             born: now,
             last: now,
@@ -627,6 +670,7 @@ impl Gui {
         let theme = self.theme();
         self.keep_word(THEME, (self.theme > 0).then_some(theme.key));
         self.small = Disc::new(432, &theme.ramp);
+        self.hole = None;
         if let Some(sky) = &mut self.sky {
             sky.tint(theme.ramp);
         }
@@ -862,9 +906,14 @@ impl Gui {
             && !self.ui().window().is_minimized()
     }
 
+    fn working(&self) -> bool {
+        self.tabs.apps().any(App::busy)
+    }
+
     fn wait(&self) -> Duration {
         match (self.animated(), self.modest) {
-            (false, _) => TICK,
+            (false, _) if self.working() => TICK,
+            (false, _) => REST,
             (true, false) => SMOOTH,
             (true, true) => MODEST,
         }
@@ -886,9 +935,24 @@ impl Gui {
         {
             self.submit(text);
         }
-        if changed || self.tabs.app().ticking() || self.star_at.elapsed() >= STAR {
-            self.turn_stars();
+        self.due |= changed;
+        let working = self.working();
+        let app = self.tabs.app();
+        let (waited, noticed) = (self.shown_at.elapsed(), app.notice().is_some() != !ui.get_notice().is_empty());
+        let running = app.ticking() && !app.busy();
+        let late = waited >= LIVE && (self.due || running) || waited >= REVIEW;
+        if self.due && !working || noticed || late {
             self.show();
+        } else if working {
+            ui.set_doing(self.doing().into());
+        }
+        // Behind another window, and with nothing to say, they stop.
+        if (self.active || working) && self.turn_stars() {
+            self.show_stars();
+        }
+        if self.tidy.is_some_and(|since| since.elapsed() >= TIDY) {
+            self.tidy = None;
+            give_back();
         }
         if !self.animated() {
             self.pace = SMOOTH;
@@ -907,7 +971,8 @@ impl Gui {
                 self.turn += passed.as_secs_f32() / ORBIT;
                 ui.set_turn(self.turn.fract());
             }
-            ui.set_small_disc(picture(&self.small, time));
+            ui.set_small_disc(Image::default());
+            ui.set_small_disc(picture(&self.small, time, &mut self.hole));
         }
     }
 
@@ -987,15 +1052,23 @@ impl Gui {
         let Some(sky) = &mut self.sky else { return };
         if sky.step(passed) || fresh {
             let (width, height) = sky.size();
-            let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+            // The window lets go of it first, or writing to it would make a copy.
+            ui.set_name(Image::default());
+            let mut pixels = self
+                .name
+                .take()
+                .filter(|pixels| (pixels.width(), pixels.height()) == (width, height))
+                .unwrap_or_else(|| SharedPixelBuffer::new(width, height));
             sky.draw(as_arrays(pixels.make_mut_bytes()));
-            ui.set_name(Image::from_rgb8(pixels));
+            ui.set_name(Image::from_rgb8(pixels.clone()));
+            self.name = Some(pixels);
         }
         let size = sky.radius / 13.0 * WIDTH * sky.body();
         ui.set_hole_x(sky.at.0);
         ui.set_hole_y(sky.at.1);
         ui.set_hole_width(size);
-        ui.set_disc(picture(&sky.disc, sky.time()));
+        ui.set_disc(Image::default());
+        ui.set_disc(picture(&sky.disc, sky.time(), &mut self.hole));
         let bits = sky.loose().map(|bit| Bit {
             x: bit.x,
             y: bit.y,
@@ -1012,19 +1085,51 @@ impl Gui {
         }
     }
 
-    /// Draws the stars again. Only the ones that say something new move.
-    fn turn_stars(&mut self) {
+    /// Draws the stars again, and returns whether it did. Only the ones that say something new move.
+    fn turn_stars(&mut self) -> bool {
         if self.star_at.elapsed() < STAR && self.stars.len() == self.side.projects.len() {
-            return;
+            return false;
         }
         self.star_at = Instant::now();
-        let time = (self.born.elapsed().as_secs_f32() / 4.0).fract();
-        for (index, project) in self.side.projects.iter().enumerate() {
-            let still = matches!(project.stage, Stage::Sun | Stage::Void);
-            match self.stars.get_mut(index) {
-                Some(star) if star.stage == project.stage && (still || index > 5) => {}
-                Some(star) => *star = Star { stage: project.stage, image: star_image(project.stage, time) },
-                None => self.stars.push(Star { stage: project.stage, image: star_image(project.stage, time) }),
+        let frame = (self.born.elapsed().as_millis() / STAR.as_millis()) as usize % STAR_TURN;
+        for index in 0..self.side.projects.len() {
+            let stage = self.side.projects[index].stage;
+            let still = index > 5 || matches!(stage, Stage::Sun | Stage::Void);
+            if !still || self.stars.get(index).is_none_or(|star| star.stage != stage) {
+                let star = Star { stage, image: self.star(stage, if still { 0 } else { frame }) };
+                match self.stars.get_mut(index) {
+                    Some(old) => *old = star,
+                    None => self.stars.push(star),
+                }
+            }
+        }
+        true
+    }
+
+    fn star(&mut self, stage: Stage, frame: usize) -> Image {
+        // A little larger on a dense screen, but not so much that the pictures weigh.
+        let size = (STAR_SIZE * self.ui().window().scale_factor().clamp(1.0, 1.5)) as u32;
+        let film = match self.films.iter().position(|(other, _)| *other == stage) {
+            Some(film) => film,
+            None => {
+                self.films.push((stage, vec![None; STAR_TURN]));
+                self.films.len() - 1
+            }
+        };
+        let picture = &mut self.films[film].1[frame];
+        picture.get_or_insert_with(|| star_image(stage, frame as f32 / STAR_TURN as f32, size)).clone()
+    }
+
+    /// Only the stars of the side bar, which move more than the rest of it.
+    fn show_stars(&self) {
+        let rows = &self.lists.rows.0;
+        for (at, place) in self.places.iter().enumerate() {
+            if let Place::Project(index) = place
+                && let (Some(star), Some(mut row)) = (self.stars.get(*index), rows.row_data(at))
+                && row.star != star.image
+            {
+                row.star = star.image.clone();
+                rows.set_row_data(at, row);
             }
         }
     }
@@ -1033,6 +1138,7 @@ impl Gui {
 
     fn show(&mut self) {
         let ui = self.ui();
+        (self.due, self.shown_at) = (false, Instant::now());
         if self.language != Some(Language::current()) {
             self.language = Some(Language::current());
             self.speak(&ui);
@@ -1167,7 +1273,14 @@ impl Gui {
 
     fn show_model(&mut self, ui: &Main) {
         let app = self.tabs.app();
-        let on = app.info.extras.list(&app.info.root).iter().filter(|extra| app.info.extras.is_on(extra)).count();
+        let known = self.extras_on.filter(|(_, at)| self.page != Page::Extras && at.elapsed() < REVIEW * 5);
+        let on = known.map_or_else(
+            || app.info.extras.list(&app.info.root).iter().filter(|extra| app.info.extras.is_on(extra)).count(),
+            |(on, _)| on,
+        );
+        if known.is_none() {
+            self.extras_on = Some((on, Instant::now()));
+        }
         ui.set_extras_on((words().on)(on + usize::from(self.theme == 1)).into());
         let missing = app.info.models.as_ref().is_some_and(|models| models.missing());
         ui.set_model(if missing { t().choose_first.into() } else { (app.info.about)().0.into() });
@@ -1201,6 +1314,13 @@ impl Gui {
             Page::Talk if app.at_home() => View::Home,
             Page::Talk => View::Chat,
         };
+        if ui.get_view() != view {
+            self.tidy = Some(Instant::now());
+            (self.name, self.hole) = (None, None);
+            ui.set_name(Image::default());
+            ui.set_disc(Image::default());
+            ui.set_small_disc(Image::default());
+        }
         ui.set_view(view);
         ui.set_notice(app.notice().unwrap_or_default().into());
         ui.set_question((words().question)(&app.info.project).into());
@@ -1219,33 +1339,9 @@ impl Gui {
         }
         ui.set_place(if elsewhere { String::new() } else { place }.into());
 
-        let (mut drawn, mut owners) = (Vec::new(), Vec::new());
-        for (index, entry) in app.entries.iter().enumerate() {
-            let mut pieces = pieces::of(entry);
-            // Only the last answer to each message can be copied whole, once it is complete.
-            let ends = app.entries[index + 1..].iter().find_map(|entry| match entry.block {
-                Block::User(_) => Some(true),
-                Block::Answer(_) => Some(false),
-                _ => None,
-            });
-            if !ends.unwrap_or(!app.busy()) {
-                pieces.iter_mut().for_each(|piece| piece.end = false);
-            }
-            owners.extend(std::iter::repeat_n(index, pieces.len()));
-            drawn.extend(pieces);
-        }
-        let old = drawn.len().saturating_sub(PIECES);
-        self.owners = owners.split_off(old);
-        self.lists.pieces.set(drawn.split_off(old));
-
-        let doing = match &app.work {
-            Work::Busy { since, .. } if app.question.is_none() => {
-                let (tokens, speed) = app.pace();
-                format!("{}…  {}", app.phrase(), (t().live)(&clock_time(since.elapsed()), tokens, speed))
-            }
-            _ => String::new(),
-        };
-        ui.set_doing(doing.into());
+        self.show_pieces();
+        ui.set_doing(self.doing().into());
+        let app = self.tabs.app();
         let (ask, about) = match &app.question {
             Some(question) => {
                 let about = match &question.request {
@@ -1258,6 +1354,63 @@ impl Gui {
         };
         ui.set_ask(ask.into());
         ui.set_ask_about(about.into());
+    }
+
+    /// Draws the conversation from the first entry that changed. The rest of a long one costs nothing.
+    fn show_pieces(&mut self) {
+        let look = (self.theme, Language::current() as usize);
+        let app = self.tabs.app();
+        // Only the last answer to each message can be copied whole, once it is complete.
+        let mut ends = !app.busy();
+        let mut looks: Vec<(u64, bool)> = Vec::with_capacity(app.entries.len());
+        for entry in app.entries.iter().rev() {
+            looks.push((pieces::mark(entry, (look, ends)), ends));
+            ends = match entry.block {
+                Block::User(_) => true,
+                Block::Answer(_) => false,
+                _ => ends,
+            };
+        }
+        looks.reverse();
+        let mut same = self.marks.iter().zip(&looks).take_while(|(old, new)| old.0 == new.0).count();
+        loop {
+            self.marks.truncate(same);
+            let before: usize = self.marks.iter().map(|(_, count)| count).sum();
+            self.owners.truncate(before.saturating_sub(self.cut));
+            let mut drawn = Vec::new();
+            for (index, (mark, ends)) in looks.iter().enumerate().skip(same) {
+                let mut pieces = pieces::of(&app.entries[index]);
+                if !ends {
+                    pieces.iter_mut().for_each(|piece| piece.end = false);
+                }
+                self.marks.push((*mark, pieces.len()));
+                self.owners.extend(std::iter::repeat_n(index, pieces.len()));
+                drawn.extend(pieces);
+            }
+            let total = before + drawn.len();
+            let cut = total.saturating_sub(PIECES).div_ceil(GROUP) * GROUP;
+            if same == 0 {
+                self.cut = cut;
+                self.owners.drain(..cut);
+                return self.lists.pieces.set(drawn.split_off(cut));
+            }
+            if cut == self.cut && before >= cut {
+                return self.lists.pieces.set_from(before - cut, drawn);
+            }
+            same = 0;
+        }
+    }
+
+    /// What the model is doing now, for how long, and how fast it writes.
+    fn doing(&mut self) -> String {
+        let app = self.tabs.app();
+        match &app.work {
+            Work::Busy { since, .. } if app.question.is_none() => {
+                let (tokens, speed) = app.pace();
+                format!("{}…  {}", app.phrase(), (t().live)(&clock_time(since.elapsed()), tokens, speed))
+            }
+            _ => String::new(),
+        }
     }
 
     fn show_panel(&mut self, ui: &Main) {
@@ -1483,18 +1636,23 @@ fn as_arrays<const N: usize>(bytes: &mut [u8]) -> &mut [[u8; N]] {
     bytes.as_chunks_mut().0
 }
 
-fn picture(disc: &Disc, time: f32) -> Image {
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(disc.width, disc.height);
+/// Draws over the last picture, whose hole and disc were in the same places.
+fn picture(disc: &Disc, time: f32, last: &mut Option<SharedPixelBuffer<Rgba8Pixel>>) -> Image {
+    let mut pixels = last
+        .take()
+        .filter(|pixels| (pixels.width(), pixels.height()) == (disc.width, disc.height))
+        .unwrap_or_else(|| SharedPixelBuffer::new(disc.width, disc.height));
     disc.paint(as_arrays(pixels.make_mut_bytes()), time);
+    *last = Some(pixels.clone());
     Image::from_rgba8(pixels)
 }
 
-fn star_image(stage: Stage, time: f32) -> Image {
+fn star_image(stage: Stage, time: f32, size: u32) -> Image {
     let ramp = stage.colors();
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(STAR_SIZE, STAR_SIZE);
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(size, size);
     for (at, pixel) in as_arrays(pixels.make_mut_bytes()).iter_mut().enumerate() {
-        let place = |n: usize| ((n as f32 + 0.5) / STAR_SIZE as f32 - 0.5) * 13.0;
-        let side = STAR_SIZE as usize;
+        let place = |n: usize| ((n as f32 + 0.5) / size as f32 - 0.5) * 13.0;
+        let side = size as usize;
         let light = glow(stage, place(at % side), place(at / side), time);
         let [r, g, b] = mix(&ramp, light);
         *pixel = [r, g, b, (light * 900.0).clamp(0.0, 255.0) as u8];
