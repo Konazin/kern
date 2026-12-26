@@ -16,7 +16,8 @@ export struct Piece {
 
 /// A file that the task changed.
 export struct Changed { path: string, added: string, removed: string, shown: bool }
-export struct DiffLine { number: string, sign: string, code: string }
+/// With `@` as its sign, it is the title of a part that can be refused.
+export struct DiffLine { number: string, sign: string, code: string, part: int, refused: bool }
 
 export component Chat inherits Rectangle {
     in property <[Piece]> pieces;
@@ -147,6 +148,7 @@ export component Chat inherits Rectangle {
 export component Changes inherits Rectangle {
     in property <[Changed]> files;
     callback pick(int);
+    callback refuse-part(int);
     in property <string> title;
     in property <string> path;
     in property <string> added;
@@ -219,17 +221,34 @@ export component Changes inherits Rectangle {
                     alignment: start;
                     padding-top: 12px;
                     padding-bottom: 12px;
-                    for line in root.lines: Rectangle {
-                        property <bool> new: line.sign == "+";
-                        property <bool> old: line.sign == "-";
-                        background: new ? #10341f : old ? #44200f : transparent;
-                        touch := TouchArea { clicked => { root.comment(line.number); } }
-                        if touch.has-hover: Rectangle { x: 0; width: 3px; background: Look.accent; }
-                        HorizontalLayout {
-                            padding-right: 16px;
-                            Text { width: 48px; text: line.number + "  "; color: Look.faint; horizontal-alignment: right; font-family: Look.mono; font-size: 13px; }
-                            Text { width: 18px; text: line.sign; color: line.sign == "+" ? Look.green : Look.red; font-family: Look.mono; font-size: 13px; }
-                            Text { text: line.code; color: line.sign == " " ? Look.body : Look.text; font-family: Look.mono; font-size: 13px; wrap: char-wrap; horizontal-stretch: 1; min-height: 22px; }
+                    for line in root.lines: VerticalLayout {
+                        if line.sign == "@": HorizontalLayout {
+                            height: 44px;
+                            padding: 6px;
+                            padding-left: 18px;
+                            spacing: 10px;
+                            Text { text: line.code; color: Look.muted; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            Press {
+                                width: part.preferred-width + 24px;
+                                back: line.refused ? Look.raised : transparent;
+                                label: part.text;
+                                clicked => { root.refuse-part(line.part); }
+                                part := Text { text: line.refused ? Say.refused-part : Say.refuse-part; color: line.refused ? Look.red : Look.text; font-size: 13px; }
+                            }
+                        }
+                        if line.sign != "@": Rectangle {
+                            property <bool> new: line.sign == "+";
+                            property <bool> old: line.sign == "-";
+                            background: line.refused ? transparent : new ? #10341f : old ? #44200f : transparent;
+                            touch := TouchArea { clicked => { root.comment(line.number); } }
+                            if touch.has-hover: Rectangle { x: 0; width: 3px; background: Look.accent; }
+                            HorizontalLayout {
+                                padding-right: 16px;
+                                opacity: line.refused ? 0.4 : 1;
+                                Text { width: 48px; text: line.number + "  "; color: Look.faint; horizontal-alignment: right; font-family: Look.mono; font-size: 13px; }
+                                Text { width: 18px; text: line.sign; color: line.sign == "+" ? Look.green : Look.red; font-family: Look.mono; font-size: 13px; }
+                                Text { text: line.code; color: line.sign == " " ? Look.body : Look.text; font-family: Look.mono; font-size: 13px; wrap: char-wrap; horizontal-stretch: 1; min-height: 22px; }
+                            }
                         }
                     }
                     if root.text != "": HorizontalLayout { padding: 18px; padding-top: 6px; Text { text: root.text; color: Look.code; font-family: Look.mono; font-size: 13px; wrap: char-wrap; } }

@@ -119,7 +119,7 @@ Sem `--write`, nada muda no projeto. `--commands auto` aprova só comandos que l
 
 Na interface, `/` mostra os comandos, `Ctrl+R` abre outro projeto numa aba e `/reabrir` traz de volta as abas da última vez, cada uma com a sua conversa.
 
-Enquanto o modelo trabalha, dá para ler o que ele pensa e cada linha que ele escreve ou edita, antes de o arquivo mudar. Uma linha diz o que está acontecendo, há quanto tempo e a quantos tokens por segundo.
+Enquanto o modelo trabalha, dá para ler o que ele pensa e cada linha que ele escreve ou edita, antes de o arquivo mudar. Uma linha diz o que está acontecendo, há quanto tempo e a quantos tokens por segundo. Com o `llama-server`, mostra também quanto do pedido o modelo já leu, em porcentagem.
 
 Arraste o mouse para selecionar: o texto vai para a área de transferência quando você solta, sem as quebras que a tela fez. Dois cliques pegam a palavra. Por SSH, a cópia depende de o terminal aceitar OSC 52.
 
@@ -147,7 +147,7 @@ Ela tem uma abertura animada de seis segundos, com ou sem som, que vem desligada
 
 `Ctrl+J` abre um terminal dentro da janela, um por projeto, na pasta dele. É o seu shell, com a sua conta e fora da sandbox. Ele só liga quando você abre, e escondê-lo não para o que está rodando. `Ctrl+Shift+C` e `Ctrl+Shift+V` copiam e colam; com texto selecionado, um botão manda o trecho para a mensagem; e, quando aparece um endereço local, como `localhost:5173`, outro botão abre no navegador.
 
-O painel ao lado da conversa lista todos os arquivos que a tarefa mudou, e um clique mostra as mudanças de cada um.
+O painel ao lado da conversa lista todos os arquivos que a tarefa mudou, e um clique mostra as mudanças de cada um. Quando uma mudança tem vários trechos, dá para recusar só alguns antes de aplicar, e o modelo fica sabendo quais. Clicar numa linha começa um comentário sobre ela; vários vão na mesma mensagem.
 
 São cinco cores, na configuração: Rosa, Eclipse, Netuno, Aurora e Nebulosa. A cor muda a janela inteira, dos fundos aos botões.
 

@@ -138,6 +138,7 @@ pub struct Texts {
     /// Said while the model works, in the order of `Activity`. Each language has its own jokes, because a joke that is
     /// only translated is not funny.
     pub phrases: [&'static [&'static str]; 9],
+    pub reading: fn(&str, u8) -> String,
     pub live: fn(&str, usize, usize) -> String,
     pub thought_for: With,
     pub show_all: Count,
@@ -489,6 +490,7 @@ pub static ENGLISH: Texts = Texts {
         &["Taking a number", "Standing in line", "Humming elevator music"],
         &["Sweeping up", "Making some room"],
     ],
+    reading: |time, share| format!("{time} · reading {share}% · Esc stops"),
     live: |time, tokens, speed| match (tokens, speed) {
         (0, _) => format!("{time} · Esc stops"),
         (_, 0) => format!("{time} · {tokens} tokens · Esc stops"),
@@ -857,6 +859,7 @@ pub static PORTUGUESE: Texts = Texts {
         &["Pegando a senha", "Na fila do pão", "Esperando a vez"],
         &["Passando uma vassourada", "Arrumando a casa"],
     ],
+    reading: |time, share| format!("{time} · lendo {share}% · Esc para"),
     live: |time, tokens, speed| match (tokens, speed) {
         (0, _) => format!("{time} · Esc para"),
         (_, 0) => format!("{time} · {tokens} tokens · Esc para"),
@@ -1254,6 +1257,7 @@ pub static SPANISH: Texts = Texts {
         &["Sacando número", "Haciendo cola", "Esperando el turno"],
         &["Pasando la escoba", "Haciendo hueco"],
     ],
+    reading: |time, share| format!("{time} · leyendo {share}% · Esc detiene"),
     live: |time, tokens, speed| match (tokens, speed) {
         (0, _) => format!("{time} · Esc detiene"),
         (_, 0) => format!("{time} · {tokens} tokens · Esc detiene"),

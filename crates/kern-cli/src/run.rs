@@ -177,6 +177,7 @@ fn show(event: &Event) {
         Event::Compacted { before, after } => eprintln!("{}", (texts.context_shortened)(*before, *after)),
         Event::ExtraFailed { name, error } => eprintln!("{}", (texts.extra_failed)(name, error)),
         Event::Thinking { .. }
+        | Event::Read(_)
         | Event::Text(_)
         | Event::Thought(_)
         | Event::Drafting { .. }

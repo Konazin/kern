@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 
 use regex::RegexBuilder;
-use similar::TextDiff;
+use similar::{DiffOp, TextDiff};
 
 use crate::workspace::Workspace;
 
@@ -168,8 +168,40 @@ fn without_line_numbers(text: &str) -> Option<String> {
         .map(|lines| lines.join("\n"))
 }
 
+/// Lines around each change of a diff.
+const CONTEXT: usize = 3;
+
 pub fn diff(name: &str, old: &str, new: &str) -> String {
-    TextDiff::from_lines(old, new).unified_diff().context_radius(3).header(name, name).to_string()
+    TextDiff::from_lines(old, new).unified_diff().context_radius(CONTEXT).header(name, name).to_string()
+}
+
+/// The new text without some parts of its diff, which stay as they were.
+pub fn without(old: &str, new: &str, refused: &[usize]) -> String {
+    let diff = TextDiff::from_lines(old, new);
+    let groups = diff.grouped_ops(CONTEXT);
+    let stays = |op: &DiffOp| refused.iter().any(|&part| groups.get(part).is_some_and(|ops| ops.contains(op)));
+    let pick = |op: &DiffOp| match stays(op) {
+        true => op.old_range().filter_map(|line| diff.old_slice(line)).collect::<String>(),
+        false => op.new_range().filter_map(|line| diff.new_slice(line)).collect(),
+    };
+    diff.ops().iter().map(pick).collect()
+}
+
+/// The same choice on the text of the diff: the parts that were accepted, and the ones that were not.
+pub fn split_diff(diff: &str, refused: &[usize]) -> (String, String) {
+    let (mut kept, mut left) = (String::new(), String::new());
+    let mut part = None;
+    for line in diff.split_inclusive('\n') {
+        if line.starts_with("@@") {
+            part = Some(part.map_or(0, |part| part + 1));
+        }
+        match part {
+            None => kept.push_str(line),
+            Some(part) if refused.contains(&part) => left.push_str(line),
+            Some(_) => kept.push_str(line),
+        }
+    }
+    (kept, left)
 }
 
 /// Replaces the whole file in one step, so a crash never leaves half of it. `None` deletes the file.
@@ -209,6 +241,20 @@ fn default_permissions(_path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_parts_of_a_change_stay_as_they_were() {
+        let lines = |changes: &[usize]| -> String {
+            (0..40).map(|n| format!("{n}{}\n", if changes.contains(&n) { " new" } else { "" })).collect()
+        };
+        let (old, new) = (lines(&[]), lines(&[2, 20, 39]));
+        assert_eq!(without(&old, &new, &[]), new);
+        assert_eq!(without(&old, &new, &[1]), lines(&[2, 39]));
+        assert_eq!(without(&old, &new, &[0, 1, 2]), old);
+        let (kept, left) = split_diff(&diff("a", &old, &new), &[1]);
+        assert!(kept.contains("+2 new") && kept.contains("+39 new") && !kept.contains("+20 new"));
+        assert!(left.starts_with("@@") && left.contains("-20\n+20 new") && !left.contains("39"));
+    }
 
     #[test]
     fn edits_need_one_exact_match() {

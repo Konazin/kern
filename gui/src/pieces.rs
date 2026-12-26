@@ -227,6 +227,7 @@ pub fn diff(text: &str) -> Vec<DiffLine> {
         number: number.into(),
         sign: sign.into(),
         code: code.replace('\t', "    ").into(),
+        ..DiffLine::default()
     };
     let mut lines = Vec::new();
     let (mut old, mut new) = (0, 0);
@@ -248,6 +249,33 @@ pub fn diff(text: &str) -> Vec<DiffLine> {
         new += usize::from(sign != "-");
     }
     lines
+}
+
+/// The parts of a change that waits for an answer, each with a title where it can be refused.
+pub fn parts_of_diff(text: &str, refused: &[usize], title: impl Fn(usize, usize) -> String) -> Vec<DiffLine> {
+    let lines = diff(text);
+    let count = 1 + lines.iter().filter(|line| line.sign.is_empty()).count();
+    if count == 1 {
+        return lines;
+    }
+    let head = |part: usize| DiffLine {
+        sign: "@".into(),
+        code: title(part + 1, count).into(),
+        part: part as i32,
+        refused: refused.contains(&part),
+        ..DiffLine::default()
+    };
+    let mut part = 0;
+    let mut all = vec![head(0)];
+    for line in lines {
+        if line.sign.is_empty() {
+            part += 1;
+            all.push(head(part));
+        } else {
+            all.push(DiffLine { refused: refused.contains(&part), ..line });
+        }
+    }
+    all
 }
 
 #[cfg(test)]

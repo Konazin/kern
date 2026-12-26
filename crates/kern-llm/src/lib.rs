@@ -194,6 +194,8 @@ impl Turn {
 /// A part of a reply, as it arrives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Piece<'a> {
+    /// How much of the prompt was read, in percent, not counting what the server still had from before.
+    Read(u8),
     Text(&'a str),
     /// Private reasoning.
     Thought(&'a str),

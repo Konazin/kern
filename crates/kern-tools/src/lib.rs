@@ -20,6 +20,7 @@ mod workspace;
 pub use command::parse as command_words;
 pub use external::ExternalTool;
 pub use extras::{Extra, Extras, Sources};
+pub use files::split_diff;
 pub use git::{RepositoryState, repository_state};
 pub use journal::{Journal, Moment, UndoReport};
 pub use mcp::ServerConfig;
@@ -66,6 +67,10 @@ pub enum Approval {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
     Yes,
+    /// Yes to an edit, except these parts of its diff, counted from zero.
+    Part {
+        refused: Vec<usize>,
+    },
     /// What the person said instead reaches the model.
     No {
         reason: Option<String>,

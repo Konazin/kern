@@ -300,3 +300,24 @@ fn an_outside_tool_cannot_replace_one_of_kern() {
     assert!(setup.call("read_file", json!({"path": "a.py"})).text.contains("x = 1"));
     assert!(setup.asked.lock().unwrap().is_empty());
 }
+
+#[test]
+fn the_model_hears_which_part_of_a_change_was_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("app");
+    fs::create_dir(&root).unwrap();
+    let text = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
+    fs::write(root.join("a.txt"), text("a", "z")).unwrap();
+    struct Half;
+    impl kern_tools::Approver for Half {
+        fn approve(&self, _: &Approval) -> kern_tools::Decision {
+            kern_tools::Decision::Part { refused: vec![1] }
+        }
+    }
+    let mut tools = Toolbox::new(&root, &folder.path().join("data"), Access::Full, Arc::new(Half)).unwrap();
+    let arguments = json!({"path": "a.txt", "content": text("b", "y")}).to_string();
+    let result = tools.run(&ToolCall::parse("1", "write_file", &arguments), &Cancel::default());
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), text("b", "z"));
+    assert!(result.text.contains("refused these parts") && result.text.contains("-z\n+y"), "{}", result.text);
+    assert!(!result.text.contains("+b"));
+}

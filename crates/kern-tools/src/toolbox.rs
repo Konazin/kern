@@ -453,7 +453,7 @@ impl Toolbox {
             .as_deref()
             .map(|bytes| std::str::from_utf8(bytes).map_err(|_| format!("{name} is not a text file")))
             .transpose()?;
-        let updated = edit(original)?;
+        let mut updated = edit(original)?;
         if original == Some(updated.as_str()) {
             return Ok(ToolResult::done(
                 format!("{name} already has this content. Nothing changed."),
@@ -462,9 +462,19 @@ impl Toolbox {
         }
         let diff = files::diff(&name, original.unwrap_or_default(), &updated);
         let new_file = before.is_none();
-        if let Decision::No { reason } = self.approver.approve(&Approval::Write { path: name.clone(), diff, new_file })
-        {
-            return Ok(ToolResult::denied("edit", reason));
+        let request = Approval::Write { path: name.clone(), diff: diff.clone(), new_file };
+        let mut refusal = None;
+        match self.approver.approve(&request) {
+            Decision::Yes => {}
+            Decision::No { reason } => return Ok(ToolResult::denied("edit", reason)),
+            Decision::Part { refused } => {
+                updated = files::without(original.unwrap_or_default(), &updated, &refused);
+                let (_, left) = files::split_diff(&diff, &refused);
+                refusal = Some(format!(
+                    "The user refused these parts, which stay as they were. Do not try them again:\n{}",
+                    left.trim_end()
+                ));
+            }
         }
         // The person may have taken a while to answer, so the approved diff must still be true.
         if self.workspace.writable(path)? != file || files::snapshot(&file)? != before {
@@ -481,7 +491,7 @@ impl Toolbox {
             (format!("Updated {name}."), Summary::Plain)
         };
         let leftovers = leftovers::after_edit(&self.workspace, &file, original.unwrap_or_default(), &updated);
-        let text = [Some(text), leftovers].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let text = [Some(text), refusal, leftovers].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         Ok(ToolResult { changed: Some(name), ..ToolResult::done(text, summary) })
     }
 
