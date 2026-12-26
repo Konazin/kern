@@ -192,10 +192,10 @@ fn verification_reports_the_real_test_result() {
         )
         .unwrap();
     });
-    let first = setup.tools.verify(&Cancel::default()).unwrap();
+    let first = setup.tools.verify(&setup.tools.checks(None), &Cancel::default()).unwrap();
     assert!(!first.ok && first.output.contains("6 != 4"), "{first:?}");
     setup.call("edit_file", json!({"path": "calc.py", "old_text": "n * 3", "new_text": "n * 2"}));
-    assert!(setup.tools.verify(&Cancel::default()).unwrap().ok);
+    assert!(setup.tools.verify(&setup.tools.checks(None), &Cancel::default()).unwrap().ok);
 }
 
 #[test]
@@ -213,15 +213,15 @@ fn tests_are_not_run_or_asked_about_twice_for_the_same_code() {
     let python = json!({"command": "python3 -m unittest discover -s tests"});
     assert_eq!(setup.call("run_command", python).status, Status::Done);
     setup.call("run_command", json!({"command": "git status"}));
-    assert!(setup.tools.verify(&Cancel::default()).unwrap().ok);
+    assert!(setup.tools.verify(&setup.tools.checks(None), &Cancel::default()).unwrap().ok);
     assert_eq!((setup.file("runs").as_str(), setup.asked.lock().unwrap().len()), ("x", 2));
 
     // Another edit needs another run, but the person already said yes to it.
     setup.call("write_file", json!({"path": "b.py", "content": "x = 1\n"}));
-    assert!(setup.tools.verify(&Cancel::default()).unwrap().ok);
+    assert!(setup.tools.verify(&setup.tools.checks(None), &Cancel::default()).unwrap().ok);
     assert_eq!((setup.file("runs").as_str(), setup.asked.lock().unwrap().len()), ("xx", 3));
     setup.tools.begin("b");
-    setup.tools.verify(&Cancel::default()).unwrap();
+    setup.tools.verify(&setup.tools.checks(None), &Cancel::default()).unwrap();
     assert_eq!((setup.file("runs").as_str(), setup.asked.lock().unwrap().len()), ("xxx", 4));
 }
 

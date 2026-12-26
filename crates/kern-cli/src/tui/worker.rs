@@ -67,7 +67,8 @@ pub enum News {
         result: Result<Answer, Error>,
         history: Vec<Exchange>,
         files: Vec<String>,
-        tests_fail: bool,
+        /// The tests, or the compiler, as they were left.
+        failed: Option<Verification>,
     },
     Undone(Result<Option<UndoReport>, String>),
     WentBack {
@@ -158,7 +159,7 @@ impl Gate {
     /// Only commands that the fixed rules leave undecided go to the model. It is asked while the task still has its
     /// turn, and without an answer the person decides.
     fn score(&self, request: &Approval) -> Option<u16> {
-        let (Approval::Command { command } | Approval::Verify { command }) = request else { return None };
+        let (Approval::Command { command } | Approval::Verify { command, .. }) = request else { return None };
         let undecided = command_words(command).is_ok_and(|argv| can_be_judged(&argv, &self.workspace));
         if self.rules.lock().unwrap().level != Level::Score || !undecided {
             return None;
@@ -172,7 +173,9 @@ impl Gate {
         let rules = self.rules.lock().unwrap();
         match request {
             Approval::Write { .. } => rules.level != Level::Ask || rules.all_edits,
-            Approval::Command { command } | Approval::Verify { command } => {
+            // Kern chose this command, and the sandbox holds what the project's own scripts do.
+            Approval::Verify { held: true, .. } if rules.level != Level::Ask => true,
+            Approval::Command { command } | Approval::Verify { command, .. } => {
                 let safe = || command_words(command).is_ok_and(|argv| is_safe(&argv, &self.workspace));
                 self.testing.load(Ordering::Relaxed)
                     || rules.commands.contains(command)
@@ -272,7 +275,7 @@ fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>)
                 News::Answered {
                     result,
                     files: report.files_changed.clone(),
-                    tests_fail: report.verification.as_ref().is_some_and(|v| !v.ok),
+                    failed: report.verification.clone().filter(|check| !check.ok),
                     history: agent.history().to_vec(),
                 }
             }
@@ -282,7 +285,8 @@ fn work(agent: &mut Agent, gate: &Gate, prepare: &Prepare, jobs: &Receiver<Job>)
                 *gate.cancel.lock().unwrap() = cancel.clone();
                 gate.testing.store(true, Ordering::Relaxed);
                 agent.tools().forget_tests();
-                let result = agent.tools().verify(&cancel);
+                let tools = agent.tools();
+                let result = tools.verify(&tools.checks(None), &cancel);
                 gate.testing.store(false, Ordering::Relaxed);
                 News::Tested(result)
             }

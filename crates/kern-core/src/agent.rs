@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 use kern_llm::{
@@ -66,6 +66,8 @@ pub struct Config {
     pub max_rounds: usize,
     /// Off, a request only ends when the model or the person ends it, or when it goes in circles.
     pub limited: Arc<AtomicBool>,
+    /// How to talk to this person, shared by every conversation. Goes at the end of the prompt.
+    pub about: Arc<Mutex<String>>,
 }
 
 impl Default for Config {
@@ -76,6 +78,7 @@ impl Default for Config {
             thinking: Dial::default(),
             max_rounds: 40,
             limited: Arc::new(AtomicBool::new(true)),
+            about: Arc::default(),
         }
     }
 }
@@ -205,11 +208,22 @@ pub struct Agent {
     history: Vec<Exchange>,
     removed: Removed,
     report: Report,
+    /// How to check the project, as the conversation began. If it changed when a project appears, the model would have
+    /// to read everything again.
+    check: Option<String>,
 }
 
 impl Agent {
     pub fn new(backend: Arc<dyn Backend>, tools: Toolbox, config: Config) -> Self {
-        Self { backend, tools, config, history: Vec::new(), removed: Removed::default(), report: Report::default() }
+        Self {
+            backend,
+            tools,
+            config,
+            history: Vec::new(),
+            removed: Removed::default(),
+            report: Report::default(),
+            check: None,
+        }
     }
 
     /// Details of the latest request, whether it worked or not.
@@ -230,6 +244,7 @@ impl Agent {
     pub fn set_history(&mut self, history: Vec<Exchange>) {
         self.history = history;
         self.removed = Removed::default();
+        self.check = None;
     }
 
     /// Shortens everything but the latest exchange. Returns false when there was nothing to gain.
@@ -265,7 +280,10 @@ impl Agent {
     }
 
     fn work(&mut self, current: &mut Vec<Message>, cancel: &Cancel, listen: Listener) -> Result<Answer, Error> {
-        let system = prompt::build(&self.config.prompt, self.tools.workspace(), self.tools.access());
+        let workspace = self.tools.workspace();
+        let check = self.check.get_or_insert_with(|| prompt::how_to_check(workspace));
+        let about = self.config.about.lock().unwrap().clone();
+        let system = prompt::build(&self.config.prompt, workspace, self.tools.access(), check, &about);
         for (name, error) in self.tools.extras().learn(cancel) {
             listen(Event::ExtraFailed { name, error });
         }
@@ -458,8 +476,13 @@ impl Agent {
         if unchecked {
             self.verify(cancel, listen)?;
             if let Some(tests) = &self.report.verification {
-                let state = if tests.ok { "pass" } else { "still fail" };
-                request += &format!(" The project's tests {state} ({}).", tests.summary);
+                let state = match (tests.builds, tests.ok) {
+                    (false, true) => "The project's tests pass",
+                    (false, false) => "The project's tests still fail",
+                    (true, true) => "The project compiles",
+                    (true, false) => "The project still does not compile",
+                };
+                request += &format!(" {state} ({}).", tests.summary);
             }
         }
         request += " In at most four sentences, in the user's language, say what you changed, what is still missing \
@@ -599,11 +622,12 @@ impl Agent {
 
     /// Runs the project's tests and returns what to tell the model when they fail.
     fn verify(&mut self, cancel: &Cancel, listen: Listener) -> Result<Option<String>, Error> {
-        if self.tools.access() == Access::Read || !self.tools.has_verification() {
+        let checks = self.tools.checks(Some(&self.report.files_changed));
+        if self.tools.access() == Access::Read || checks.is_empty() {
             return Ok(None);
         }
-        listen(Event::VerifyStarted);
-        let outcome = self.tools.verify(cancel);
+        listen(Event::VerifyStarted { builds: checks.iter().all(|check| check.builds) });
+        let outcome = self.tools.verify(&checks, cancel);
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -615,8 +639,9 @@ impl Agent {
         listen(Event::VerifyFinished(outcome.clone()));
         let failure = (!outcome.ok).then(|| {
             self.report.stats.verify_failures += 1;
+            let what = if outcome.builds { "The project does not compile" } else { "The project's tests failed" };
             format!(
-                "The project's tests failed after your edit. `{}`: {}.\n{}\n\nFind the cause in the code and fix it. \
+                "{what} after your edit. `{}`: {}.\n{}\n\nFind the cause in the code and fix it. \
                  If this failure has nothing to do with the request, leave it and say so.",
                 outcome.command, outcome.summary, outcome.output
             )

@@ -89,9 +89,22 @@ pub enum Activity {
 type With = fn(&str) -> String;
 type Count = fn(usize) -> String;
 
+/// The search window of the personality.
+pub struct PersonaTexts {
+    pub find: &'static str,
+    pub voice: &'static str,
+    pub knows: &'static str,
+    /// In the order of `Voice::ALL`.
+    pub voices: [&'static str; 4],
+    /// In the order of `Knows::ALL`.
+    pub levels: [&'static str; 4],
+    pub use_words: &'static str,
+    pub forget_words: &'static str,
+}
+
 pub struct Texts {
     // Commands, in the order of `COMMANDS` in `tui::app`: name and slash name.
-    pub commands: [(&'static str, &'static str); 22],
+    pub commands: [(&'static str, &'static str); 23],
     pub find_command: &'static str,
     pub find_session: &'static str,
     pub find_file: &'static str,
@@ -129,10 +142,13 @@ pub struct Texts {
     pub working: &'static str,
     pub running_command: &'static str,
     pub running_tests: &'static str,
+    pub compiling: &'static str,
+    pub compile_this: &'static str,
+    pub does_not_compile: &'static str,
     pub undoing: &'static str,
     pub shortening: &'static str,
     /// Tool, then how to say that it is running, that it ran, and that it did not.
-    pub steps: [(&'static str, [&'static str; 3]); 11],
+    pub steps: [(&'static str, [&'static str; 3]); 12],
     pub see_changes: &'static str,
 
     /// Said while the model works, in the order of `Activity`. Each language has its own jokes, because a joke that is
@@ -151,6 +167,7 @@ pub struct Texts {
     /// Name and what to expect, in the order of `Thinking::ALL`.
     pub thinking_levels: [(&'static str, &'static str); 4],
     pub thinking_set: With,
+    pub persona: PersonaTexts,
     pub does_not_think: &'static str,
 
     // Git. The stars are in the order of `Stage` in `tui::star`.
@@ -176,6 +193,8 @@ pub struct Texts {
     pub not_allowed: &'static str,
     pub did_not_work: &'static str,
     pub passed: &'static str,
+    pub compiled: &'static str,
+    pub not_compiled: &'static str,
     pub failed: &'static str,
     pub did_not_run: &'static str,
     pub no_tests: &'static str,
@@ -392,6 +411,7 @@ pub static ENGLISH: Texts = Texts {
         ("Choose the model or endpoint", "/model"),
         ("Context size", "/context"),
         ("How much it thinks", "/effort"),
+        ("Personality and what you know", "/personality"),
         ("Turn the step limit on or off", "/limit"),
         ("Turn internet for the model on or off", "/internet"),
         ("Skills and MCP", "/extras"),
@@ -434,6 +454,9 @@ pub static ENGLISH: Texts = Texts {
     working: "Working",
     running_command: "Running a command",
     running_tests: "Running the tests",
+    compiling: "Compiling",
+    compile_this: "Compile the project?",
+    does_not_compile: "The project still does not compile.",
     undoing: "Undoing",
     shortening: "Shortening",
     steps: [
@@ -447,6 +470,7 @@ pub static ENGLISH: Texts = Texts {
         ("git_commit", ["Committing", "Committed", "Commit"]),
         ("load_extra", ["Loading extra", "Loaded extra", "Load extra"]),
         ("use_extra", ["Using", "Used", "Use"]),
+        ("build", ["Compiling", "Compiled", "Compile"]),
         ("verify", ["Running the tests", "Project tests", "Project tests"]),
     ],
     see_changes: "see changes",
@@ -511,6 +535,15 @@ pub static ENGLISH: Texts = Texts {
         ("High", "as long as it wants, slowest"),
     ],
     thinking_set: |level| format!("Thinking: {level}"),
+    persona: PersonaTexts {
+        find: "Pick how it talks and what you know, or write it in your own words",
+        voice: "how it talks",
+        knows: "what you know",
+        voices: ["Plain", "Direct", "Teammate", "Teacher"],
+        levels: ["Not said", "Learning to program", "I program", "Experienced"],
+        use_words: "use your words",
+        forget_words: "erase your words",
+    },
     does_not_think: "This model does not think before answering, so there is nothing to choose",
 
     stars: ["Empty space", "Nebula", "Calm sun", "Sun with flares", "Red giant", "Pulsar", "Eclipse", "Supernova"],
@@ -534,6 +567,8 @@ pub static ENGLISH: Texts = Texts {
     not_allowed: "not allowed",
     did_not_work: "did not work",
     passed: "passed",
+    compiled: "it compiles",
+    not_compiled: "it does not compile",
     failed: "failed",
     did_not_run: "did not run",
     no_tests: "no tests ran in this project",
@@ -761,6 +796,7 @@ pub static PORTUGUESE: Texts = Texts {
         ("Escolher o modelo ou endpoint", "/modelo"),
         ("Tamanho do contexto", "/contexto"),
         ("Quanto ele pensa", "/pensar"),
+        ("Personalidade e quanto você sabe", "/personalidade"),
         ("Ligar ou desligar o limite de passos", "/limite"),
         ("Ligar ou desligar a internet do modelo", "/internet"),
         ("Skills e MCP", "/extras"),
@@ -803,6 +839,9 @@ pub static PORTUGUESE: Texts = Texts {
     working: "Trabalhando",
     running_command: "Rodando um comando",
     running_tests: "Rodando os testes",
+    compiling: "Compilando",
+    compile_this: "Compilar o projeto?",
+    does_not_compile: "O projeto ainda não compila.",
     undoing: "Desfazendo",
     shortening: "Resumindo",
     steps: [
@@ -816,6 +855,7 @@ pub static PORTUGUESE: Texts = Texts {
         ("git_commit", ["Fazendo commit", "Fez commit", "Commit"]),
         ("load_extra", ["Carregando extra", "Carregou extra", "Carregar extra"]),
         ("use_extra", ["Usando", "Usou", "Usar"]),
+        ("build", ["Compilando", "Compilação", "Compilação"]),
         ("verify", ["Rodando os testes", "Testes do projeto", "Testes do projeto"]),
     ],
     see_changes: "ver mudanças",
@@ -880,6 +920,15 @@ pub static PORTUGUESE: Texts = Texts {
         ("Alto", "o quanto quiser, o mais lento"),
     ],
     thinking_set: |level| format!("Pensamento: {level}"),
+    persona: PersonaTexts {
+        find: "Escolhe o jeito dele e quanto você sabe, ou escreve com as suas palavras",
+        voice: "jeito dele",
+        knows: "quanto você sabe",
+        voices: ["Padrão", "Direto", "Colega", "Professor"],
+        levels: ["Não dizer", "Começando a programar", "Programo", "Tenho experiência"],
+        use_words: "usar as suas palavras",
+        forget_words: "apagar as suas palavras",
+    },
     does_not_think: "Este modelo não pensa antes de responder, então não há o que escolher",
 
     stars: [
@@ -912,6 +961,8 @@ pub static PORTUGUESE: Texts = Texts {
     not_allowed: "não autorizado",
     did_not_work: "não deu certo",
     passed: "passaram",
+    compiled: "compilou",
+    not_compiled: "não compilou",
     failed: "falharam",
     did_not_run: "não rodaram",
     no_tests: "nenhum teste rodou neste projeto",
@@ -1165,6 +1216,7 @@ pub static SPANISH: Texts = Texts {
         ("Elegir el modelo o endpoint", "/modelo"),
         ("Tamaño del contexto", "/contexto"),
         ("Cuánto piensa", "/pensar"),
+        ("Personalidad y cuánto sabes", "/personalidad"),
         ("Encender o apagar el límite de pasos", "/limite"),
         ("Encender o apagar el internet del modelo", "/internet"),
         ("Skills y MCP", "/extras"),
@@ -1207,6 +1259,9 @@ pub static SPANISH: Texts = Texts {
     working: "Trabajando",
     running_command: "Ejecutando un comando",
     running_tests: "Ejecutando las pruebas",
+    compiling: "Compilando",
+    compile_this: "¿Compilar el proyecto?",
+    does_not_compile: "El proyecto todavía no compila.",
     undoing: "Deshaciendo",
     shortening: "Resumiendo",
     steps: [
@@ -1220,6 +1275,7 @@ pub static SPANISH: Texts = Texts {
         ("git_commit", ["Haciendo commit", "Hizo commit", "Commit"]),
         ("load_extra", ["Cargando extra", "Cargó extra", "Cargar extra"]),
         ("use_extra", ["Usando", "Usó", "Usar"]),
+        ("build", ["Compilando", "Compilación", "Compilación"]),
         ("verify", ["Ejecutando las pruebas", "Pruebas del proyecto", "Pruebas del proyecto"]),
     ],
     see_changes: "ver cambios",
@@ -1278,6 +1334,15 @@ pub static SPANISH: Texts = Texts {
         ("Alto", "todo lo que quiera, lo más lento"),
     ],
     thinking_set: |level| format!("Pensamiento: {level}"),
+    persona: PersonaTexts {
+        find: "Elige su manera y cuánto sabes, o escríbelo con tus palabras",
+        voice: "su manera",
+        knows: "cuánto sabes",
+        voices: ["Normal", "Directo", "Colega", "Profesor"],
+        levels: ["No decir", "Empezando a programar", "Programo", "Tengo experiencia"],
+        use_words: "usar tus palabras",
+        forget_words: "borrar tus palabras",
+    },
     does_not_think: "Este modelo no piensa antes de responder, así que no hay nada que elegir",
 
     stars: [
@@ -1310,6 +1375,8 @@ pub static SPANISH: Texts = Texts {
     not_allowed: "no autorizado",
     did_not_work: "no funcionó",
     passed: "pasaron",
+    compiled: "compiló",
+    not_compiled: "no compiló",
     failed: "fallaron",
     did_not_run: "no se ejecutaron",
     no_tests: "no se ejecutó ninguna prueba en este proyecto",

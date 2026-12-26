@@ -89,7 +89,7 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     tools.set_sandbox(config.sandbox(&data)?);
     tools.set_internet(config.internet(&data));
     if options.no_verify {
-        tools.set_verify_command(None);
+        tools.stop_checking();
     }
 
     let cancel = Cancel::default();
@@ -169,9 +169,11 @@ fn show(event: &Event) {
         Event::ToolFinished { status: Status::Done, summary, .. } => result("", summary),
         Event::ToolFinished { status: Status::Denied, summary, .. } => result(texts.not_allowed, summary),
         Event::ToolFinished { status: Status::Failed, summary, .. } => result(texts.did_not_work, summary),
-        Event::VerifyStarted => eprintln!("● {}", texts.project_tests),
+        Event::VerifyStarted { builds } => {
+            eprintln!("● {}", if *builds { texts.compiling } else { texts.project_tests });
+        }
         Event::VerifyFinished(result) => {
-            eprintln!("  {} ({:.1}s)", if result.ok { texts.passed } else { texts.failed }, result.seconds);
+            eprintln!("  {} ({:.1}s)", crate::tui::app::how_it_went(result), result.seconds);
         }
         Event::VerifySkipped => eprintln!("  {}", texts.did_not_run),
         Event::Compacted { before, after } => eprintln!("{}", (texts.context_shortened)(*before, *after)),
@@ -205,7 +207,11 @@ fn print_answer(result: &Result<Answer, Error>, report: &Report, denied: &[Appro
         Err(error) => eprintln!("{}: {}", texts.error, explain(error)),
     }
     if let Some(failed) = report.verification.as_ref().filter(|v| !v.ok) {
-        warn(&format!("{} ({})", texts.tests_still_fail, failed.command));
+        warn(&format!(
+            "{} ({})",
+            if failed.builds { texts.does_not_compile } else { texts.tests_still_fail },
+            failed.command
+        ));
     }
     if result.is_err() && !report.files_changed.is_empty() {
         eprintln!("{}", (texts.already_changed)(&report.files_changed.join(", ")));

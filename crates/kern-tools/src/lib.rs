@@ -28,7 +28,7 @@ pub use policy::{Reach, can_be_judged, is_safe, needs_person, reach};
 pub use process::{Limits, Output, run_for_person, shorten};
 pub use sandbox::{Sandbox, available as sandbox_available};
 pub use toolbox::{Access, Status, Summary, ToolResult, Toolbox};
-pub use verify::{Verification, detect_command};
+pub use verify::{Check, Verification, checks};
 pub use workspace::Workspace;
 
 /// Something the agent wants to do that needs a yes.
@@ -49,6 +49,10 @@ pub enum Approval {
     /// The project's own tests, run after an edit.
     Verify {
         command: String,
+        /// It has no tests, so this only compiles it.
+        builds: bool,
+        /// It runs in the sandbox.
+        held: bool,
     },
     Commit {
         message: String,

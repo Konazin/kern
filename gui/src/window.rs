@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kern_cli::language::{Language, t};
+use kern_cli::persona::{Knows, Persona, Voice};
 use kern_cli::sessions::Store;
 use kern_cli::tui::app::{Action, App, Block, Choice as Answer, Entry, Question, Work};
 use kern_cli::tui::picker::{Item, Kind};
@@ -174,6 +175,9 @@ enum Knob {
     Model,
     Context,
     Thinking,
+    Voice,
+    Knows,
+    Words,
     StepLimit,
     Internet,
     Colors,
@@ -316,7 +320,7 @@ fn question_title(question: &Question) -> String {
         Approval::Write { .. } => words().apply_this.into(),
         Approval::Command { .. } => texts.run_this.into(),
         Approval::Internet { .. } => texts.ask_internet.into(),
-        Approval::Verify { .. } => texts.run_tests.into(),
+        Approval::Verify { builds, .. } => if *builds { texts.compile_this } else { texts.run_tests }.into(),
         Approval::External { tool, .. } => (texts.use_tool)(tool),
         Approval::Commit { .. } => texts.commit_this.into(),
     };
@@ -330,7 +334,7 @@ fn question_title(question: &Question) -> String {
 fn question_text(question: &Question) -> (String, String) {
     match &question.request {
         Approval::Write { .. } => Default::default(),
-        Approval::Command { command } | Approval::Verify { command } => (command.clone(), question.note.into()),
+        Approval::Command { command } | Approval::Verify { command, .. } => (command.clone(), question.note.into()),
         Approval::Internet { command } => (command.clone(), t().internet_why.into()),
         Approval::External { source, arguments, .. } => (arguments.clone(), (t().from_outside)(source)),
         Approval::Commit { message, paths, summary } => {
@@ -765,6 +769,15 @@ impl Gui {
                     self.tabs.app().act(Action::Think(*level));
                 }
             }
+            Knob::Voice | Knob::Knows => {
+                let mut persona = Persona::load(&self.tabs.app().info.data);
+                match knob {
+                    Knob::Voice => persona.voice = Voice::ALL[option.min(3)],
+                    _ => persona.knows = Knows::ALL[option.min(3)],
+                }
+                self.tabs.app().act(Action::SetPersona(persona));
+            }
+            Knob::Words => self.tabs.app().act(Action::Persona),
             Knob::StepLimit => {
                 if (option == 1) != self.tabs.app().info.limited.load(Ordering::Relaxed) {
                     self.tabs.app().act(Action::StepLimit);
@@ -1794,6 +1807,16 @@ impl Gui {
             let chosen = levels.iter().position(|level| *level == thinking);
             all.push(line(Knob::Thinking, group, set.thinking, about, names, chosen));
         }
+        let persona = Persona::load(&self.tabs.app().info.data);
+        let at = Voice::ALL.iter().position(|voice| *voice == persona.voice);
+        let (name, about) = set.voice;
+        all.push(line(Knob::Voice, set.person, name, about.into(), texts.persona.voices.to_vec(), at));
+        let at = Knows::ALL.iter().position(|knows| *knows == persona.knows);
+        let (name, about) = set.knows;
+        all.push(line(Knob::Knows, "", name, about.into(), texts.persona.levels.to_vec(), at));
+        let (name, about) = set.words;
+        let about = if persona.words.is_empty() { about.into() } else { persona.words };
+        all.push(line(Knob::Words, "", name, about, vec![set.change], None));
         let limited = usize::from(self.tabs.app().info.limited.load(Ordering::Relaxed));
         let (name, about) = set.step_limit;
         all.push(line(Knob::StepLimit, "", name, about.into(), set.off_on.to_vec(), Some(limited)));

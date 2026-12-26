@@ -1,6 +1,6 @@
 //! Runs the tools the model asks for, after the checks and the person's approval.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +13,7 @@ use crate::extras::{self, Extras};
 use crate::policy::Reach;
 use crate::process::{self, Limits, Output, Place};
 use crate::sandbox::{Sandbox, wanted_internet};
-use crate::verify::{Verification, detect_command};
+use crate::verify::{Check, Verification, checks, checks_for, essential};
 use crate::{
     Approval, Approver, Decision, Journal, Moment, UndoReport, Workspace, command, files, git, leftovers, policy,
     schema,
@@ -160,6 +160,8 @@ fn declared(line: &str) -> Option<String> {
     Some(format!("{} {}", words[at], words.get(at + 1)?))
 }
 
+const NO_INTERNET: &str = "[this command has no internet access, and the user did not allow it]";
+
 pub struct Toolbox {
     workspace: Workspace,
     access: Access,
@@ -167,15 +169,18 @@ pub struct Toolbox {
     journal: Journal,
     git: bool,
     command_limits: Limits,
-    verify_command: Option<String>,
+    /// Runs the project's tests, or compiles it, after an edit.
+    checks_edits: bool,
+    /// Checking may take longer than what the model runs: it compiles everything the first time.
+    check_limits: Limits,
     extras: Extras,
     sandbox: Option<Sandbox>,
     /// Commands in the sandbox have internet from the start.
     internet: Arc<AtomicBool>,
-    /// The latest run of the project's tests, while nothing changed after it.
-    fresh: RefCell<Option<Verification>>,
+    /// The latest run of each check, while nothing changed after it.
+    fresh: RefCell<Vec<Verification>>,
     /// The person approved the tests during this request, so they are not asked about after each edit.
-    tests_approved: Cell<bool>,
+    tests_approved: RefCell<Vec<String>>,
     /// A new file that only has its first part, because the reply with it was cut.
     unfinished: Option<String>,
 }
@@ -189,13 +194,14 @@ impl Toolbox {
             journal: Journal::open(data, &workspace),
             git: git::is_repository(&workspace),
             command_limits: Limits { timeout: Duration::from_secs(120), output: 6000 },
-            verify_command: detect_command(&workspace),
+            checks_edits: true,
+            check_limits: Limits { timeout: Duration::from_secs(300), output: 6000 },
             workspace,
             extras: Extras::default(),
             sandbox: None,
             internet: Arc::default(),
             fresh: RefCell::default(),
-            tests_approved: Cell::default(),
+            tests_approved: RefCell::default(),
             unfinished: None,
         })
     }
@@ -230,9 +236,9 @@ impl Toolbox {
         self.journal.set_moment(moment);
     }
 
-    /// Overrides the detected test command; `None` turns the check off.
-    pub fn set_verify_command(&mut self, command: Option<String>) {
-        self.verify_command = command;
+    /// From now on nobody runs the tests after an edit, unless the model does it.
+    pub fn stop_checking(&mut self) {
+        self.checks_edits = false;
     }
 
     /// Holds approved commands inside the project from now on.
@@ -271,7 +277,7 @@ impl Toolbox {
     /// Starts a new entry in the undo history.
     pub fn begin(&mut self, request: &str) {
         self.forget_tests();
-        self.tests_approved.set(false);
+        self.tests_approved.borrow_mut().clear();
         self.unfinished = None;
         self.journal.begin(request);
     }
@@ -509,8 +515,14 @@ impl Toolbox {
             let text = format!("Blocked: {reason}. Nothing was run.");
             return Ok(ToolResult { status: Status::Denied, text, summary: Summary::Reason(reason), changed: None });
         }
-        if let Decision::No { reason } = self.approver.approve(&Approval::Command { command: text.trim().to_string() })
-        {
+        // The same command that Kern would run after the edit needs the same permission.
+        let check = self.check(&argv);
+        let command = text.trim().to_string();
+        let request = match &check {
+            Some(check) => Approval::Verify { command, builds: check.builds, held: self.sandbox.is_some() },
+            None => Approval::Command { command },
+        };
+        if let Decision::No { reason } = self.approver.approve(&request) {
             let mut denied = ToolResult::denied("command", reason);
             if staging {
                 denied.text += &format!("\nIf the task is a commit: {USE_GIT_COMMIT}");
@@ -518,17 +530,17 @@ impl Toolbox {
             return Ok(denied);
         }
         let started = Instant::now();
-        let is_test = self.is_test(&argv);
-        if is_test {
-            self.tests_approved.set(true);
+        if let Some(check) = &check {
+            self.tests_approved.borrow_mut().push(check.command.clone());
         }
         // Only what is known to change nothing leaves the latest result of the tests valid.
         if !policy::is_safe(&argv, &self.workspace) {
             self.forget_tests();
         }
-        let output = self.execute(text, argv, cancel)?;
-        if is_test && output.code.is_some() {
-            self.fresh.replace(self.verification(text.trim(), &output, started));
+        let limits = if check.is_some() { &self.check_limits } else { &self.command_limits };
+        let output = self.execute(text, argv, limits, cancel)?;
+        if let Some(check) = check.filter(|_| output.code.is_some()) {
+            self.fresh.borrow_mut().extend(self.verification(&check, &output, started));
         }
         let summary = match output.code {
             _ if output.timed_out => Summary::TimedOut,
@@ -536,11 +548,17 @@ impl Toolbox {
             Some(code) => Summary::ExitCode(code),
             None => Summary::Interrupted,
         };
-        let text = format!("{}\n{}", self.describe(&output), output.text);
+        let text = format!("{}\n{}", Self::describe(&output, limits), output.text);
         Ok(ToolResult::done(text.trim_end().to_string(), summary))
     }
 
-    fn execute(&self, command: &str, mut argv: Vec<String>, cancel: &Cancel) -> Result<Output, String> {
+    fn execute(
+        &self,
+        command: &str,
+        mut argv: Vec<String>,
+        limits: &Limits,
+        cancel: &Cancel,
+    ) -> Result<Output, String> {
         if policy::program_name(&argv) == "git" && policy::is_safe(&argv, &self.workspace) {
             // Reading may have been approved without a person, so the repository cannot choose programs to run.
             git::harden(&mut argv);
@@ -549,19 +567,19 @@ impl Toolbox {
             Reach::Project if self.internet.load(Ordering::Relaxed) => Reach::Internet,
             reach => reach,
         };
-        let output = self.start(&argv, reach, cancel)?;
+        let output = self.start(&argv, reach, limits, cancel)?;
         if self.sandbox.is_none() || reach != Reach::Project || output.success() || !wanted_internet(&output.text) {
             return Ok(output);
         }
         let request = Approval::Internet { command: command.trim().to_string() };
         if self.approver.approve(&request) == Decision::Yes {
-            return self.start(&argv, Reach::Internet, cancel);
+            return self.start(&argv, Reach::Internet, limits, cancel);
         }
-        let text = output.text + "\n[this command has no internet access, and the user did not allow it]";
+        let text = output.text + "\n" + NO_INTERNET;
         Ok(Output { text, ..output })
     }
 
-    fn start(&self, argv: &[String], reach: Reach, cancel: &Cancel) -> Result<Output, String> {
+    fn start(&self, argv: &[String], reach: Reach, limits: &Limits, cancel: &Cancel) -> Result<Output, String> {
         let env = [("PYTHONDONTWRITEBYTECODE", "1"), ("PYTHONIOENCODING", "utf-8")];
         let place = match &self.sandbox {
             Some(sandbox) if reach != Reach::Computer => {
@@ -569,7 +587,7 @@ impl Toolbox {
             }
             _ => Place::Free,
         };
-        let mut output = process::run(argv, self.workspace.root(), &place, &env, &self.command_limits, cancel)
+        let mut output = process::run(argv, self.workspace.root(), &place, &env, limits, cancel)
             .map_err(|error| error.to_string())?;
         if matches!(place, Place::Inside { .. }) && !output.success() && output.text.contains("Read-only file system") {
             output.text += "\n[commands can only write inside the project and /tmp]";
@@ -577,70 +595,107 @@ impl Toolbox {
         Ok(output)
     }
 
-    fn describe(&self, output: &Output) -> String {
+    fn describe(output: &Output, limits: &Limits) -> String {
         match output.code {
-            _ if output.timed_out => format!("stopped after {}s", self.command_limits.timeout.as_secs()),
+            _ if output.timed_out => format!("stopped after {}s", limits.timeout.as_secs()),
             Some(code) => format!("exit code {code}"),
             None => "stopped".into(),
         }
     }
 
-    /// Whether this is the command that tests the project. `python` and `python3` are the same here.
-    fn is_test(&self, argv: &[String]) -> bool {
+    /// The check that this command is, however its options are ordered. `python` and `python3` are the same here.
+    fn check(&self, argv: &[String]) -> Option<Check> {
         let same = |argv: &[String]| -> Vec<String> {
-            let mut argv: Vec<String> = argv.iter().filter(|arg| *arg != "-v").cloned().collect();
+            let mut argv: Vec<String> =
+                argv.iter().filter(|arg| !["-v", "-q"].contains(&arg.as_str())).cloned().collect();
             if let Some(program) = argv.first_mut().filter(|program| *program == "python3") {
                 program.truncate("python".len());
             }
+            argv.sort();
             argv
         };
-        let test = self.verify_command.as_deref().and_then(|command| command::parse(command).ok());
-        test.is_some_and(|test| same(&test) == same(argv))
+        let all = if self.checks_edits { checks(&self.workspace) } else { Vec::new() };
+        all.into_iter().find(|check| command::parse(&check.command).is_ok_and(|test| same(&test) == same(argv)))
     }
 
-    fn verification(&self, command: &str, output: &Output, started: Instant) -> Option<Verification> {
+    fn verification(&self, check: &Check, output: &Output, started: Instant) -> Option<Verification> {
         // unittest (5) and pytest (5) use this code when no test ran, which is not a failure of the edit.
-        if output.code == Some(5) && command.starts_with("python") {
+        if output.code == Some(5) && check.command.starts_with("python") {
+            return None;
+        }
+        // What was missing is the internet, or the time to compile, and not something in the code.
+        if !output.success() && (output.text.ends_with(NO_INTERNET) || check.builds && output.timed_out) {
             return None;
         }
         Some(Verification {
-            command: command.into(),
+            command: check.command.clone(),
             ok: output.success(),
-            summary: self.describe(output),
-            output: output.text.clone(),
+            builds: check.builds,
+            summary: Self::describe(output, &self.check_limits),
+            output: essential(&output.text, self.workspace.root()),
             seconds: started.elapsed().as_secs_f64(),
         })
     }
 
-    /// Runs the project's tests, or tells how they went when nothing changed since the model ran them. `None` when
-    /// there are none, they could not start, or were not approved.
-    pub fn verify(&self, cancel: &Cancel) -> Option<Verification> {
-        if let Some(fresh) = self.fresh.borrow().clone() {
-            return Some(fresh);
+    /// How to check these files, or everything when there are none to look at.
+    pub fn checks(&self, files: Option<&[String]>) -> Vec<Check> {
+        match files {
+            _ if !self.checks_edits => Vec::new(),
+            Some(files) => checks_for(&self.workspace, files),
+            None => checks(&self.workspace),
         }
-        let command = self.verify_command.clone()?;
+    }
+
+    /// Runs the project's tests, or tells how they went when nothing changed since the model ran them. Stops at the
+    /// first that fails. `None` when there are none, they could not start, or were not approved.
+    pub fn verify(&self, checks: &[Check], cancel: &Cancel) -> Option<Verification> {
+        let mut all: Option<Verification> = None;
+        for check in checks {
+            let Some(result) = self.verify_one(check, cancel) else { continue };
+            if !result.ok {
+                return Some(result);
+            }
+            all = Some(match all {
+                None => result,
+                Some(before) => Verification {
+                    command: format!("{} + {}", before.command, result.command),
+                    builds: before.builds && result.builds,
+                    seconds: before.seconds + result.seconds,
+                    ..result
+                },
+            });
+        }
+        all
+    }
+
+    fn verify_one(&self, check: &Check, cancel: &Cancel) -> Option<Verification> {
+        let fresh = self.fresh.borrow().iter().rev().find(|run| run.command == check.command).cloned();
+        if fresh.is_some() {
+            return fresh;
+        }
+        let command = check.command.clone();
         let argv = command::parse(&command).ok()?;
-        if policy::blocked(&argv, &self.workspace).is_some() {
+        if policy::blocked(&argv, &self.workspace).is_some() || cancel.is_cancelled() {
             return None;
         }
-        if !self.tests_approved.get() {
-            if self.approver.approve(&Approval::Verify { command: command.clone() }) != Decision::Yes {
+        if !self.tests_approved.borrow().contains(&command) {
+            let request =
+                Approval::Verify { command: command.clone(), builds: check.builds, held: self.sandbox.is_some() };
+            if self.approver.approve(&request) != Decision::Yes {
                 return None;
             }
-            self.tests_approved.set(true);
+            self.tests_approved.borrow_mut().push(command.clone());
         }
         let started = Instant::now();
-        let output = self.execute(&command, argv, cancel).ok()?;
-        self.verification(&command, &output, started)
+        let output = self.execute(&command, argv, &self.check_limits, cancel).ok()?;
+        let result = self.verification(check, &output, started)?;
+        self.fresh.borrow_mut().push(result.clone());
+        Some(result)
     }
 
     /// Makes the next check run the tests again, whatever happened before.
     pub fn forget_tests(&self) {
-        self.fresh.replace(None);
-    }
-
-    pub fn has_verification(&self) -> bool {
-        self.verify_command.is_some()
+        self.fresh.borrow_mut().clear();
     }
 }
 

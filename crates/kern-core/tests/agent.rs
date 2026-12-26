@@ -78,6 +78,7 @@ struct Run {
     agent: Agent,
     script: Arc<Script>,
     thinking: Dial,
+    about: Arc<Mutex<String>>,
     events: Vec<Event>,
 }
 
@@ -101,9 +102,9 @@ impl Run {
             Toolbox::new(&root, Path::new(&base.path().join("data")), Access::Full, Arc::new(|_: &Approval| true))
                 .unwrap();
         let config = Config::default();
-        let thinking = config.thinking.clone();
+        let (thinking, about) = (config.thinking.clone(), config.about.clone());
         let agent = Agent::new(script.clone(), tools, config);
-        Self { _base: base, root, agent, script, thinking, events: Vec::new() }
+        Self { _base: base, root, agent, script, thinking, about, events: Vec::new() }
     }
 
     fn ask(&mut self, text: &str) -> Result<Answer, Error> {
@@ -452,4 +453,39 @@ fn outside_tools_never_take_more_than_their_share() {
     run.ask("oi").unwrap();
     let sent = run.script.tools.lock().unwrap().clone();
     assert_eq!(sent[before..], ["load_extra", "use_extra"], "however many there are");
+}
+
+#[test]
+fn a_project_inside_a_folder_is_checked_after_an_edit() {
+    let write = |code: &str| call("write_file", json!({"path": "backend/src/lib.rs", "content": code}));
+    let right = "pub fn one() -> u8 {\n    1\n}\n";
+    let mut run = Run::new(
+        vec![write("pub fn one() -> u8 {\n    \"1\"\n}\n"), say("Pronto."), write(right), say("Corrigido.")],
+        8192,
+    );
+    run.fix();
+    fs::create_dir_all(run.root.join("backend/src")).unwrap();
+    fs::write(run.root.join("backend/Cargo.toml"), "[package]\nname = \"one\"\nversion = \"0.1.0\"\n[workspace]\n")
+        .unwrap();
+    assert_eq!(run.ask("cria").unwrap().text, "Corrigido.");
+    let seen = run.script.seen.lock().unwrap();
+    let failure = &seen[2].last().unwrap().content;
+    assert!(failure.contains("E0308"), "{failure}");
+    assert!(run.agent.report().verification.as_ref().is_some_and(|check| check.ok));
+}
+
+#[test]
+fn the_prompt_only_changes_when_the_person_changes_it() {
+    let mut run = Run::new(vec![say("Oi."), say("Oi de novo."), say("E aí.")], 8192);
+    run.fix();
+    run.ask("oi").unwrap();
+    // A project that shows up in the middle would make the model read everything again.
+    fs::write(run.root.join("go.mod"), "module x\n").unwrap();
+    run.ask("oi oi").unwrap();
+    *run.about.lock().unwrap() = "How to talk to this user:\nBe direct.".into();
+    run.ask("e aí").unwrap();
+    let seen = run.script.seen.lock().unwrap();
+    let system = |turn: usize| seen[turn][0].content.clone();
+    assert_eq!(system(0), system(1));
+    assert_eq!(system(2), format!("{}\n\nHow to talk to this user:\nBe direct.", system(0)));
 }

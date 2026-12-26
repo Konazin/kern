@@ -14,6 +14,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer};
 
 use crate::language::t;
+use crate::persona::Persona;
 
 /// File with the level of thinking chosen in the menu.
 const THINKING: &str = "thinking";
@@ -118,6 +119,7 @@ impl Config {
         let saved = || Thinking::from_code(&fs::read_to_string(data.join(THINKING)).ok()?);
         settings.thinking = Dial::new(self.thinking.map(|level| level.0).or_else(saved).unwrap_or_default());
         settings.limited.store(self.step_limit.unwrap_or(!data.join(NO_LIMIT).exists()), Ordering::Relaxed);
+        settings.about = Arc::new(Persona::load(data).prompt().into());
         settings
     }
 
