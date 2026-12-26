@@ -194,8 +194,12 @@ fn has_python_tests(folder: &Path) -> bool {
 pub fn essential(output: &str, root: &Path) -> String {
     const ADVICE: [&str; 5] =
         ["To see the full stack trace", "Re-run Maven", "For more information about", "[Help ", "-> [Help"];
-    let root = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
-    let output = output.replace(&root, "");
+    // On Windows, Maven writes `/C:/folder/A.java`.
+    let root = root.display().to_string();
+    let slashes = root.replace('\\', "/");
+    let output = [format!("/{slashes}/"), format!("{slashes}/"), format!("{root}\\")]
+        .iter()
+        .fold(output.to_string(), |text, root| text.replace(root, ""));
     let mut seen = std::collections::HashSet::new();
     let lines = output.lines().filter(|line| {
         let said = line.trim_start_matches("[ERROR]").trim();
@@ -270,5 +274,7 @@ mod tests {
             essential(output, Path::new("/p")),
             "[ERROR] COMPILATION ERROR : \n[ERROR] api/A.java:[3,8] cannot find symbol"
         );
+        let windows = "/C:/p/api/A.java:[3,8] and C:\\p\\api\\B.java";
+        assert_eq!(essential(windows, Path::new("C:\\p")), "api/A.java:[3,8] and api\\B.java");
     }
 }
