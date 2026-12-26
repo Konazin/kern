@@ -1,7 +1,7 @@
 //! Runs an approved command where it can only change the project. On Linux this is bubblewrap, the same small program
 //! that Flatpak uses. Other systems have nothing yet, and the interfaces say so.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -45,16 +45,26 @@ static BUBBLEWRAP: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     }
     let program = find_program("bwrap", Path::new("/"))?;
     // Some systems have the program and still forbid what it does.
-    let works = Command::new(&program)
+    try_out(&program, &[]).then_some(program)
+});
+
+/// Whether a folder can seem writable while what is written goes to the memory. It needs bubblewrap 0.11.
+static LAYERS: LazyLock<bool> = LazyLock::new(|| {
+    let Some((program, home)) = BUBBLEWRAP.as_deref().zip(std::env::home_dir()) else { return false };
+    try_out(program, &["--overlay-src".as_ref(), home.as_os_str(), "--tmp-overlay".as_ref(), home.as_os_str()])
+});
+
+fn try_out(program: &Path, options: &[&OsStr]) -> bool {
+    Command::new(program)
         .args(["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+        .args(options)
         .args(["--", "true"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|status| status.success());
-    works.then_some(program)
-});
+        .is_ok_and(|status| status.success())
+}
 
 /// Whether this system can hold commands inside the project.
 pub fn available() -> bool {
@@ -130,7 +140,12 @@ impl Sandbox {
             }
             let cargo = std::env::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), PathBuf::from);
             CARGO.iter().for_each(|part| show(&mut options, "--ro-bind", cargo.join(part)));
-            let downloads = if internet { "--bind" } else { "--ro-bind" };
+            // Maven writes there even to read what is there, so without internet its changes last as long as it runs.
+            let downloads = match internet {
+                true => "--bind",
+                false if *LAYERS => "--tmp-overlay",
+                false => "--ro-bind",
+            };
             for path in DOWNLOADS.iter().map(|path| home.join(path)).chain([cargo.join("registry"), cargo.join("git")])
             {
                 show(&mut options, downloads, path);
@@ -173,7 +188,10 @@ impl Options {
     }
 
     fn mount(&mut self, how: &str, from: &Path, to: &Path) {
-        self.0.extend([how.into(), from.into(), to.into()]);
+        match how {
+            "--tmp-overlay" => self.0.extend(["--overlay-src".into(), from.into(), how.into(), to.into()]),
+            _ => self.0.extend([how.into(), from.into(), to.into()]),
+        }
     }
 }
 
@@ -218,6 +236,8 @@ pub fn wanted_internet(output: &str) -> bool {
         "enotfound",
         "dial tcp",
         "unknownhostexception",
+        "unknown host",
+        "could not transfer artifact",
         "dns error",
         "error sending request for url",
     ];
@@ -243,6 +263,7 @@ mod tests {
     fn a_missing_connection_is_recognised() {
         assert!(wanted_internet("npm error code EAI_AGAIN"));
         assert!(wanted_internet("curl: (6) Could not resolve host: x"));
+        assert!(wanted_internet("[FATAL] Could not transfer artifact a:b:pom:1 from/to central"));
         assert!(!wanted_internet("AssertionError: 1 != 2"));
     }
 }
