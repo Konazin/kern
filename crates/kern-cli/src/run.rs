@@ -87,6 +87,7 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     let mut tools = Toolbox::new(project, &data, access, rules.clone()).map_err(|error| error.to_string())?;
     tools.set_extras(Catalog::new(config, &data, Vec::new()).open(tools.workspace().root()));
     tools.set_sandbox(config.sandbox(&data)?);
+    tools.set_internet(config.internet(&data));
     if options.no_verify {
         tools.set_verify_command(None);
     }

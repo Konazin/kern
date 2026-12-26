@@ -4,13 +4,15 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kern_cli::language::{Language, t};
 use kern_cli::sessions::Store;
-use kern_cli::tui::app::{Action, App, Block, Choice as Answer, Question, Work};
+use kern_cli::tui::app::{Action, App, Block, Choice as Answer, Entry, Question, Work};
 use kern_cli::tui::picker::{Item, Kind};
 use kern_cli::tui::star::{Stage, facts, glow};
 use kern_cli::tui::tabs::Tabs;
@@ -25,16 +27,20 @@ use slint::{
     TimerMode, VecModel,
 };
 
+use crate::browse::browse;
+use crate::console::{Console, Mouse};
 use crate::disc::{Disc, WIDTH, mix};
 use crate::opening::Opening;
 use crate::palette::{THEMES, Theme};
-use crate::pieces;
 use crate::side::{Place, Side};
 use crate::sky::Sky;
 use crate::sound::Sound;
 use crate::tell::tell;
 use crate::words::{Words, words};
-use crate::{Bit, Choice, DiffLine, Extra, Look, Main, Mode, Piece, Row, RowKind, Say, Setting, View};
+use crate::{
+    Bit, Changed, Choice, DiffLine, Extra, Line, Look, Main, Mode, Piece, Row, RowKind, Run, Say, Setting, View,
+};
+use crate::{console, pieces};
 
 /// Enough for news while a model works.
 const TICK: Duration = Duration::from_millis(40);
@@ -42,6 +48,8 @@ const TICK: Duration = Duration::from_millis(40);
 const REST: Duration = Duration::from_millis(100);
 /// An answer grows this often. The time saved goes to the model, which may be on the same processor.
 const LIVE: Duration = Duration::from_millis(80);
+/// A program that writes without stopping is shown this often.
+const CONSOLE: Duration = Duration::from_millis(33);
 /// What nobody announces shows up after this long.
 const REVIEW: Duration = Duration::from_secs(1);
 /// How long after a change of screen its memory goes back to the system.
@@ -121,6 +129,7 @@ struct Lists {
     rows: List<Row>,
     pieces: List<Piece>,
     lines: List<DiffLine>,
+    files: List<Changed>,
     choices: List<Choice>,
     sides: List<SharedString>,
     extras: List<Extra>,
@@ -128,6 +137,7 @@ struct Lists {
     modes: List<Mode>,
     ideas: List<SharedString>,
     settings: List<Setting>,
+    console: List<Line>,
 }
 
 struct Star {
@@ -164,6 +174,8 @@ enum Knob {
     Model,
     Context,
     Thinking,
+    StepLimit,
+    Internet,
     Colors,
     Opening,
     Motion,
@@ -275,6 +287,13 @@ pub struct Gui {
     asking: bool,
     language: Option<Language>,
     weight: Option<Weight>,
+    /// One terminal for each project where the person opened it.
+    consoles: Vec<(PathBuf, Console)>,
+    /// The lines of the terminal on the screen.
+    console_rows: Vec<Vec<console::Run>>,
+    console_at: Instant,
+    /// A later look at the terminal is already set.
+    console_due: bool,
 }
 
 fn answers(question: &Question) -> (&'static str, &'static str) {
@@ -328,6 +347,32 @@ fn latest_change(app: &App) -> Option<usize> {
     app.entries.iter().rposition(|entry| matches!(entry.block, Block::Step { diff: Some(_), .. }))
 }
 
+/// The files that the task of this entry changed: the latest entry of each, and all of its lines.
+fn changed_files(app: &App, index: usize) -> Vec<(usize, &str, Vec<DiffLine>)> {
+    let asks = |entry: &Entry| matches!(entry.block, Block::User(_));
+    let start = app.entries[..index].iter().rposition(asks).unwrap_or(0);
+    let end = app.entries[index..].iter().position(asks).map_or(app.entries.len(), |more| index + more);
+    let mut files: Vec<(usize, &str, Vec<DiffLine>)> = Vec::new();
+    for (index, entry) in app.entries.iter().enumerate().take(end).skip(start) {
+        let Block::Step { target, diff: Some(diff), .. } = &entry.block else { continue };
+        let lines = pieces::diff(diff);
+        match files.iter_mut().find(|(_, path, _)| path == target) {
+            Some((latest, _, before)) => {
+                *latest = index;
+                before.push(DiffLine { code: "⋮".into(), ..DiffLine::default() });
+                before.extend(lines);
+            }
+            None => files.push((index, target, lines)),
+        }
+    }
+    files
+}
+
+fn sized(lines: &[DiffLine]) -> [SharedString; 2] {
+    [("+", "+"), ("−", "-")]
+        .map(|(mark, sign)| format!("{mark}{}", lines.iter().filter(|line| line.sign == sign).count()).into())
+}
+
 impl Gui {
     pub fn new(shared: Shared, project: &Path, demo: bool, ui: &Main) -> Result<Self, String> {
         fs::create_dir_all(&shared.data).map_err(|error| format!("{}: {error}", shared.data.display()))?;
@@ -353,6 +398,7 @@ impl Gui {
             rows: List::new(),
             pieces: List::new(),
             lines: List::new(),
+            files: List::new(),
             choices: List::new(),
             sides: List::new(),
             extras: List::new(),
@@ -360,10 +406,12 @@ impl Gui {
             modes: List::new(),
             ideas: List::new(),
             settings: List::new(),
+            console: List::new(),
         };
         ui.set_rows(lists.rows.model());
         ui.set_pieces(lists.pieces.model());
         ui.set_panel_lines(lists.lines.model());
+        ui.set_panel_files(lists.files.model());
         ui.set_choices(lists.choices.model());
         ui.set_sides(lists.sides.model());
         ui.set_extras(lists.extras.model());
@@ -371,6 +419,7 @@ impl Gui {
         ui.set_modes(lists.modes.model());
         ui.set_ideas(lists.ideas.model());
         ui.set_settings(lists.settings.model());
+        ui.set_console_lines(lists.console.model());
         let now = Instant::now();
         let gui = Self {
             tabs,
@@ -417,6 +466,10 @@ impl Gui {
             asking: false,
             language: None,
             weight: None,
+            consoles: Vec::new(),
+            console_rows: Vec::new(),
+            console_at: now,
+            console_due: false,
         };
         gui.paint_theme();
         Ok(gui)
@@ -697,6 +750,16 @@ impl Gui {
                     self.tabs.app().act(Action::Think(*level));
                 }
             }
+            Knob::StepLimit => {
+                if (option == 1) != self.tabs.app().info.limited.load(Ordering::Relaxed) {
+                    self.tabs.app().act(Action::StepLimit);
+                }
+            }
+            Knob::Internet => {
+                if (option == 1) != self.tabs.app().info.internet.load(Ordering::Relaxed) {
+                    self.tabs.app().act(Action::Internet);
+                }
+            }
             Knob::Colors => self.set_theme(option),
             Knob::Opening => {
                 if let Some((way, key)) = Entrance::ALL.get(option) {
@@ -903,6 +966,125 @@ impl Gui {
             _ => return false,
         }
         true
+    }
+
+    // ---------------------------------------------------------------- terminal
+
+    /// The terminal of the open project, if the person opened it.
+    fn console(&mut self) -> Option<&mut Console> {
+        let root = self.tabs.app().root();
+        self.consoles.iter_mut().find(|(folder, _)| folder == root).map(|(_, console)| console)
+    }
+
+    fn toggle_console(&mut self) {
+        let ui = self.ui();
+        let open = match self.console() {
+            Some(console) => {
+                console.open = !console.open;
+                console.open
+            }
+            None => {
+                let (root, window) = (self.tabs.app().root().to_path_buf(), self.ui.clone());
+                let wake = move || {
+                    let _ = window.upgrade_in_event_loop(|ui| ui.invoke_console_news());
+                };
+                // The right size comes as soon as it is on the screen.
+                match Console::start(&root, 80, 12, Arc::new(wake)) {
+                    Ok(console) => self.consoles.push((root, console)),
+                    Err(error) => {
+                        self.tabs.app().tell((words().console_failed)(&error.to_string()));
+                        return self.show();
+                    }
+                }
+                true
+            }
+        };
+        self.show_console();
+        if open {
+            ui.invoke_focus_console();
+        } else {
+            ui.invoke_focus_box();
+        }
+    }
+
+    /// Shows what changed in the terminal. Only the lines that are different are drawn again.
+    fn show_console(&mut self) {
+        let ui = self.ui();
+        let count = self.consoles.len();
+        self.consoles.retain(|(_, console)| !console.over());
+        let ended = count > self.consoles.len();
+        let theme = self.theme();
+        let (focused, size) = (ui.get_console_focused(), (ui.get_console_columns(), ui.get_console_rows()));
+        let was = ui.get_console_open();
+        let Some(console) = self.console().filter(|console| console.open) else {
+            if was {
+                ui.set_console_open(false);
+                self.console_rows.clear();
+                self.lists.console.set(Vec::new());
+                if ended || focused {
+                    ui.invoke_focus_box();
+                }
+            }
+            return;
+        };
+        if was {
+            console.resize(size.0.max(2) as usize, size.1.max(1) as usize);
+        }
+        let rows = console.rows(theme, focused);
+        let (address, selected, copied) = (console.address(), console.selected().is_some(), console.copied());
+        self.console_at = Instant::now();
+        let list = &self.lists.console.0;
+        while list.row_count() > rows.len() {
+            list.remove(list.row_count() - 1);
+        }
+        for (at, runs) in rows.iter().enumerate() {
+            if self.console_rows.get(at) == Some(runs) && at < list.row_count() {
+                continue;
+            }
+            let line = Line { runs: ModelRc::new(VecModel::from_iter(runs.iter().map(shown_run))) };
+            if at < list.row_count() { list.set_row_data(at, line) } else { list.push(line) }
+        }
+        self.console_rows = rows;
+        ui.set_console_title((words().console_in)(&self.tabs.app().info.project).into());
+        let place = address.as_deref().and_then(|address| address.split("//").nth(1)).unwrap_or_default();
+        ui.set_console_address(place.trim_end_matches('/').into());
+        ui.set_console_selected(selected);
+        ui.set_console_open(true);
+        if let Some(text) = copied {
+            ui.invoke_copy_text(text.into());
+        }
+    }
+
+    fn type_in_console(&mut self, key: &str, control: bool, alt: bool, shift: bool) {
+        let ui = self.ui();
+        let Some(console) = self.console() else { return };
+        // In a terminal, Ctrl+C alone stops the program.
+        match key.to_lowercase().as_str() {
+            "c" if control && shift => self.copy_from_console(),
+            "v" if control && shift => console.paste(&ui.invoke_paste_text()),
+            _ => console.key(key, control, alt, shift),
+        }
+    }
+
+    fn copy_from_console(&mut self) {
+        if let Some(text) = self.console().and_then(|console| console.selected()) {
+            self.ui().invoke_copy_text(text.into());
+            self.tabs.app().tell(words().copied);
+            self.show();
+        }
+    }
+
+    /// Puts what is selected in the message, for the person to say what to do with it.
+    fn cite_console(&mut self) {
+        let ui = self.ui();
+        let Some(text) = self.console().and_then(|console| console.selected()) else { return };
+        let draft = ui.get_draft();
+        let space = if draft.trim().is_empty() { "" } else { "\n\n" };
+        if self.page != Page::Talk {
+            self.page = Page::Talk;
+            self.show();
+        }
+        ui.invoke_put(format!("{draft}{space}{}\n```\n{}\n```\n", words().from_console, text.trim_end()).into());
     }
 
     // ---------------------------------------------------------------- time
@@ -1160,6 +1342,7 @@ impl Gui {
         self.show_panel(&ui);
         self.show_box(&ui);
         self.show_picker(&ui);
+        self.show_console();
         match self.page {
             Page::Talk => {}
             Page::Extras => self.show_extras(&ui),
@@ -1203,6 +1386,11 @@ impl Gui {
         say.set_cancel(words.cancel.into());
         say.set_save(words.save.into());
         say.set_go_back(words.go_back.into());
+        say.set_console(words.console.into());
+        say.set_console_hide(words.console_hide.into());
+        say.set_console_end(words.console_end.into());
+        say.set_console_cite(words.console_cite.into());
+        say.set_console_browse(words.console_browse.into());
         self.show_modes();
         self.lists.ideas.set(self.ideas().map(SharedString::from).into());
     }
@@ -1443,7 +1631,7 @@ impl Gui {
             self.shown = None;
         }
 
-        let mut change: Option<(&str, &str)> = None;
+        let (mut path, mut lines, mut files) = ("", Vec::new(), Vec::new());
         if let Some(question) = &app.question {
             let (yes, always) = answers(question);
             let (text, note) = question_text(question);
@@ -1454,27 +1642,35 @@ impl Gui {
             ui.set_panel_yes(yes.into());
             ui.set_panel_always(always.into());
             ui.set_panel_change(question.explainable());
-            if let Approval::Write { path, diff, .. } = &question.request {
-                change = Some((path, diff));
+            if let Approval::Write { path: file, diff, .. } = &question.request {
+                (path, lines) = (file, pieces::diff(diff));
             }
         } else {
-            ui.set_panel_title(words().applied.into());
             ui.set_panel_text("".into());
             ui.set_panel_note("".into());
-            if let Some(Block::Step { target, diff: Some(diff), .. }) =
-                self.shown.and_then(|index| app.entries.get(index)).map(|entry| &entry.block)
-            {
-                change = Some((target, diff));
-            }
+            files = self.shown.map(|index| changed_files(app, index)).unwrap_or_default();
+            let title = if files.len() > 1 { (words().files_changed)(files.len()) } else { words().applied.into() };
+            ui.set_panel_title(title.into());
+        }
+        // The entry that was opened may not be the latest of its file.
+        let target = self.shown.and_then(|index| app.entries.get(index)).map(|entry| &entry.block);
+        let target = if let Some(Block::Step { target, .. }) = target { target.as_str() } else { "" };
+        let of_latest_task = latest.is_some_and(|latest| files.iter().any(|(index, ..)| *index == latest));
+        let list = files.iter().map(|(_, path, lines)| {
+            let [added, removed] = sized(lines);
+            Changed { path: (*path).into(), added, removed, shown: *path == target }
+        });
+        self.lists.files.set(list.collect());
+        if let Some((_, file, all)) = files.into_iter().find(|(_, path, _)| *path == target) {
+            (path, lines) = (file, all);
         }
         ui.set_panel_asking(asking);
-        ui.set_panel_undo(!app.busy() && self.shown.is_some() && self.shown == latest);
-        ui.set_has_panel(asking || change.is_some());
-        let lines = change.map(|(_, diff)| pieces::diff(diff)).unwrap_or_default();
-        let count = |sign: &str| lines.iter().filter(|line| line.sign == sign).count();
-        ui.set_panel_added(format!("+{}", count("+")).into());
-        ui.set_panel_removed(format!("−{}", count("-")).into());
-        ui.set_panel_path(change.map(|(path, _)| path).unwrap_or_default().into());
+        ui.set_panel_undo(!app.busy() && of_latest_task);
+        ui.set_has_panel(asking || !path.is_empty());
+        let [added, removed] = sized(&lines);
+        ui.set_panel_added(added);
+        ui.set_panel_removed(removed);
+        ui.set_panel_path(path.into());
         self.lists.lines.set(lines);
     }
 
@@ -1573,6 +1769,12 @@ impl Gui {
             let chosen = levels.iter().position(|level| *level == thinking);
             all.push(line(Knob::Thinking, group, set.thinking, about, names, chosen));
         }
+        let limited = usize::from(self.tabs.app().info.limited.load(Ordering::Relaxed));
+        let (name, about) = set.step_limit;
+        all.push(line(Knob::StepLimit, "", name, about.into(), set.off_on.to_vec(), Some(limited)));
+        let internet = usize::from(self.tabs.app().info.internet.load(Ordering::Relaxed));
+        let (name, about) = set.internet;
+        all.push(line(Knob::Internet, "", name, about.into(), set.off_on.to_vec(), Some(internet)));
         let (colors, off_on) = (set.color_names.to_vec(), set.off_on.to_vec());
         let name = colors[self.theme].to_string();
         let theme = line(Knob::Colors, set.looks, set.colors, name, colors, Some(self.theme));
@@ -1643,6 +1845,20 @@ impl Gui {
         }
         self.lists.extras.set(list);
         ui.set_extras_weight((words.weight)(total).into());
+    }
+}
+
+fn shown_run(run: &console::Run) -> Run {
+    let color = |color: u32| Color::from_argb_encoded(0xff00_0000 | color);
+    Run {
+        at: run.at as i32,
+        length: run.length as i32,
+        text: (&run.text).into(),
+        ink: color(run.ink),
+        back: run.back.map(color).unwrap_or_default(),
+        bold: run.bold,
+        italic: run.italic,
+        underlined: run.underlined,
     }
 }
 
@@ -1785,6 +2001,13 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
         }
         gui.ui().invoke_put((words().at_line)(&line).into());
     });
+    on!(on_pick_file, |gui, row| {
+        let files = gui.shown.map(|index| changed_files(gui.tabs.app(), index)).unwrap_or_default();
+        if let Some((index, ..)) = files.get(row as usize) {
+            gui.shown = Some(*index);
+        }
+        gui.show();
+    });
     on!(on_undo, |gui| {
         gui.shown = None;
         gui.act(Action::Undo);
@@ -1833,6 +2056,49 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
     on!(on_add_extra, |gui| {
         gui.page = Page::Talk;
         gui.act(Action::HowToAddExtras);
+    });
+    on!(on_toggle_console, |gui| gui.toggle_console());
+    on!(on_console_typed, |gui, key, control, alt, shift| gui.type_in_console(&key, control, alt, shift));
+    on!(on_console_mouse, |gui, what, column, row, right, shift| {
+        let what = [Mouse::Press, Mouse::Move, Mouse::Release, Mouse::Twice][what as usize];
+        if let Some(console) = gui.console() {
+            console.mouse(what, column as usize, row as usize, right, shift);
+        }
+        gui.show_console();
+    });
+    on!(on_console_scrolled, |gui, lines, column, row| {
+        if let Some(console) = gui.console() {
+            console.scroll(lines * 3, column as usize, row as usize);
+        }
+        gui.show_console();
+    });
+    on!(on_console_browse, |gui| {
+        if let Some(address) = gui.console().and_then(|console| console.address()) {
+            browse(&address);
+        }
+    });
+    on!(on_console_cite, |gui| gui.cite_console());
+    on!(on_console_end, |gui| {
+        let root = gui.tabs.app().root().to_path_buf();
+        gui.consoles.retain(|(folder, _)| *folder != root);
+        gui.show_console();
+    });
+    let console = gui.clone();
+    ui.on_console_news(move || {
+        // It also comes when the size changes, which may be in the middle of something else.
+        let Ok(mut gui) = console.try_borrow_mut() else { return };
+        let passed = gui.console_at.elapsed();
+        if passed >= CONSOLE {
+            gui.show_console();
+        } else if !gui.console_due {
+            gui.console_due = true;
+            let later = console.clone();
+            Timer::single_shot(CONSOLE - passed, move || {
+                let mut gui = later.borrow_mut();
+                gui.console_due = false;
+                gui.show_console();
+            });
+        }
     });
     on!(on_skip_opening, |gui| gui.skip_opening());
     on!(on_shortcut, |gui, key| gui.shortcut(&key));

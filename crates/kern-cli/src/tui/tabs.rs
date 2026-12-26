@@ -1,6 +1,7 @@
 //! One tab for each project, each with its own agent, conversation and permissions. They share the model.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -34,6 +35,8 @@ pub struct Shared {
     pub settings: kern_core::Config,
     /// Score from which a command runs without asking.
     pub cut: u16,
+    /// Commands of the model have internet without asking.
+    pub internet: Arc<AtomicBool>,
     /// Makes the place where the commands of one tab run.
     pub sandbox: MakeSandbox,
     pub extras: Arc<Catalog>,
@@ -140,6 +143,7 @@ impl Tabs {
         let sandbox = (shared.sandbox)()?;
         let held = sandbox.is_some();
         tools.set_sandbox(sandbox);
+        tools.set_internet(shared.internet.clone());
         tools.set_extras(shared.extras.open(workspace.root()));
         let model = SharedModel { model: shared.model.clone(), place };
         let agent = Agent::new(Arc::new(model), tools, shared.settings.clone());
@@ -159,6 +163,7 @@ impl Tabs {
             news: sender,
             thinking: shared.settings.thinking.clone(),
             limited: shared.settings.limited.clone(),
+            internet: shared.internet.clone(),
             abilities: {
                 let model = shared.model.clone();
                 Arc::new(move || model.abilities())
@@ -186,7 +191,8 @@ impl Tabs {
             return;
         }
         let mut tab = self.list.remove(self.current);
-        tab.app.stop();
+        let shells = tab.app.close();
+        self.leaving.extend(shells);
         self.leaving.push(tab.worker);
         self.go(self.current.min(self.list.len() - 1));
     }
@@ -321,8 +327,8 @@ impl Tabs {
     /// Stops everything. Each worker may own the model's process, so waiting for them is what stops it.
     pub fn quit(self) {
         let Self { shared, mut list, leaving, .. } = self;
-        list.iter_mut().for_each(|tab| tab.app.stop());
-        let workers: Vec<_> = list.into_iter().map(|tab| tab.worker).chain(leaving).collect();
+        let shells: Vec<_> = list.iter_mut().flat_map(|tab| tab.app.close()).collect();
+        let workers: Vec<_> = list.into_iter().map(|tab| tab.worker).chain(leaving).chain(shells).collect();
         if let Some(models) = &shared.models {
             models.close();
         }

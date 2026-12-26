@@ -20,6 +20,8 @@ export component Composer inherits Rectangle {
     callback drop-queued;
     callback free;
     callback context-size;
+    in property <bool> console-open;
+    callback console;
     callback commands;
     property <int> popup: 0;
     property <bool> roomy: root.width > 560px;
@@ -106,6 +108,7 @@ export component Composer inherits Rectangle {
                         mode-name := Text { x: 26px; text: root.modes[root.mode].name; color: Look.muted; font-size: 14px; }
                     }
                     if root.roomy: Press { width: cite.preferred-width + 20px; height: 40px; label: Say.cite-file; clicked => { root.cite(); } cite := Text { text: Say.cite-file; color: Look.muted; font-size: 14px; } }
+                    if root.roomy: Press { width: shell.preferred-width + 20px; height: 40px; label: Say.console; clicked => { root.console(); } shell := Text { text: Say.console; color: root.console-open ? Look.soft : Look.muted; font-size: 14px; } }
                     Rectangle { horizontal-stretch: 1; }
                     if root.context != "": Press {
                         width: used.preferred-width + 46px;

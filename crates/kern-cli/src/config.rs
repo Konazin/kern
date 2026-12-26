@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use directories::ProjectDirs;
 use kern_llm::{Dial, Thinking};
@@ -18,6 +19,7 @@ use crate::language::t;
 const THINKING: &str = "thinking";
 /// It exists when the limit of steps was turned off in the menu.
 const NO_LIMIT: &str = "no-step-limit";
+const INTERNET: &str = "internet";
 const DEFAULT_URL: &str = "http://127.0.0.1:8080";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -30,6 +32,8 @@ pub struct Config {
     pub thinking: Option<Level>,
     /// Off lets a request go on for as many steps as the model wants.
     pub step_limit: Option<bool>,
+    /// Commands of the model have internet without asking.
+    pub internet: Option<bool>,
     /// Off leaves the mouse to the terminal, with its own way to select text.
     pub mouse: bool,
     /// Score from which a command runs without asking, up to 1000.
@@ -70,6 +74,7 @@ impl Default for Config {
             max_output: None,
             thinking: None,
             step_limit: None,
+            internet: None,
             mouse: true,
             score: None,
             sandbox: true,
@@ -116,6 +121,10 @@ impl Config {
         settings
     }
 
+    pub fn internet(&self, data: &Path) -> Arc<AtomicBool> {
+        Arc::new(self.internet.unwrap_or(data.join(INTERNET).exists()).into())
+    }
+
     /// With a Qwen3.5 of 4B, no risky command of `bench/judge.py` went over 728.
     pub fn cut(&self) -> u16 {
         self.score.unwrap_or(850)
@@ -148,11 +157,19 @@ pub fn save_thinking(data: &Path, level: Thinking) -> std::io::Result<()> {
 }
 
 pub fn save_step_limit(data: &Path, on: bool) -> std::io::Result<()> {
-    let file = data.join(NO_LIMIT);
-    match on {
-        true if file.exists() => fs::remove_file(file),
-        true => Ok(()),
-        false => fs::write(file, ""),
+    mark(&data.join(NO_LIMIT), !on)
+}
+
+pub fn save_internet(data: &Path, on: bool) -> std::io::Result<()> {
+    mark(&data.join(INTERNET), on)
+}
+
+/// An empty file that says yes by being there.
+fn mark(file: &Path, there: bool) -> std::io::Result<()> {
+    match there {
+        true => fs::write(file, ""),
+        false if file.exists() => fs::remove_file(file),
+        false => Ok(()),
     }
 }
 
@@ -190,6 +207,10 @@ mod tests {
         assert!(!limited("") && limited("step_limit = true"));
         save_step_limit(data.path(), true).unwrap();
         assert!(limited(""));
+        let internet = |config: Config| config.internet(data.path()).load(Ordering::Relaxed);
+        assert!(!internet(Config::default()));
+        save_internet(data.path(), true).unwrap();
+        assert!(internet(Config::default()) && !internet(Config { internet: Some(false), ..Config::default() }));
     }
 
     #[test]

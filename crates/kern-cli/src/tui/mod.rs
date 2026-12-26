@@ -68,6 +68,7 @@ pub fn shared(config: &Config) -> Result<Shared, String> {
     Ok(Shared {
         model: lazy.clone(),
         settings,
+        internet: config.internet(&data),
         cut: config.cut(),
         sandbox: sandbox(config, &data),
         extras: Arc::new(Catalog::new(config, &data, Vec::new())),

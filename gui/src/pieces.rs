@@ -156,7 +156,7 @@ pub fn mark(entry: &Entry, rest: impl Hash) -> u64 {
     match &entry.block {
         Block::User(text) | Block::Answer(text) | Block::Note(text) | Block::Error(text) => text.hash(&mut hash),
         Block::Thought { text, took, .. } => (text, took).hash(&mut hash),
-        Block::Shell { command, output, state, summary } => {
+        Block::Shell { command, output, state, summary, .. } => {
             (command, output, *state as u8, summary).hash(&mut hash);
         }
         Block::Step { name, target, state, summary, diff, draft } => {
@@ -192,7 +192,7 @@ pub fn of(entry: &Entry) -> Vec<Piece> {
             let text = entry.open.then(|| piece(PieceKind::Note, text.trim()));
             [title].into_iter().chain(text).collect()
         }
-        Block::Shell { command, output, state, summary } => {
+        Block::Shell { command, output, state, summary, .. } => {
             let long = output.lines().count() > SHORT_OUTPUT;
             let title = Piece {
                 target: command.into(),
