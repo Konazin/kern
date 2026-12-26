@@ -53,7 +53,7 @@ export component Composer inherits Rectangle {
             border-radius: 18px;
             border-width: 1px;
             border-color: Look.line;
-            background: #160d12;
+            background: Look.box;
             TouchArea { clicked => { input.focus(); } }
             VerticalLayout {
                 padding: 10px;
@@ -73,7 +73,7 @@ export component Composer inherits Rectangle {
                             color: Look.text;
                             font-size: 16px;
                             selection-background-color: Look.accent;
-                            selection-foreground-color: #1a0410;
+                            selection-foreground-color: Look.on-accent;
                             text-cursor-width: 2px;
                             accessible-role: text-input;
                             accessible-label: root.hint;
@@ -113,7 +113,7 @@ export component Composer inherits Rectangle {
                         label: Say.context;
                         clicked => { root.popup = root.popup == 2 ? 0 : 2; }
                         Rectangle { x: 12px; width: 16px; height: 16px; border-radius: 8px; border-width: 3px; border-color: Look.raised;
-                            Path { width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16; stroke: #ffb3d2; stroke-width: 3px;
+                            Path { width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16; stroke: Look.soft; stroke-width: 3px;
                                 MoveTo { x: 8; y: 1.5; }
                                 ArcTo { radius-x: 6.5; radius-y: 6.5; sweep: true; large-arc: root.context-used > 0.5; x: 8 + 6.5 * sin(min(0.999, root.context-used) * 360deg); y: 8 - 6.5 * cos(min(0.999, root.context-used) * 360deg); }
                             }
@@ -121,7 +121,7 @@ export component Composer inherits Rectangle {
                         used := Text { x: 36px; text: (root.roomy ? Say.context + " " : "") + root.context; color: Look.muted; font-size: 14px; }
                     }
                     if root.busy: Press { width: 44px; height: 44px; border-radius: 22px; back: Look.raised; label: Say.stop; clicked => { root.stop(); } Rectangle { width: 12px; height: 12px; border-radius: 2px; background: Look.text; } }
-                    if !root.busy || root.draft != "": Press { width: 44px; height: 44px; border-radius: 22px; background: self.has-hover ? Look.soft : Look.accent; label: Say.send; clicked => { root.send(); } Icon { ink: #1a0410; stroke-width: 2px; commands: "M 9 15 V 3.5 M 4 8 L 9 3 L 14 8"; } }
+                    if !root.busy || root.draft != "": Press { width: 44px; height: 44px; border-radius: 22px; background: self.has-hover ? Look.soft : Look.accent; label: Say.send; clicked => { root.send(); } Icon { ink: Look.on-accent; stroke-width: 2px; commands: "M 9 15 V 3.5 M 4 8 L 9 3 L 14 8"; } }
                 }
             }
         }

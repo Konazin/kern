@@ -75,7 +75,7 @@ export component Chat inherits Rectangle {
                     border-radius: 12px;
                     border-width: 1px;
                     border-color: Look.raised;
-                    VerticalLayout { padding: 14px; padding-right: 48px; Prose { text: piece.rich; default-color: Look.yellow; default-font-family: Look.mono; default-font-size: 13px; } }
+                    VerticalLayout { padding: 14px; padding-right: 48px; Prose { text: piece.rich; default-color: Look.code; default-font-family: Look.mono; default-font-size: 13px; } }
                     Press { x: parent.width - 40px; y: 6px; width: 34px; height: 34px; label: Say.copy; clicked => { root.copy(piece.text); } Icon { width: 15px; height: 15px; commands: root.copy-icon; } }
                 }
                 if piece.kind == PieceKind.step: Press {
@@ -154,7 +154,7 @@ export component Changes inherits Rectangle {
     callback comment(string);
     callback undo;
     callback commit;
-    background: #120a0e;
+    background: Look.deep;
     TouchArea { }
     VerticalLayout {
         HorizontalLayout {
@@ -193,12 +193,12 @@ export component Changes inherits Rectangle {
                         if touch.has-hover: Rectangle { x: 0; width: 3px; background: Look.accent; }
                         HorizontalLayout {
                             padding-right: 16px;
-                            Text { width: 48px; text: line.number + "  "; color: #8d7680; horizontal-alignment: right; font-family: Look.mono; font-size: 13px; }
+                            Text { width: 48px; text: line.number + "  "; color: Look.faint; horizontal-alignment: right; font-family: Look.mono; font-size: 13px; }
                             Text { width: 18px; text: line.sign; color: line.sign == "+" ? Look.green : Look.red; font-family: Look.mono; font-size: 13px; }
                             Text { text: line.code; color: line.sign == " " ? Look.body : Look.text; font-family: Look.mono; font-size: 13px; wrap: char-wrap; horizontal-stretch: 1; min-height: 22px; }
                         }
                     }
-                    if root.text != "": HorizontalLayout { padding: 18px; padding-top: 6px; Text { text: root.text; color: Look.yellow; font-family: Look.mono; font-size: 13px; wrap: char-wrap; } }
+                    if root.text != "": HorizontalLayout { padding: 18px; padding-top: 6px; Text { text: root.text; color: Look.code; font-family: Look.mono; font-size: 13px; wrap: char-wrap; } }
                     if root.note != "": HorizontalLayout { padding: 18px; padding-top: 6px; Text { text: root.note; color: root.risky ? Look.red : Look.muted; font-size: 14px; wrap: word-wrap; } }
                 }
             }

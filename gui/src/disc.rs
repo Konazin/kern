@@ -7,12 +7,9 @@ pub type Rgb = [f32; 3];
 /// From the darkest to the brightest part.
 pub type Ramp = [Rgb; 5];
 
-const fn hex(v: u32) -> Rgb {
+pub const fn hex(v: u32) -> Rgb {
     [(v >> 16) as f32, ((v >> 8) & 255) as f32, (v & 255) as f32]
 }
-
-pub const PINK: Ramp = [hex(0x050304), hex(0x4d0a2a), hex(0xff1f7d), hex(0xffb3d2), hex(0xffffff)];
-pub const GOLD: Ramp = [hex(0x050304), hex(0x4a2c06), hex(0xffa51f), hex(0xffe2a8), hex(0xffffff)];
 
 pub fn mix(ramp: &[Rgb], light: f32) -> [u8; 3] {
     let v = light.clamp(0.0, 1.0) * (ramp.len() - 1) as f32;
@@ -20,7 +17,7 @@ pub fn mix(ramp: &[Rgb], light: f32) -> [u8; 3] {
     std::array::from_fn(|k| (ramp[i][k] + (ramp[i + 1][k] - ramp[i][k]) * (v - i as f32)) as u8)
 }
 
-const LEVELS: usize = 512;
+pub const LEVELS: usize = 512;
 /// Steps of a turn. With few of them the hole would jump, now that it is drawn 60 times per second.
 const TURN: usize = 4096;
 /// Size of the scene; the hole has a radius of 13.
@@ -97,8 +94,13 @@ impl Disc {
 
     /// `time` goes from 0 to 1 in one turn. The pixels must start clear.
     pub fn paint(&self, pixels: &mut [[u8; 4]], time: f32) {
+        self.fill(pixels, time, &self.ink, [5, 3, 4, 255], |[r, g, b, _]| [r, g, b, 255]);
+    }
+
+    /// The same with any kind of color. `ink` goes from the darkest to the brightest.
+    pub fn fill<T: Copy>(&self, pixels: &mut [T], time: f32, ink: &[T], dark: T, solid: impl Fn(T) -> T) {
         for at in &self.dark {
-            pixels[*at as usize] = [5, 3, 4, 255];
+            pixels[*at as usize] = dark;
         }
         let t = (time.fract() * TURN as f32) as usize;
         let wave = |phase: u16, turns: usize| self.sine[(usize::from(phase) + turns * t) % TURN];
@@ -107,11 +109,8 @@ impl Disc {
             // Going back two or three turns is the same as going ahead the rest of the way.
             let disk = point.disk * (0.66 + 0.2 * wave(a, TURN - 2) + 0.14 * wave(b, TURN - 3));
             let halo = point.halo * (0.8 + 0.2 * wave(c, 2));
-            let mut ink = self.ink[((disk.max(halo) * 400.0) as usize).min(LEVELS - 1)];
-            if point.solid {
-                ink[3] = 255;
-            }
-            pixels[point.at as usize] = ink;
+            let ink = ink[((disk.max(halo) * 400.0) as usize).min(LEVELS - 1)];
+            pixels[point.at as usize] = if point.solid { solid(ink) } else { ink };
         }
     }
 }
@@ -119,10 +118,11 @@ impl Disc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::palette::THEMES;
 
     #[test]
     fn the_hole_is_dark_and_the_disc_turns() {
-        let disc = Disc::new(248, &PINK);
+        let disc = Disc::new(248, &THEMES[0].ramp);
         let draw = |time| {
             let mut pixels = vec![[0; 4]; (disc.width * disc.height) as usize];
             disc.paint(&mut pixels, time);
