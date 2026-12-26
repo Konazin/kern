@@ -19,7 +19,7 @@ use serde_json::Value;
 
 pub use find::{build, newest_server};
 pub use gguf::ModelFile;
-pub use http::HttpBackend;
+pub use http::{Endpoint, HttpBackend};
 pub use machine::{Card, Machine, Place, Plan};
 pub use server::{LocalServer, ServerOptions};
 pub use text::{Fields, estimate_tokens, tool_calls_from_text};

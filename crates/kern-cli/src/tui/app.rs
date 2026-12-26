@@ -22,6 +22,7 @@ use super::text::{self, Row};
 use super::worker::{self, Ended, Job, Level, News, Rules};
 use crate::config::{self, data_folder};
 use crate::download::Problem;
+use crate::endpoints::{self, State};
 use crate::explain::{describe, explain};
 use crate::extras::Catalog;
 use crate::language::{Activity, Language, t};
@@ -79,6 +80,15 @@ pub enum Action {
     /// The list of models.
     Models,
     UseModel(PathBuf),
+    /// The servers that are already open, and their models.
+    Endpoints,
+    /// The address and the key, as the person wrote them.
+    AddEndpoint(String),
+    UseEndpoint {
+        url: String,
+        model: String,
+    },
+    ForgetEndpoint(String),
     /// Downloads a model that is not here yet.
     GetModel(&'static Suggestion),
     StopModel,
@@ -138,6 +148,8 @@ pub enum Hit {
     },
     /// Item of the search window.
     Pick(usize),
+    /// The other side of the list of models.
+    Side(Kind),
     /// Conversation of the opening screen.
     Recent(usize),
     /// Entry with changes, thoughts or a long output, which open and close.
@@ -377,6 +389,8 @@ pub struct App {
     pub queued: Option<String>,
     /// The model being downloaded, in one line.
     pub coming: Option<String>,
+    /// Answers of the servers that are already on the list.
+    pub heard: usize,
     pub quit: bool,
     pub wish: Option<Wish>,
     /// Not known until git answers; `Some(None)` outside a repository.
@@ -428,6 +442,7 @@ impl App {
             home_choice: 0,
             queued: None,
             coming: None,
+            heard: 0,
             quit: false,
             wish: None,
             git: None,
@@ -735,6 +750,7 @@ impl App {
                     self.pick();
                 }
             }
+            Hit::Side(kind) => self.show_side(kind),
             Hit::Recent(index) => {
                 if let Some(id) = self.recent().get(index).map(|session| session.id) {
                     self.act(Action::Open(id));
@@ -860,6 +876,7 @@ impl App {
             KeyCode::Home => return picker.query.home(),
             KeyCode::End => return picker.query.end(),
             KeyCode::Tab if matches!(picker.kind, Kind::Projects | Kind::ModelFolder) => picker.complete(),
+            KeyCode::Tab | KeyCode::BackTab if picker.sides().is_some() => return self.next_side(),
             KeyCode::Enter | KeyCode::Tab => return self.pick(),
             KeyCode::Char(letter) if !ctrl => picker.write(letter.encode_utf8(&mut [0; 4])),
             _ => return,
@@ -867,9 +884,27 @@ impl App {
         self.suggest();
     }
 
+    pub fn show_side(&mut self, side: Kind) {
+        self.act(if side == Kind::Endpoints { Action::Endpoints } else { Action::Models });
+    }
+
+    pub fn next_side(&mut self) {
+        let Some(sides) = self.picker.as_ref().and_then(Picker::sides) else { return };
+        let now = self.picker.as_ref().map(|picker| picker.kind);
+        self.show_side(sides.into_iter().find(|(kind, _)| Some(*kind) != now).map_or(Kind::Models, |(kind, _)| kind));
+    }
+
     /// Keeps the list of projects in step with what is being written.
     pub fn suggest(&mut self) {
         let Some(picker) = &self.picker else { return };
+        if picker.kind == Kind::Endpoints {
+            let items = self.endpoints(picker.query.text());
+            if let Some(picker) = &mut self.picker {
+                picker.items = items;
+                picker.selected = picker.selected.min(picker.found().len().saturating_sub(1));
+            }
+            return;
+        }
         if picker.kind == Kind::Contexts {
             let written = picker.query.text().trim().parse().ok().filter(|tokens| *tokens >= models::LEAST_CONTEXT);
             let items = self.contexts(written);
@@ -1238,8 +1273,40 @@ impl App {
                 None => self.act(Action::Status),
             },
             Action::UseModel(path) => self.use_model(&path),
+            Action::Endpoints => {
+                let Some(models) = &self.info.models else { return self.act(Action::Status) };
+                models.endpoints.ask();
+                self.picker = Some(Picker::new(Kind::Endpoints, self.endpoints("")));
+            }
+            Action::AddEndpoint(text) => {
+                let Some(models) = &self.info.models else { return };
+                let Some((url, key)) = endpoints::read(&text) else { return };
+                if let Err(error) = models.endpoints.add(&url, key) {
+                    self.tell((t().not_saved)(&error.to_string()));
+                }
+                // The list stays open, to show what the server has.
+                self.picker = Some(Picker::new(Kind::Endpoints, self.endpoints("")));
+            }
+            Action::UseEndpoint { url, model } => {
+                let Some(models) = &self.info.models else { return };
+                match models.choose_served(&url, &model) {
+                    Ok(()) => self.tell((t().endpoint_chosen)(&model, endpoints::shown(&url))),
+                    Err(error) => self.tell((t().not_saved)(&error.to_string())),
+                }
+                self.context = None;
+            }
+            Action::ForgetEndpoint(url) => {
+                let Some(models) = &self.info.models else { return };
+                if let Err(error) = models.forget_server(&url) {
+                    self.tell((t().not_saved)(&error.to_string()));
+                }
+                self.picker = Some(Picker::new(Kind::Endpoints, self.endpoints("")));
+            }
             Action::Contexts => match self.info.models.as_ref().and_then(|models| models.fixed_context()) {
                 Some(tokens) => self.tell((t().context_is_fixed)(tokens)),
+                None if self.info.models.as_ref().is_some_and(|models| models.served().is_some()) => {
+                    self.tell(t().context_of_server);
+                }
                 None => match self.contexts(None) {
                     items if items.is_empty() => self.act(Action::Models),
                     items => self.picker = Some(Picker::new(Kind::Contexts, items)),
@@ -1354,6 +1421,52 @@ impl App {
         };
         let add = Item { label: t().add_extra.into(), detail: String::new(), action: Action::HowToAddExtras };
         self.info.extras.list(&self.info.root).into_iter().map(item).chain([add]).collect()
+    }
+
+    /// The models of each server, and what the person is writing if it looks like an address.
+    fn endpoints(&self, written: &str) -> Vec<Item> {
+        let Some(models) = &self.info.models else { return Vec::new() };
+        let (known, chosen) = (models.endpoints.list(), models.served());
+        let mut items = Vec::new();
+        if let Some((url, _)) = endpoints::read(written) {
+            let label = (t().ask_endpoint)(endpoints::shown(&url));
+            items.push(Item { label, detail: String::new(), action: Action::AddEndpoint(written.into()) });
+        }
+        for server in &known {
+            let place = endpoints::shown(&server.url);
+            let note = match &server.state {
+                State::Ready(names) if !names.is_empty() => {
+                    items.extend(names.iter().map(|name| {
+                        let on = chosen.as_ref().is_some_and(|(url, model)| *url == server.url && model == name);
+                        Item {
+                            label: format!("{}{name}", if on { "● " } else { "" }),
+                            detail: place.into(),
+                            action: Action::UseEndpoint { url: server.url.clone(), model: name.clone() },
+                        }
+                    }));
+                    continue;
+                }
+                State::Ready(_) => t().endpoint_empty,
+                State::Asking => t().endpoint_asking,
+                State::Locked => t().endpoint_locked,
+                State::Silent => t().endpoint_silent,
+            };
+            items.push(Item { label: place.into(), detail: note.into(), action: Action::Endpoints });
+        }
+        if known.is_empty() && written.is_empty() {
+            let usual = |(name, place): (&str, &str)| Item {
+                label: name.into(),
+                detail: place.into(),
+                action: Action::AddEndpoint(place.into()),
+            };
+            items.extend(endpoints::USUAL.map(usual));
+        }
+        items.extend(known.into_iter().map(|server| Item {
+            label: (t().forget_endpoint)(endpoints::shown(&server.url)),
+            detail: String::new(),
+            action: Action::ForgetEndpoint(server.url),
+        }));
+        items
     }
 
     /// The sizes that the chosen model accepts, with a number that the person wrote.

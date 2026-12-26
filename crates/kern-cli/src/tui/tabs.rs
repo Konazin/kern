@@ -11,6 +11,7 @@ use kern_llm::Backend;
 use kern_tools::{Access, Sandbox, Toolbox, Workspace, repository_state};
 
 use super::app::{About, App, Info, Wish, Work};
+use super::picker::Kind;
 use super::turns::{Place, SharedModel, Turns};
 use super::worker::{self, Gate, News, Prepare, Rules};
 use crate::extras::Catalog;
@@ -278,6 +279,14 @@ impl Tabs {
             if self.app().coming != coming {
                 self.app().coming = coming;
                 changed = true;
+            }
+            let news = shared.endpoints.news();
+            if self.app().heard != news {
+                self.app().heard = news;
+                if self.app().picker.as_ref().is_some_and(|picker| picker.kind == Kind::Endpoints) {
+                    self.app().suggest();
+                    changed = true;
+                }
             }
             if let Some((model, result)) = shared.downloaded() {
                 self.app().downloaded(model, result);

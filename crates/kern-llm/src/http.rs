@@ -8,7 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use ureq::Agent;
+use ureq::typestate::WithBody;
+use ureq::{Agent, RequestBuilder};
 
 use crate::text::{ThinkFilter, goes_round};
 use crate::{Abilities, Backend, Cancel, Error, Message, Piece, Request, Thinking, ToolCall, Turn};
@@ -24,17 +25,39 @@ const CONVERSATION: u8 = 0;
 const QUESTION: u8 = 1;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
+/// A server that someone else opened, and what to ask of it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Endpoint {
+    /// The root of the server or its `/v1` path.
+    pub url: String,
+    /// Sent only to this server.
+    pub key: Option<String>,
+    /// For servers with more than one.
+    pub model: Option<String>,
+}
+
+/// Fields where servers say the size of the context, when they do.
+const WINDOW: [&str; 5] =
+    ["/loaded_context_length", "/context_length", "/max_model_len", "/context_window", "/meta/n_ctx"];
+
 pub struct HttpBackend {
     root: String,
+    endpoint: Endpoint,
     probe: Agent,
     stream: Agent,
     props: OnceLock<Option<Value>>,
+    window: OnceLock<usize>,
+    ollama: OnceLock<bool>,
 }
 
 impl HttpBackend {
     /// `url` may point at the server root or at its `/v1` path.
     pub fn new(url: &str) -> Self {
-        let url = url.trim_end_matches('/');
+        Self::at(Endpoint { url: url.into(), ..Endpoint::default() })
+    }
+
+    pub fn at(endpoint: Endpoint) -> Self {
+        let url = endpoint.url.trim_end_matches('/');
         let agent = |config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>| -> Agent {
             // The server may close an idle connection just as it is reused, and the request would be lost.
             config.http_status_as_error(false).max_idle_connections(0).build().into()
@@ -44,7 +67,82 @@ impl HttpBackend {
             probe: agent(Agent::config_builder().timeout_global(Some(PROBE_TIMEOUT))),
             stream: agent(Agent::config_builder().timeout_connect(Some(PROBE_TIMEOUT))),
             props: OnceLock::new(),
+            window: OnceLock::new(),
+            ollama: OnceLock::new(),
+            endpoint,
         }
+    }
+
+    /// The same server, seen again.
+    pub fn again(&self) -> Self {
+        Self::at(self.endpoint.clone())
+    }
+
+    fn with_key<Kind>(&self, request: RequestBuilder<Kind>) -> RequestBuilder<Kind> {
+        match &self.endpoint.key {
+            Some(key) => request.header("Authorization", format!("Bearer {key}")),
+            None => request,
+        }
+    }
+
+    fn get(&self, path: &str) -> Result<Value, Error> {
+        let mut request = self.with_key(self.probe.get(format!("{}{path}", self.root)));
+        if let Some(model) = &self.endpoint.model {
+            request = request.query("model", model);
+        }
+        let mut response = request.call().map_err(|error| Error::Unreachable(error.to_string()))?;
+        let text = response.body_mut().read_to_string().map_err(|error| Error::Broken(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(Error::Server { status: response.status().as_u16(), message: error_message(&text) });
+        }
+        serde_json::from_str(&text).map_err(|error| Error::Broken(error.to_string()))
+    }
+
+    fn listed(&self) -> Result<Vec<Value>, Error> {
+        let list = self.get("/v1/models")?;
+        let models = list.get("data").and_then(Value::as_array);
+        models.cloned().ok_or_else(|| Error::Broken("no list of models".into()))
+    }
+
+    /// Names of the models that the server offers. It does not open any of them.
+    pub fn models(&self) -> Result<Vec<String>, Error> {
+        let name = |model: &Value| Some(model.get("id")?.as_str()?.to_string());
+        // Those that only turn text into numbers cannot talk.
+        Ok(self.listed()?.iter().filter_map(name).filter(|name| !name.to_lowercase().contains("embed")).collect())
+    }
+
+    /// The context of a server that is not `llama-server`, if it tells.
+    fn window(&self) -> Option<usize> {
+        let model = self.endpoint.model.as_deref()?;
+        let size =
+            |entry: &Value| WINDOW.iter().find_map(|field| entry.pointer(field)?.as_u64()).filter(|size| *size > 0);
+        // Ollama and LM Studio only tell in a place of their own, and only when the model is open.
+        let places = [("/v1/models", "data", "id"), ("/api/ps", "models", "name"), ("/api/v0/models", "data", "id")];
+        let told = places.into_iter().find_map(|(path, list, name)| {
+            size(self.get(path).ok()?.get(list)?.as_array()?.iter().find(|entry| entry[name] == model)?)
+        });
+        told.map(|size| size as usize)
+    }
+
+    /// Ollama thinks unless it is told not to, and only listens to the effort.
+    fn is_ollama(&self) -> bool {
+        *self.ollama.get_or_init(|| {
+            self.endpoint.model.is_some()
+                && self.props().is_none()
+                && self.get("/api/version").is_ok_and(|reply| reply.get("version").is_some())
+        })
+    }
+
+    fn body(&self, request: &Request) -> Value {
+        let mut body = payload(request, self.abilities().as_ref());
+        if let Some(model) = &self.endpoint.model {
+            body["model"] = json!(model);
+        }
+        if self.is_ollama() {
+            let effort = if request.thinking == Thinking::Off { "none" } else { request.thinking.code() };
+            body["reasoning_effort"] = json!(effort);
+        }
+        body
     }
 
     pub fn url(&self) -> &str {
@@ -53,11 +151,12 @@ impl HttpBackend {
 
     /// True once the model is loaded and the server accepts requests.
     pub fn healthy(&self) -> bool {
-        self.probe.get(format!("{}/health", self.root)).call().is_ok_and(|r| r.status().is_success())
+        let answers = self.probe.get(format!("{}/health", self.root)).call().is_ok_and(|r| r.status().is_success());
+        answers || self.endpoint.model.is_some() && self.models().is_ok()
     }
 
     fn post(&self, path: &str, body: &Value) -> Option<Value> {
-        let mut response = self.probe.post(format!("{}{path}", self.root)).send_json(body).ok()?;
+        let mut response = self.with_key(self.probe.post(format!("{}{path}", self.root))).send_json(body).ok()?;
         if !response.status().is_success() {
             return None;
         }
@@ -65,15 +164,7 @@ impl HttpBackend {
     }
 
     fn props(&self) -> Option<&Value> {
-        self.props
-            .get_or_init(|| {
-                let mut response = self.probe.get(format!("{}/props", self.root)).call().ok()?;
-                if !response.status().is_success() {
-                    return None;
-                }
-                serde_json::from_str(&response.body_mut().read_to_string().ok()?).ok()
-            })
-            .as_ref()
+        self.props.get_or_init(|| self.get("/props").ok()).as_ref()
     }
 }
 
@@ -102,12 +193,12 @@ impl Backend for HttpBackend {
             return Err(Error::Cancelled);
         }
         let (sender, receiver) = mpsc::channel::<Result<String, Error>>();
-        let (agent, url) = (self.stream.clone(), format!("{}/v1/chat/completions", self.root));
-        let body = payload(request, self.abilities().as_ref());
+        let post = self.with_key(self.stream.post(format!("{}/v1/chat/completions", self.root)));
+        let body = self.body(request);
         // The blocking read lives in its own thread so a stop request is noticed even before the first
         // token. When the receiver goes away the next send fails and the connection is dropped, which
         // makes the server stop generating.
-        thread::spawn(move || read_events(&agent, &url, &body, &sender));
+        thread::spawn(move || read_events(post, &body, &sender));
 
         let mut reply = Assembler::default();
         let mut silence = Duration::ZERO;
@@ -141,7 +232,7 @@ impl Backend for HttpBackend {
     }
 
     fn yes_or_no(&self, messages: &[Message], cancel: &Cancel) -> Option<f64> {
-        let body = json!({
+        let mut body = json!({
             "messages": messages,
             "max_tokens": 1,
             "temperature": 0,
@@ -150,10 +241,13 @@ impl Backend for HttpBackend {
             "id_slot": QUESTION,
             "chat_template_kwargs": {"enable_thinking": false},
         });
+        if let Some(model) = &self.endpoint.model {
+            body["model"] = json!(model);
+        }
         let (sender, receiver) = mpsc::channel();
-        let (agent, url) = (self.stream.clone(), format!("{}/v1/chat/completions", self.root));
+        let post = self.with_key(self.stream.post(format!("{}/v1/chat/completions", self.root)));
         thread::spawn(move || {
-            let answer = agent.post(url).send_json(body).ok().filter(|r| r.status().is_success());
+            let answer = post.send_json(body).ok().filter(|r| r.status().is_success());
             let _ = sender.send(answer.and_then(|mut response| response.body_mut().read_to_string().ok()));
         });
         let since = Instant::now();
@@ -181,11 +275,21 @@ impl Backend for HttpBackend {
     }
 
     fn context_window(&self) -> Option<usize> {
-        let window = self.props()?.pointer("/default_generation_settings/n_ctx")?.as_u64()?;
-        (window > 0).then_some(window as usize)
+        let told = |props: &Value| props.pointer("/default_generation_settings/n_ctx")?.as_u64();
+        match self.props().and_then(told) {
+            Some(window) if window > 0 => Some(window as usize),
+            // It may not know until the model is open, so the question comes back.
+            _ => self.window.get().copied().or_else(|| {
+                let window = self.window()?;
+                Some(*self.window.get_or_init(|| window))
+            }),
+        }
     }
 
     fn model_name(&self) -> Option<String> {
+        if let Some(model) = &self.endpoint.model {
+            return Some(model.clone());
+        }
         let props = self.props()?;
         let named = |key: &str| props.get(key).and_then(Value::as_str).filter(|name| !name.is_empty());
         let name = named("model_alias").or_else(|| named("model_path"))?;
@@ -197,8 +301,8 @@ impl Backend for HttpBackend {
     }
 }
 
-fn read_events(agent: &Agent, url: &str, body: &Value, sender: &mpsc::Sender<Result<String, Error>>) {
-    let mut response = match agent.post(url).send_json(body) {
+fn read_events(post: RequestBuilder<WithBody>, body: &Value, sender: &mpsc::Sender<Result<String, Error>>) {
+    let mut response = match post.send_json(body) {
         Ok(response) => response,
         Err(error) => {
             let _ = sender.send(Err(Error::Unreachable(error.to_string())));
@@ -283,7 +387,7 @@ impl Assembler {
             self.turn.finish_reason = reason.to_string();
         }
         let Some(delta) = choice.get("delta") else { return Ok(()) };
-        if let Some(reasoning) = delta.get("reasoning_content").and_then(Value::as_str) {
+        if let Some(reasoning) = delta.get("reasoning_content").or(delta.get("reasoning")).and_then(Value::as_str) {
             self.unchecked += reasoning.len();
             self.turn.reasoning.push_str(reasoning);
             on_piece(Piece::Thought(reasoning));

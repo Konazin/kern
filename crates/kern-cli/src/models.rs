@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::{env, fs, thread};
 
 use directories::BaseDirs;
-use kern_llm::{HttpBackend, Machine, ModelFile, Place, ServerOptions, newest_server};
+use kern_llm::{Endpoint, HttpBackend, Machine, ModelFile, Place, ServerOptions, newest_server};
 
 use crate::config::{Config, Server};
 use crate::download::{self, Download, Problem, Progress, Source};
+use crate::endpoints::{self, Endpoints};
 use crate::language::t;
 use crate::projects;
 
@@ -138,6 +139,26 @@ pub struct Found {
     pub recommended: bool,
 }
 
+/// What answers the requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Choice {
+    /// A file that Kern opens.
+    File(PathBuf),
+    /// A model of a server that is already open.
+    Server { url: String, model: String },
+}
+
+impl Choice {
+    fn load(data: &Path) -> Option<Self> {
+        let text = fs::read_to_string(data.join(CHOICE)).ok()?;
+        if let Some((url, model)) = text.trim().split_once('\t') {
+            return Some(Self::Server { url: url.into(), model: model.into() });
+        }
+        let path = PathBuf::from(text.trim());
+        path.is_file().then_some(Self::File(path))
+    }
+}
+
 pub struct Models {
     data: PathBuf,
     /// What the person wrote in the settings, which wins over what Kern would choose.
@@ -145,7 +166,8 @@ pub struct Models {
     url: String,
     /// The person asked for this address, so there is nothing to choose.
     fixed_url: bool,
-    chosen: Mutex<Option<PathBuf>>,
+    chosen: Mutex<Option<Choice>>,
+    pub endpoints: Endpoints,
     machine: Arc<OnceLock<(PathBuf, Machine)>>,
     /// One at a time, shared by every tab.
     download: Mutex<Option<(&'static Suggestion, Download)>>,
@@ -161,11 +183,8 @@ impl Models {
     /// Starts measuring the computer in the background, unless the person already has a server.
     pub fn new(config: &Config, data: &Path) -> Self {
         let fixed_url = config.url.is_some();
-        let saved = || {
-            let path = PathBuf::from(fs::read_to_string(data.join(CHOICE)).ok()?.trim());
-            path.is_file().then_some(path)
-        };
-        let chosen = config.server.model.clone().or_else(|| if fixed_url { None } else { saved() });
+        let written = config.server.model.clone().map(Choice::File);
+        let chosen = written.or_else(|| if fixed_url { None } else { Choice::load(data) });
         let machine = Arc::new(OnceLock::new());
         if !fixed_url {
             let (machine, binary) = (machine.clone(), config.server.binary.clone());
@@ -179,6 +198,7 @@ impl Models {
             url: config.url().into(),
             fixed_url,
             chosen: Mutex::new(chosen),
+            endpoints: Endpoints::new(data),
             machine,
             download: Mutex::default(),
         }
@@ -197,24 +217,54 @@ impl Models {
         self.machine.get_or_init(|| measure(&self.server.binary))
     }
 
+    /// The file in use, if Kern is the one who opens the model.
     pub fn chosen(&self) -> Option<PathBuf> {
-        self.chosen.lock().unwrap().clone()
+        match self.chosen.lock().unwrap().as_ref()? {
+            Choice::File(path) => Some(path.clone()),
+            Choice::Server { .. } => None,
+        }
     }
 
-    /// Address of the server that the person starts, used while no model is chosen.
-    pub fn url(&self) -> &str {
-        &self.url
+    /// The server and the model in use, if the person chose one that is already open.
+    pub fn served(&self) -> Option<(String, String)> {
+        match self.chosen.lock().unwrap().as_ref()? {
+            Choice::File(_) => None,
+            Choice::Server { url, model } => Some((url.clone(), model.clone())),
+        }
+    }
+
+    /// The server that the person starts: the chosen one, or the one that Kern looks for by itself.
+    pub fn endpoint(&self) -> Endpoint {
+        match self.served() {
+            Some((url, model)) => self.endpoints.endpoint(&url, &model),
+            None => Endpoint { url: self.url.clone(), ..Endpoint::default() },
+        }
     }
 
     /// There is no model to talk to until the person picks one.
     pub fn missing(&self) -> bool {
-        !self.fixed_url && self.chosen().is_none() && !HttpBackend::new(&self.url).healthy()
+        !self.fixed_url && self.chosen.lock().unwrap().is_none() && !HttpBackend::new(&self.url).healthy()
     }
 
     /// Uses this model from now on, also the next time Kern opens.
     pub fn choose(&self, path: &Path) -> std::io::Result<()> {
-        *self.chosen.lock().unwrap() = Some(path.into());
+        *self.chosen.lock().unwrap() = Some(Choice::File(path.into()));
         fs::write(self.data.join(CHOICE), path.display().to_string())
+    }
+
+    /// The same, for a model of a server.
+    pub fn choose_served(&self, url: &str, model: &str) -> std::io::Result<()> {
+        *self.chosen.lock().unwrap() = Some(Choice::Server { url: url.into(), model: model.into() });
+        fs::write(self.data.join(CHOICE), format!("{url}\t{model}"))
+    }
+
+    /// Forgets a server, and the choice of a model that was in it.
+    pub fn forget_server(&self, url: &str) -> std::io::Result<()> {
+        if self.served().is_some_and(|(chosen, _)| chosen == url) {
+            *self.chosen.lock().unwrap() = None;
+            fs::remove_file(self.data.join(CHOICE))?;
+        }
+        self.endpoints.forget(url)
     }
 
     /// How to open the chosen model, or `None` when the person starts the server.
@@ -360,6 +410,9 @@ impl Models {
 
     /// Name of the model and the details for the person.
     pub fn about(&self) -> (String, String) {
+        if let Some((url, model)) = self.served() {
+            return (model, (t().server_at)(endpoints::shown(&url)));
+        }
         match self.chosen() {
             Some(path) => {
                 let name = ModelFile::read(&path)
@@ -529,6 +582,26 @@ mod tests {
         assert_eq!((options.model, options.context), ("b.gguf".into(), 1000));
         fs::remove_file(&file).unwrap();
         assert_eq!(Models::new(&Config::default(), data.path()).chosen(), None);
+    }
+
+    #[test]
+    fn a_model_of_a_server_takes_the_place_of_a_file() {
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join("a.gguf");
+        fs::write(&file, "").unwrap();
+        let open = || Models::new(&Config::default(), data.path());
+        open().choose(&file).unwrap();
+        open().endpoints.add("http://127.0.0.1:9", Some("k")).unwrap();
+        open().choose_served("http://127.0.0.1:9", "qwen4").unwrap();
+        let models = open();
+        assert!(models.options().is_none() && !models.missing());
+        let endpoint = models.endpoint();
+        assert_eq!((endpoint.key.as_deref(), endpoint.model.as_deref()), (Some("k"), Some("qwen4")));
+        assert_eq!(models.about().0, "qwen4");
+        models.forget_server("http://127.0.0.1:9").unwrap();
+        assert!(open().served().is_none() && open().chosen().is_none());
+        open().choose(&file).unwrap();
+        assert_eq!(open().chosen(), Some(file));
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub enum Kind {
     Languages,
     Projects,
     Models,
+    Endpoints,
     ModelFolder,
     Contexts,
     Thinking,
@@ -53,6 +54,7 @@ impl Picker {
             Kind::Languages => t().find_language,
             Kind::Projects => t().find_project,
             Kind::Models => t().find_model,
+            Kind::Endpoints => t().find_endpoint,
             Kind::ModelFolder => t().find_model_folder,
             Kind::Contexts => t().find_context,
             Kind::Thinking => t().find_thinking,
@@ -62,6 +64,12 @@ impl Picker {
         }
     }
 
+    /// Models come from this computer or from a server, and each has its side.
+    pub fn sides(&self) -> Option<[(Kind, &'static str); 2]> {
+        let sides = [(Kind::Models, t().on_this_computer), (Kind::Endpoints, "Endpoint")];
+        sides.iter().any(|(kind, _)| *kind == self.kind).then_some(sides)
+    }
+
     /// Items with every word of the query, in any order and without caring for accents.
     pub fn found(&self) -> Vec<&Item> {
         let query = simple(self.query.text());
@@ -69,6 +77,10 @@ impl Picker {
             .items
             .iter()
             .filter(|item| {
+                // It says what was written, but never shows a key.
+                if matches!(item.action, Action::AddEndpoint(_)) {
+                    return true;
+                }
                 let text = simple(&format!("{} {}", item.label, item.detail));
                 query.split_whitespace().all(|word| text.contains(word))
             })

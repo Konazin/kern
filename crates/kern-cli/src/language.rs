@@ -258,6 +258,16 @@ pub struct Texts {
     pub broken: With,
 
     pub find_model: &'static str,
+    pub on_this_computer: &'static str,
+    pub find_endpoint: &'static str,
+    pub ask_endpoint: With,
+    pub endpoint_asking: &'static str,
+    pub endpoint_empty: &'static str,
+    pub endpoint_locked: &'static str,
+    pub endpoint_silent: &'static str,
+    pub endpoint_chosen: fn(&str, &str) -> String,
+    pub forget_endpoint: With,
+    pub context_of_server: &'static str,
     pub find_model_folder: &'static str,
     pub on_card: &'static str,
     pub on_both: &'static str,
@@ -376,7 +386,7 @@ pub static ENGLISH: Texts = Texts {
         ("Open another project", "/project"),
         ("Reopen the tabs of last time", "/reopen"),
         ("Close this tab", "/close"),
-        ("Choose the model", "/model"),
+        ("Choose the model or endpoint", "/model"),
         ("Context size", "/context"),
         ("How much it thinks", "/effort"),
         ("Skills and MCP", "/extras"),
@@ -599,6 +609,16 @@ pub static ENGLISH: Texts = Texts {
     broken: |detail| format!("the connection to the model dropped halfway through the answer ({detail})"),
 
     find_model: "Find a model",
+    on_this_computer: "On this computer",
+    find_endpoint: "Write an address, like 127.0.0.1:8080",
+    ask_endpoint: |place| format!("Look for models at {place}"),
+    endpoint_asking: "looking for models…",
+    endpoint_empty: "no models open",
+    endpoint_locked: "asks for a key: write the address and the key",
+    endpoint_silent: "no answer, Enter tries again",
+    endpoint_chosen: |model, place| format!("{model} at {place}"),
+    forget_endpoint: |place| format!("Remove {place}"),
+    context_of_server: "The endpoint chooses the context of this model",
     find_model_folder: "Write the folder where the models are",
     on_card: "fits on the card",
     on_both: "card + memory",
@@ -610,7 +630,9 @@ pub static ENGLISH: Texts = Texts {
     not_here: "not here yet",
     other_folder: "Look in another folder",
     model_chosen: |name, context| format!("{name}: context of {context} tokens"),
-    does_not_fit: |size| format!("This model needs about {size} and would stop the computer. Pick a smaller one"),
+    does_not_fit: |size| {
+        format!("This model needs about {size} and does not fit here. Pick a smaller one or use an endpoint")
+    },
     how_to_get: |file, size, page, folder| {
         format!("Download {file} ({size}) at {page}\nPut it in {folder}, then open /model again.")
     },
@@ -726,7 +748,7 @@ pub static PORTUGUESE: Texts = Texts {
         ("Abrir outro projeto", "/projeto"),
         ("Reabrir as abas da última vez", "/reabrir"),
         ("Fechar esta aba", "/fechar"),
-        ("Escolher o modelo", "/modelo"),
+        ("Escolher o modelo ou endpoint", "/modelo"),
         ("Tamanho do contexto", "/contexto"),
         ("Quanto ele pensa", "/pensar"),
         ("Skills e MCP", "/extras"),
@@ -961,6 +983,16 @@ pub static PORTUGUESE: Texts = Texts {
     broken: |detail| format!("a conexão com o modelo caiu no meio da resposta ({detail})"),
 
     find_model: "Busca um modelo",
+    on_this_computer: "Neste computador",
+    find_endpoint: "Escreve um endereço, como 127.0.0.1:8080",
+    ask_endpoint: |place| format!("Buscar modelos em {place}"),
+    endpoint_asking: "buscando modelos…",
+    endpoint_empty: "nenhum modelo aberto",
+    endpoint_locked: "pede chave: escreve o endereço e a chave",
+    endpoint_silent: "não responde, Enter tenta de novo",
+    endpoint_chosen: |model, place| format!("{model} em {place}"),
+    forget_endpoint: |place| format!("Tirar {place}"),
+    context_of_server: "Quem escolhe o contexto deste modelo é o endpoint",
     find_model_folder: "Escreve a pasta onde ficam os modelos",
     on_card: "cabe na placa",
     on_both: "placa + RAM",
@@ -972,7 +1004,9 @@ pub static PORTUGUESE: Texts = Texts {
     not_here: "ainda não baixado",
     other_folder: "Procurar em outra pasta",
     model_chosen: |name, context| format!("{name}: contexto de {context} tokens"),
-    does_not_fit: |size| format!("Esse modelo precisa de uns {size} e travaria o computador. Escolhe um menor"),
+    does_not_fit: |size| {
+        format!("Esse modelo precisa de uns {size} e não cabe neste PC. Escolhe um menor ou usa um endpoint")
+    },
     how_to_get: |file, size, page, folder| {
         format!("Baixa o {file} ({size}) em {page}\nColoca em {folder} e abre o /modelo de novo.")
     },
@@ -1111,7 +1145,7 @@ pub static SPANISH: Texts = Texts {
         ("Abrir otro proyecto", "/proyecto"),
         ("Reabrir las pestañas de la última vez", "/reabrir"),
         ("Cerrar esta pestaña", "/cerrar"),
-        ("Elegir el modelo", "/modelo"),
+        ("Elegir el modelo o endpoint", "/modelo"),
         ("Tamaño del contexto", "/contexto"),
         ("Cuánto piensa", "/pensar"),
         ("Skills y MCP", "/extras"),
@@ -1340,6 +1374,16 @@ pub static SPANISH: Texts = Texts {
     broken: |detail| format!("la conexión con el modelo se cortó a mitad de la respuesta ({detail})"),
 
     find_model: "Busca un modelo",
+    on_this_computer: "En este ordenador",
+    find_endpoint: "Escribe una dirección, como 127.0.0.1:8080",
+    ask_endpoint: |place| format!("Buscar modelos en {place}"),
+    endpoint_asking: "buscando modelos…",
+    endpoint_empty: "ningún modelo abierto",
+    endpoint_locked: "pide clave: escribe la dirección y la clave",
+    endpoint_silent: "no responde, Enter lo intenta otra vez",
+    endpoint_chosen: |model, place| format!("{model} en {place}"),
+    forget_endpoint: |place| format!("Quitar {place}"),
+    context_of_server: "El contexto de este modelo lo elige el endpoint",
     find_model_folder: "Escribe la carpeta donde están los modelos",
     on_card: "cabe en la tarjeta",
     on_both: "tarjeta + RAM",
@@ -1351,7 +1395,9 @@ pub static SPANISH: Texts = Texts {
     not_here: "sin descargar",
     other_folder: "Buscar en otra carpeta",
     model_chosen: |name, context| format!("{name}: contexto de {context} tokens"),
-    does_not_fit: |size| format!("Este modelo necesita unos {size} y bloquearía el ordenador. Elige uno más pequeño"),
+    does_not_fit: |size| {
+        format!("Este modelo necesita unos {size} y no cabe en este PC. Elige uno más pequeño o usa un endpoint")
+    },
     how_to_get: |file, size, page, folder| {
         format!("Descarga {file} ({size}) en {page}\nPonlo en {folder} y abre /modelo otra vez.")
     },

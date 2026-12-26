@@ -112,7 +112,10 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
         }
         None => None,
     };
-    let backend = HttpBackend::new(server.as_ref().map_or(models.url(), LocalServer::url));
+    let backend = match &server {
+        Some(server) => HttpBackend::new(server.url()),
+        None => HttpBackend::at(models.endpoint()),
+    };
 
     let mut agent = Agent::new(Arc::new(backend), tools, settings);
     let started = Instant::now();

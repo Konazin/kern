@@ -123,7 +123,7 @@ fn status(project: &Path, config: &Config) -> Result<ExitCode, String> {
         line(texts.status_context, &format!("{} tokens", options.context));
         return Ok(if found { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
-    let backend = HttpBackend::new(config.url());
+    let backend = HttpBackend::at(models.endpoint());
     if !backend.healthy() {
         line(texts.status_server, &format!("{} ({})", backend.url(), texts.not_answering));
         return Ok(ExitCode::FAILURE);

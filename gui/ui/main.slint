@@ -185,6 +185,8 @@ export component Main inherits Window {
     in property <bool> picking;
     in property <string> pick-hint;
     in property <string> pick-top;
+    in property <[string]> sides;
+    in property <int> side;
     in-out property <string> query;
     in property <[Choice]> choices;
     in property <int> chosen;
@@ -241,6 +243,7 @@ export component Main inherits Window {
     callback pick(int);
     callback pick-step(int);
     callback pick-complete;
+    callback next-side;
     callback pick-close;
     callback toggle-extra(int);
     callback add-extra;
@@ -254,7 +257,7 @@ export component Main inherits Window {
     callback skip-opening;
 
     // Something always has the focus, or the shortcuts would not be heard.
-    public function focus-box() { if (root.talking) { composer.focus-box(); } else { keys.focus(); } }
+    public function focus-box() { if (root.picking) { return; } if (root.talking) { composer.focus-box(); } else { keys.focus(); } }
     public function put(text: string) { composer.put(text); }
     public function to-end() { chat.go-to-end(); }
     public function copy-text(text: string) { copied.text = text; copied.select-all(); copied.copy(); }
@@ -539,7 +542,7 @@ export component Main inherits Window {
         Rectangle {
             y: min(84px, parent.height * 0.1);
             width: min(660px, parent.width - 32px);
-            height: min(parent.height - self.y - 16px, 62px + (root.pick-top == "" ? 0px : 34px) + 12px + max(1, root.choices.length) * 46px);
+            height: min(parent.height - self.y - 16px, 62px + (root.sides.length == 0 ? 0px : 46px) + (root.pick-top == "" ? 0px : 34px) + 12px + max(1, root.choices.length) * 46px);
             border-radius: 18px;
             border-width: 1px;
             border-color: Look.line;
@@ -569,6 +572,7 @@ export component Main inherits Window {
                                 if (event.text == Key.Escape || (event.text == Key.Backspace && self.text == "")) { root.pick-close(); return accept; }
                                 if (event.text == Key.UpArrow) { root.pick-step(-1); return accept; }
                                 if (event.text == Key.DownArrow) { root.pick-step(1); return accept; }
+                                if (event.text == Key.Tab && root.sides.length > 0) { root.next-side(); return accept; }
                                 if (event.text == Key.Tab) { root.pick-complete(); self.set-selection-offsets(100000, 100000); return accept; }
                                 if (event.text == Key.Return) { root.pick(root.chosen); return accept; }
                                 return reject;
@@ -578,6 +582,23 @@ export component Main inherits Window {
                     Press { width: 44px; label: "×"; clicked => { root.pick-close(); } Icon { width: 14px; height: 14px; commands: "M 2 2 L 16 16 M 16 2 L 2 16"; } }
                 }
                 Rectangle { height: 1px; background: Look.raised; }
+                if root.sides.length > 0: HorizontalLayout {
+                    height: 46px;
+                    padding: 6px;
+                    padding-left: 14px;
+                    spacing: 6px;
+                    alignment: start;
+                    for name[i] in root.sides: Press {
+                        label: name;
+                        back: i == root.side ? Look.raised : transparent;
+                        clicked => { if (i != root.side) { root.next-side(); } }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            Text { text: name; color: i == root.side ? Look.text : Look.muted; font-size: 15px; vertical-alignment: center; }
+                        }
+                    }
+                }
                 if root.pick-top != "": HorizontalLayout { height: 34px; padding-left: 20px; padding-right: 20px; Text { text: root.pick-top; color: Look.muted; font-size: 14px; vertical-alignment: center; overflow: elide; } }
                 found := Flickable {
                     vertical-stretch: 1;
