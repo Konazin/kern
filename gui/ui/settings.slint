@@ -7,6 +7,8 @@ export struct Setting {
     name: string,
     about: string,
     options: [string],
+    // With these, each option is a dot of its color.
+    colors: [color],
     chosen: int,
 }
 
@@ -52,14 +54,16 @@ export component Settings inherits ScrollView {
                             spacing: 2px;
                             for option[at] in setting.options: Press {
                                 property <bool> here: at == setting.chosen;
-                                width: said.preferred-width + (root.narrow ? 16px : 26px);
+                                property <bool> dot: setting.colors.length > 0;
+                                width: dot ? 40px : said.preferred-width + (root.narrow ? 16px : 26px);
                                 height: 36px;
                                 border-radius: 9px;
                                 back: here ? Look.accent : setting.options.length == 1 ? Look.raised : transparent;
-                                background: here ? Look.accent : self.has-hover ? Look.line : self.back;
+                                background: here && !dot ? Look.accent : self.has-hover || here ? Look.line : self.back;
                                 label: setting.name + ": " + option;
                                 clicked => { root.set(i, at); }
-                                said := Text { text: option; color: parent.here ? #1a0410 : Look.text; font-size: 14px; font-weight: parent.here ? 600 : 400; }
+                                if dot: Rectangle { width: here ? 26px : 20px; height: self.width; border-radius: self.width / 2; background: setting.colors[at]; border-width: here ? 3px : 0px; border-color: Look.text; animate width { duration: 120ms; } }
+                                said := Text { visible: !parent.dot; text: option; color: parent.here ? Look.on-accent : Look.text; font-size: 14px; font-weight: parent.here ? 600 : 400; }
                             }
                         }
                     }

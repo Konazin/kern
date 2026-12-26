@@ -7,7 +7,7 @@ use kern_cli::tui::art::noise;
 
 use crate::disc::{Disc, Ramp, WIDTH, mix};
 
-const CODE: &[u8] = b"fn{}=>let;if()match&self.0x1f[]<T>::mut|return";
+pub const CODE: &[u8] = b"fn{}=>let;if()match&self.0x1f[]<T>::mut|return";
 /// One letter of the code, in points of the screen.
 const CELL: (f32, f32) = (6.0, 10.0);
 /// How long the code takes to move by one letter towards the hole.
@@ -229,6 +229,36 @@ impl Sky {
             && self.word[py as usize * w as usize + px as usize] > 100
     }
 
+    /// Every letter of the name at rest: its middle in pixels, and which one it is.
+    pub fn cells(&self) -> Vec<(f32, f32, usize)> {
+        let (w, h) = self.size();
+        let (cw, ch) = self.cell;
+        let turned = CODE.len() - (self.flowed() / cw) % CODE.len();
+        let mut cells = Vec::new();
+        for row in 0..(h as usize).div_ceil(ch) {
+            for column in 0..(w as usize).div_ceil(cw) {
+                let (x, y) = ((column as f32 + 0.5) * cw as f32, (row as f32 + 0.5) * ch as f32);
+                let (dx, dy) = (x / self.scale - self.rest.0, y / self.scale - self.rest.1);
+                let r = dx.hypot(dy);
+                let bend = 1.0 - (self.radius * 1.55 / r).powi(2);
+                if r >= self.radius * 0.9 && self.inside(self.rest.0 + dx * bend, self.rest.1 + dy * bend) {
+                    cells.push((x, y, (column + row * 17 + turned) % CODE.len()));
+                }
+            }
+        }
+        cells
+    }
+
+    /// Where the hole rests and its radius, in pixels.
+    pub fn hole(&self) -> (f32, f32, f32) {
+        (self.rest.0 * self.scale, self.rest.1 * self.scale, self.radius * self.scale)
+    }
+
+    /// Width and height of a letter, in pixels.
+    pub fn cell(&self) -> (usize, usize) {
+        self.cell
+    }
+
     pub fn draw(&self, pixels: &mut [[u8; 3]]) {
         let night = [5, 3, 4];
         pixels.fill(night);
@@ -297,7 +327,7 @@ impl Sky {
     }
 }
 
-fn font(bytes: &'static [u8]) -> Font {
+pub fn font(bytes: &'static [u8]) -> Font {
     Font::from_bytes(bytes, FontSettings::default()).expect("a font that comes with Kern")
 }
 
@@ -320,11 +350,11 @@ fn glyph(font: &Font, letter: u8, cell: (usize, usize)) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disc::PINK;
+    use crate::palette::THEMES;
 
     #[test]
     fn the_name_arrives_bends_and_leaves() {
-        let mut sky = Sky::new(900.0, 420.0, 1.0, PINK);
+        let mut sky = Sky::new(900.0, 420.0, 1.0, THEMES[0].ramp);
         let step = Duration::from_millis(40);
         let light = |sky: &Sky| {
             let (w, h) = sky.size();
@@ -347,7 +377,7 @@ mod tests {
     #[test]
     fn survives_any_size() {
         for (width, height, scale) in [(1.0, 1.0, 1.0), (300.0, 60.0, 1.5), (2600.0, 1200.0, 2.0)] {
-            let mut sky = Sky::new(width, height, scale, PINK);
+            let mut sky = Sky::new(width, height, scale, THEMES[0].ramp);
             sky.step(Duration::from_secs(3));
             let (w, h) = sky.size();
             sky.draw(&mut vec![[0; 3]; (w * h) as usize]);

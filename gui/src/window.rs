@@ -25,10 +25,13 @@ use slint::{
     TimerMode, VecModel,
 };
 
-use crate::disc::{Disc, GOLD, PINK, Ramp, WIDTH, mix};
+use crate::disc::{Disc, WIDTH, mix};
+use crate::opening::Opening;
+use crate::palette::{THEMES, Theme};
 use crate::pieces;
 use crate::side::{Place, Side};
 use crate::sky::Sky;
+use crate::sound::Sound;
 use crate::tell::tell;
 use crate::words::{Words, words};
 use crate::{Bit, Choice, DiffLine, Extra, Look, Main, Mode, Piece, Row, RowKind, Say, Setting, View};
@@ -43,10 +46,28 @@ const STAR: Duration = Duration::from_millis(120);
 const STAR_SIZE: u32 = 60;
 /// A full turn of the extensions around the hole.
 const ORBIT: f32 = 90.0;
-// What the person chose is a file that exists or not.
+// What the person chose is a file with a word, or one that exists or not.
 const THEME: &str = "window-theme";
+const OPENING: &str = "window-opening";
 const STILL: &str = "window-still";
 const QUIET: &str = "window-quiet";
+/// Pictures of the opening before deciding whether they take too long, and how long that is.
+const TRIAL: u32 = 12;
+const SLOW: Duration = Duration::from_millis(28);
+/// More pixels than this are drawn with squares of them.
+const PIXELS: f32 = 2_600_000.0;
+/// The pictures of the opening are large. Without this, the allocator would keep their memory for later.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: it takes no pointers, and glibc lets any thread call it at any time.
+        unsafe { malloc_trim(0) };
+    }
+}
+
 /// Without a window to pick folders, the system gives up at once.
 const GAVE_UP: Duration = Duration::from_millis(400);
 /// Old messages that stay on the screen.
@@ -125,6 +146,7 @@ enum Knob {
     Context,
     Thinking,
     Colors,
+    Opening,
     Motion,
     Notices,
     Language,
@@ -138,8 +160,34 @@ struct Set {
     name: &'static str,
     about: String,
     options: Vec<&'static str>,
+    /// The options are colors.
+    dots: bool,
     /// Nothing is chosen in a line with a button.
     chosen: Option<usize>,
+}
+
+/// Whether Kern opens with its opening, in the order of the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entrance {
+    Off,
+    Silent,
+    Loud,
+}
+
+impl Entrance {
+    const ALL: [(Self, &str); 3] = [(Self::Off, "off"), (Self::Silent, "silent"), (Self::Loud, "")];
+}
+
+/// The opening while it is on the screen.
+struct Show {
+    /// It waits for the size of the window.
+    opening: Option<Opening>,
+    sound: Option<Sound>,
+    shrink: usize,
+    size: (u32, u32),
+    /// Pictures drawn, and the time they took.
+    drawn: u32,
+    spent: Duration,
 }
 
 pub struct Gui {
@@ -153,7 +201,11 @@ pub struct Gui {
     data: PathBuf,
     demo: bool,
     page: Page,
-    gold: bool,
+    /// Its place in the list of themes.
+    theme: usize,
+    entrance: Entrance,
+    /// Until the opening ends.
+    premiere: Option<Show>,
     /// The hole does not turn.
     still: bool,
     /// No notices of the system.
@@ -250,7 +302,18 @@ impl Gui {
         let mut side = Side::new(&data, &root, demo);
         side.projects[0].open = true;
         tabs.app().welcome();
-        let [gold, still, quiet] = [THEME, STILL, QUIET].map(|name| data.join(name).exists());
+        let [still, quiet] = [STILL, QUIET].map(|name| data.join(name).exists());
+        let theme = match fs::read_to_string(data.join(THEME)) {
+            // Before there were more themes, the file only existed for this one.
+            Ok(key) if key.is_empty() => 1,
+            Ok(key) => THEMES.iter().position(|theme| theme.key == key.trim()).unwrap_or(0),
+            Err(_) => 0,
+        };
+        let entrance = fs::read_to_string(data.join(OPENING)).unwrap_or_default();
+        let entrance =
+            Entrance::ALL.iter().find(|(_, key)| *key == entrance.trim()).map_or(Entrance::Loud, |(way, _)| *way);
+        let show = Show { opening: None, sound: None, shrink: 1, size: (0, 0), drawn: 0, spent: Duration::ZERO };
+        ui.set_opening(entrance != Entrance::Off);
         let lists = Lists {
             rows: List::new(),
             pieces: List::new(),
@@ -282,7 +345,9 @@ impl Gui {
             data,
             demo,
             page: Page::Talk,
-            gold,
+            theme,
+            entrance,
+            premiere: (entrance != Entrance::Off).then_some(show),
             still,
             quiet,
             before: Vec::new(),
@@ -290,7 +355,7 @@ impl Gui {
             picking: None,
             settings: Vec::new(),
             sky: None,
-            small: Disc::new(432, if gold { &GOLD } else { &PINK }),
+            small: Disc::new(432, &THEMES[theme].ramp),
             turn: 0.0,
             stars: Vec::new(),
             star_at: now,
@@ -315,8 +380,8 @@ impl Gui {
         self.ui.unwrap()
     }
 
-    fn ramp(&self) -> Ramp {
-        if self.gold { GOLD } else { PINK }
+    fn theme(&self) -> &'static Theme {
+        &THEMES[self.theme]
     }
 
     fn ideas(&self) -> [&'static str; 3] {
@@ -529,7 +594,7 @@ impl Gui {
     fn toggle_extra(&mut self, index: usize) {
         // The theme comes first; the others are the tab's.
         let Some(index) = index.checked_sub(1) else {
-            self.set_gold(!self.gold);
+            self.set_theme(usize::from(self.theme != 1));
             return self.show();
         };
         let app = self.tabs.app();
@@ -542,24 +607,28 @@ impl Gui {
 
     /// Keeps a choice of the window for the next time.
     fn keep(&mut self, name: &str, on: bool) {
+        self.keep_word(name, on.then_some(""));
+    }
+
+    fn keep_word(&mut self, name: &str, word: Option<&str>) {
         let file = self.data.join(name);
-        let saved = match on {
-            true => fs::write(file, ""),
-            false if file.exists() => fs::remove_file(file),
-            false => Ok(()),
+        let saved = match word {
+            Some(word) => fs::write(file, word),
+            None if file.exists() => fs::remove_file(file),
+            None => Ok(()),
         };
         if let Err(error) = saved {
             self.tabs.app().tell((t().not_saved)(&error.to_string()));
         }
     }
 
-    fn set_gold(&mut self, gold: bool) {
-        self.gold = gold;
-        self.keep(THEME, gold);
-        let ramp = self.ramp();
-        self.small = Disc::new(432, &ramp);
+    fn set_theme(&mut self, theme: usize) {
+        self.theme = theme.min(THEMES.len() - 1);
+        let theme = self.theme();
+        self.keep_word(THEME, (self.theme > 0).then_some(theme.key));
+        self.small = Disc::new(432, &theme.ramp);
         if let Some(sky) = &mut self.sky {
-            sky.tint(ramp);
+            sky.tint(theme.ramp);
         }
         self.paint_theme();
     }
@@ -574,7 +643,13 @@ impl Gui {
                     self.tabs.app().act(Action::Think(*level));
                 }
             }
-            Knob::Colors => self.set_gold(option == 1),
+            Knob::Colors => self.set_theme(option),
+            Knob::Opening => {
+                if let Some((way, key)) = Entrance::ALL.get(option) {
+                    self.entrance = *way;
+                    self.keep_word(OPENING, (!key.is_empty()).then_some(key));
+                }
+            }
             Knob::Motion => {
                 self.still = option == 0;
                 self.keep(STILL, self.still);
@@ -723,13 +798,39 @@ impl Gui {
         }
     }
 
+    /// Everything takes the side of the theme: the grounds, the lines and the quiet texts too.
     fn paint_theme(&self) {
         let ui = self.ui();
         let look = ui.global::<Look>();
-        let (accent, soft) = if self.gold { (0xffb02e, 0xffd58a) } else { (0xff4a95, 0xff8fbd) };
+        let theme = self.theme();
         let color = |v: u32| Color::from_argb_encoded(0xff00_0000 | v);
-        look.set_accent(color(accent));
-        look.set_soft(color(soft));
+        let shift = |v: u32| color(theme.shift(v));
+        look.set_accent(color(theme.accent));
+        look.set_soft(color(theme.soft));
+        look.set_code(color(theme.code));
+        look.set_on_accent(shift(0x1a0410));
+        look.set_side(shift(0x0d070a));
+        look.set_deep(shift(0x120a0e));
+        look.set_box(shift(0x160d12));
+        look.set_panel(shift(0x1a1015));
+        look.set_raised(shift(0x301a24));
+        look.set_ring(shift(0x3b2230));
+        look.set_line(shift(0x593343));
+        look.set_body(shift(0xd9c8d0));
+        look.set_muted(shift(0xbda5af));
+        look.set_faint(shift(0x8d7680));
+        pieces::paint(theme.shift(0x8d7680), theme.code);
+        self.show_modes();
+    }
+
+    fn show_modes(&self) {
+        let colors = [self.theme().accent, 0xffd9a0, 0x7be0a4, 0x6bb8ff];
+        let mode = |((name, about), color): (&(&str, &str), u32)| Mode {
+            name: (*name).into(),
+            about: (*about).into(),
+            color: Color::from_argb_encoded(0xff00_0000 | color),
+        };
+        self.lists.modes.set(words().modes.iter().zip(colors).map(mode).collect());
     }
 
     /// Returns whether the keys meant something.
@@ -757,7 +858,7 @@ impl Gui {
         let home = self.ui().get_view() == View::Home;
         let changing = home && self.sky.as_ref().is_some_and(Sky::changing);
         (home || self.page == Page::Extras)
-            && (self.active && !self.still || changing)
+            && (self.active && !self.still || changing || self.premiere.is_some())
             && !self.ui().window().is_minimized()
     }
 
@@ -794,9 +895,12 @@ impl Gui {
             return;
         }
         self.pace = (self.pace * 31 + passed) / 32;
-        self.modest |= self.pace > MODEST;
-        if ui.get_view() == View::Home {
-            self.animate_sky(passed);
+        // The opening is heavier than what comes after it.
+        self.modest |= self.pace > MODEST && self.premiere.is_none();
+        if self.premiere.is_some() {
+            self.open(passed);
+        } else if ui.get_view() == View::Home {
+            self.animate_sky(passed, false);
         } else if self.page == Page::Extras {
             let time = self.turn * ORBIT / crate::sky::SPIN.as_secs_f32();
             if !ui.get_holding() {
@@ -807,10 +911,81 @@ impl Gui {
         }
     }
 
-    fn animate_sky(&mut self, passed: Duration) {
+    /// Shows the next picture of the opening. Under it, the window is ready.
+    fn open(&mut self, passed: Duration) {
+        let ui = self.ui();
+        let theme = self.theme();
+        let (Some(show), Some(sky)) = (&mut self.premiere, &mut self.sky) else { return };
+        let size = ui.window().size();
+        let first = show.opening.is_none();
+        if first {
+            sky.grown = 1.0;
+            show.shrink = (size.width as f32 * size.height as f32 / PIXELS).sqrt().ceil().max(1.0) as usize;
+        }
+        // A window can change its size as it opens, and the name has to land in the right place.
+        if first || show.size != (size.width, size.height) {
+            show.size = (size.width, size.height);
+            let left = ui.get_sky_x() * ui.window().scale_factor();
+            let clock = show.opening.as_ref().map_or(0.0, |opening| opening.clock);
+            let whole = (size.width as usize, size.height as usize);
+            let mut opening = Opening::new(whole, left, sky, theme, show.shrink);
+            opening.clock = clock;
+            show.opening = Some(opening);
+        }
+        if first && self.entrance == Entrance::Loud {
+            show.sound = Sound::play(&self.data);
+        }
+        let Some(opening) = &mut show.opening else { return };
+        if !first {
+            opening.step(passed);
+        }
+        let veil = opening.veil();
+        if veil >= 1.0 {
+            sky.step(passed);
+        }
+        if opening.over() {
+            self.premiere = None;
+            self.pace = SMOOTH;
+            ui.set_opening(false);
+            ui.set_opening_picture(Image::default());
+            give_back();
+            return;
+        }
+        let began = Instant::now();
+        let (width, height) = opening.size();
+        let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+        opening.draw(as_arrays(pixels.make_mut_bytes()), sky.time());
+        ui.set_opening_picture(Image::from_rgb8(pixels));
+        ui.set_opening_veil(veil);
+        // The galaxy is what costs the most. A computer that cannot keep up gets a rougher one.
+        if opening.clock > 1.2 {
+            show.drawn += 1;
+            show.spent += began.elapsed();
+            if show.drawn == TRIAL && show.spent > SLOW * TRIAL && show.shrink < 4 {
+                show.shrink += 1;
+                show.size = (0, 0);
+                (show.drawn, show.spent) = (0, Duration::ZERO);
+            }
+        }
+        if veil < 1.0 {
+            self.animate_sky(passed, true);
+        }
+    }
+
+    fn skip_opening(&mut self) {
+        if let Some(show) = &mut self.premiere {
+            show.sound = None;
+            if let Some(opening) = &mut show.opening {
+                opening.skip();
+            }
+        }
+    }
+
+    /// The name is only drawn again when it changed, or when it has not been drawn yet.
+    fn animate_sky(&mut self, passed: Duration, fresh: bool) {
         let ui = self.ui();
         let Some(sky) = &mut self.sky else { return };
-        if sky.step(passed) {
+        if sky.step(passed) || fresh {
             let (width, height) = sky.size();
             let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
             sky.draw(as_arrays(pixels.make_mut_bytes()));
@@ -912,13 +1087,7 @@ impl Gui {
         say.set_cancel(words.cancel.into());
         say.set_save(words.save.into());
         say.set_go_back(words.go_back.into());
-        let colors = [0xff4a95u32, 0xffd9a0, 0x7be0a4, 0x6bb8ff];
-        let mode = |((name, about), color): (&(&str, &str), u32)| Mode {
-            name: (*name).into(),
-            about: (*about).into(),
-            color: Color::from_argb_encoded(0xff00_0000 | color),
-        };
-        self.lists.modes.set(words.modes.iter().zip(colors).map(mode).collect());
+        self.show_modes();
         self.lists.ideas.set(self.ideas().map(SharedString::from).into());
     }
 
@@ -999,7 +1168,7 @@ impl Gui {
     fn show_model(&mut self, ui: &Main) {
         let app = self.tabs.app();
         let on = app.info.extras.list(&app.info.root).iter().filter(|extra| app.info.extras.is_on(extra)).count();
-        ui.set_extras_on((words().on)(on + usize::from(self.gold)).into());
+        ui.set_extras_on((words().on)(on + usize::from(self.theme == 1)).into());
         let missing = app.info.models.as_ref().is_some_and(|models| models.missing());
         ui.set_model(if missing { t().choose_first.into() } else { (app.info.about)().0.into() });
         let Some(models) = app.info.models.clone() else { return };
@@ -1214,6 +1383,7 @@ impl Gui {
             name,
             about,
             options,
+            dots: false,
             chosen,
         };
         let mut all = Vec::new();
@@ -1237,7 +1407,12 @@ impl Gui {
             all.push(line(Knob::Thinking, group, set.thinking, about, names, chosen));
         }
         let (colors, off_on) = (set.color_names.to_vec(), set.off_on.to_vec());
-        all.push(line(Knob::Colors, set.looks, set.colors, String::new(), colors, Some(self.gold.into())));
+        let name = colors[self.theme].to_string();
+        let theme = line(Knob::Colors, set.looks, set.colors, name, colors, Some(self.theme));
+        all.push(Set { dots: true, ..theme });
+        let ways = set.opening_ways.to_vec();
+        let about = set.opening_about.into();
+        all.push(line(Knob::Opening, "", set.opening, about, ways, Some(self.entrance as usize)));
         let moves = Some((!self.still).into());
         all.push(line(Knob::Motion, "", set.motion, set.motion_about.into(), off_on.clone(), moves));
         let tells = Some((!self.quiet).into());
@@ -1248,11 +1423,16 @@ impl Gui {
         if all == self.settings && self.lists.settings.0.row_count() > 0 {
             return;
         }
+        let dot = |color: u32| Color::from_argb_encoded(0xff00_0000 | color);
         let row = |set: &Set| Setting {
             group: set.group.into(),
             name: set.name.into(),
             about: (&set.about).into(),
             options: Rc::new(VecModel::from_iter(set.options.iter().map(|text| SharedString::from(*text)))).into(),
+            colors: match set.dots {
+                true => Rc::new(VecModel::from_iter(THEMES.iter().map(|theme| dot(theme.accent)))).into(),
+                false => ModelRc::default(),
+            },
             chosen: set.chosen.map_or(-1, |chosen| chosen as i32),
         };
         self.lists.settings.set(all.iter().map(row).collect());
@@ -1271,7 +1451,7 @@ impl Gui {
             about: about.into(),
             weight: words.weightless.into(),
             size: 12.0,
-            on: self.gold,
+            on: self.theme == 1,
         }];
         let mut total = 0;
         for extra in app.info.extras.list(&app.info.root) {
@@ -1370,7 +1550,7 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
     on!(on_sky_size, |gui, width, height| {
         let scale = gui.ui().window().scale_factor();
         if width >= 50.0 && height >= 50.0 {
-            let mut sky = Sky::new(width, height, scale, gui.ramp());
+            let mut sky = Sky::new(width, height, scale, gui.theme().ramp);
             // A new size is not a new arrival.
             if let Some(old) = &gui.sky {
                 sky.grown = old.grown;
@@ -1478,6 +1658,7 @@ pub fn run(shared: Shared, project: &Path, demo: bool) -> Result<(), String> {
         gui.page = Page::Talk;
         gui.act(Action::HowToAddExtras);
     });
+    on!(on_skip_opening, |gui| gui.skip_opening());
     on!(on_shortcut, |gui, key| gui.shortcut(&key));
 
     gui.borrow_mut().show();

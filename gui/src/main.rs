@@ -3,9 +3,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod disc;
+mod opening;
+mod palette;
 mod pieces;
 mod side;
 mod sky;
+mod sound;
 mod tell;
 mod window;
 mod words;

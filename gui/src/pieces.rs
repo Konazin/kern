@@ -1,5 +1,7 @@
 //! Turns the conversation into what the window draws.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use kern_cli::language::t;
 use kern_cli::tui::app::{Block, Entry, SHORT_OUTPUT, StepState, step_name};
 use kern_cli::tui::clock_time;
@@ -7,10 +9,22 @@ use slint::{Color, StyledText};
 
 use crate::{DiffLine, Piece, PieceKind};
 
-const PINK: Color = Color::from_rgb_u8(0x8d, 0x76, 0x80);
+/// The two colors that follow the theme: what still runs, and code inside a sentence.
+static FAINT: AtomicU32 = AtomicU32::new(0x8d7680);
+static CODE: AtomicU32 = AtomicU32::new(0xffd9a0);
 const GREEN: Color = Color::from_rgb_u8(0x7b, 0xe0, 0xa4);
 const RED: Color = Color::from_rgb_u8(0xff, 0x9a, 0x7a);
 const YELLOW: Color = Color::from_rgb_u8(0xff, 0xd9, 0xa0);
+
+/// The pieces made from now on have these colors.
+pub fn paint(faint: u32, code: u32) {
+    FAINT.store(faint, Ordering::Relaxed);
+    CODE.store(code, Ordering::Relaxed);
+}
+
+fn faint() -> Color {
+    Color::from_argb_encoded(0xff00_0000 | FAINT.load(Ordering::Relaxed))
+}
 
 /// A part of an answer.
 #[derive(Debug, PartialEq, Eq)]
@@ -102,7 +116,7 @@ fn tinted(text: &str) -> String {
             if index % 2 == 0 {
                 tinted += part;
             } else {
-                tinted += &format!("<font color=\"#ffd9a0\">{}</font>", plain(part));
+                tinted += &format!("<font color=\"#{:06x}\">{}</font>", CODE.load(Ordering::Relaxed), plain(part));
             }
         }
         lines.push(tinted);
@@ -111,7 +125,7 @@ fn tinted(text: &str) -> String {
 }
 
 fn piece(kind: PieceKind, text: &str) -> Piece {
-    Piece { kind, text: text.into(), rich: StyledText::from_plain_text(text), color: PINK, ..Piece::default() }
+    Piece { kind, text: text.into(), rich: StyledText::from_plain_text(text), color: faint(), ..Piece::default() }
 }
 
 /// Lines of a file or of a thought that are seen while the model writes them.
@@ -120,7 +134,7 @@ const THOUGHT_LETTERS: usize = 280;
 
 fn color(state: StepState) -> Color {
     match state {
-        StepState::Drafting | StepState::Running => PINK,
+        StepState::Drafting | StepState::Running => faint(),
         StepState::Done => GREEN,
         StepState::Denied => YELLOW,
         StepState::Failed => RED,

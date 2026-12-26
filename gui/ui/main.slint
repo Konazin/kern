@@ -28,7 +28,7 @@ component Switch inherits Rectangle {
         height: 26px;
         border-radius: 13px;
         background: root.on ? Look.accent : Look.raised;
-        Rectangle { x: root.on ? 21px : 3px; width: 20px; height: 20px; border-radius: 10px; background: root.on ? #1a0410 : Look.muted; animate x { duration: 140ms; } }
+        Rectangle { x: root.on ? 21px : 3px; width: 20px; height: 20px; border-radius: 10px; background: root.on ? Look.on-accent : Look.muted; animate x { duration: 140ms; } }
     }
 }
 
@@ -67,7 +67,7 @@ component Extras inherits ScrollView {
                 height: sky.height;
                 viewbox-width: self.width / 1px;
                 viewbox-height: self.height / 1px;
-                stroke: #3b2230;
+                stroke: Look.ring;
                 stroke-width: 1px;
                 MoveTo { x: parent.width / 2px - parent.across; y: parent.height / 2px; }
                 ArcTo { x: parent.width / 2px + parent.across; y: parent.height / 2px; radius-x: parent.across; radius-y: parent.down; sweep: true; }
@@ -86,7 +86,7 @@ component Extras inherits ScrollView {
                 y: sky.height * (0.5 + ring * 0.82 * sin(at)) - 22px;
                 label: extra.name;
                 clicked => { root.toggle(i); }
-                dot := Rectangle { x: 10px; width: extra.size; height: extra.size; border-radius: self.width / 2; background: extra.on ? Look.soft : #8d7680; }
+                dot := Rectangle { x: 10px; width: extra.size; height: extra.size; border-radius: self.width / 2; background: extra.on ? Look.soft : Look.faint; }
                 tag := Text { x: dot.width + 19px; text: extra.name; color: extra.on ? Look.text : Look.muted; font-size: 14px; }
             }
         }
@@ -246,6 +246,13 @@ export component Main inherits Window {
     callback add-extra;
     callback shortcut(string) -> bool;
 
+    // The opening covers everything, and goes away little by little.
+    in property <bool> opening;
+    in property <image> opening-picture;
+    in property <float> opening-veil: 1;
+    out property <length> sky-x: side.width;
+    callback skip-opening;
+
     // Something always has the focus, or the shortcuts would not be heard.
     public function focus-box() { if (root.talking) { composer.focus-box(); } else { keys.focus(); } }
     public function put(text: string) { composer.put(text); }
@@ -264,6 +271,8 @@ export component Main inherits Window {
 
     keys := FocusScope {
         capture-key-pressed(event) => {
+            // What the person types is not lost: it goes on to the box.
+            if (root.opening) { root.skip-opening(); return event.text == Key.Escape || event.text == Key.Return ? accept : reject; }
             if (event.modifiers.control && !event.modifiers.shift && root.shortcut(event.text)) { return accept; }
             if (event.text == Key.Escape && !root.picking && root.busy) { root.stop(); return accept; }
             return reject;
@@ -458,7 +467,7 @@ export component Main inherits Window {
     }
 
     if root.asking-about > 0: Rectangle {
-        background: #050304b8;
+        background: Look.night.with-alpha(0.72);
         TouchArea { clicked => { root.asking-about = 0; } }
         Rectangle {
             width: min(460px, parent.width - 32px);
@@ -495,7 +504,7 @@ export component Main inherits Window {
                         single-line: true;
                         vertical-alignment: center;
                         selection-background-color: Look.accent;
-                        selection-foreground-color: #1a0410;
+                        selection-foreground-color: Look.on-accent;
                         accessible-label: Say.rename;
                         init => { self.focus(); self.select-all(); }
                         edited => { root.new-title = self.text; }
@@ -525,7 +534,7 @@ export component Main inherits Window {
     }
 
     if root.picking: Rectangle {
-        background: #050304b8;
+        background: Look.night.with-alpha(0.72);
         TouchArea { clicked => { root.pick-close(); } }
         Rectangle {
             y: min(84px, parent.height * 0.1);
@@ -598,5 +607,11 @@ export component Main inherits Window {
                 }
             }
         }
+    }
+    if root.opening: Rectangle {
+        background: Look.night;
+        opacity: root.opening-veil;
+        Image { width: 100%; height: 100%; source: root.opening-picture; image-fit: fill; accessible-role: image; accessible-label: "Kern"; }
+        TouchArea { clicked => { root.skip-opening(); } }
     }
 }
