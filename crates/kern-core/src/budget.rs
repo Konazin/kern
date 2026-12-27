@@ -6,8 +6,6 @@ use serde_json::Value;
 
 use crate::history::Exchange;
 
-/// Share of the budget that triggers shortening, before the prompt really overflows.
-const COMPACT_AT: f64 = 0.7;
 const SHORT_RESULT: usize = 240;
 /// Ends a text that was cut out of a call. A model that copies it must not write it to a file.
 pub const CUT_TEXT: &str = " characters in total]";
@@ -56,12 +54,16 @@ pub fn fit(
     let mut messages = build(system, history, current, removed);
     let first = count(&messages);
     let mut tokens = first;
-    if tokens as f64 > budget as f64 * COMPACT_AT && shorten_old_results(current) {
-        messages = build(system, history, current, removed);
-        tokens = count(&messages);
-    }
     if tokens > budget {
         let enough = (budget as f64 * COMPACT_TO) as usize;
+        let latest = last_steps(current, 1);
+        forget_thoughts(&mut current[..latest]);
+        messages = build(system, history, current, removed);
+        tokens = count(&messages);
+        while tokens > enough && shorten_oldest_result(current, RECENT_STEPS) {
+            messages = build(system, history, current, removed);
+            tokens = count(&messages);
+        }
         while tokens > enough {
             let steps = current.iter().filter(|m| !m.tool_calls.is_empty()).count();
             if removed.turns < history.len() {
@@ -70,7 +72,8 @@ pub fn fit(
                 if tokens <= budget {
                     break;
                 }
-                if !(forget_thoughts(current)
+                if !(shorten_oldest_result(current, 1)
+                    || forget_thoughts(current)
                     || halve_largest_result(current)
                     || remove_oldest_step(current, &mut removed.steps)
                     || shorten_arguments(current))
@@ -120,7 +123,7 @@ fn build(system: &str, history: &[Exchange], current: &[Message], removed: &Remo
 
 /// Replaces long tool results with one line, except those of the latest step, which the model still needs.
 pub fn shorten_old_results(current: &mut [Message]) -> bool {
-    let latest = current.iter().rposition(|m| !m.tool_calls.is_empty()).unwrap_or(0);
+    let latest = last_steps(current, 1);
     let mut changed = forget_thoughts(&mut current[..latest]);
     for message in current[..latest].iter_mut().filter(|m| m.role == Role::Tool) {
         if let Some(short) = short_result(&message.content) {
@@ -129,6 +132,30 @@ pub fn shorten_old_results(current: &mut [Message]) -> bool {
         }
     }
     changed
+}
+
+/// Where the last `count` steps of the request start.
+fn last_steps(current: &[Message], count: usize) -> usize {
+    let steps = current.iter().enumerate().filter(|(_, m)| !m.tool_calls.is_empty());
+    steps.map(|(at, _)| at).rev().take(count).last().unwrap_or(0)
+}
+
+/// The same for a single result: first one that the model asked for again later, then the oldest.
+/// The last `recent` steps stay whole.
+fn shorten_oldest_result(current: &mut [Message], recent: usize) -> bool {
+    let end = last_steps(current, recent);
+    let calls: Vec<_> = current.iter().flat_map(|m| &m.tool_calls).map(|c| (&c.id, &c.function)).collect();
+    let asked_again = |id: Option<&str>| {
+        let place = calls.iter().position(|(call, _)| Some(call.as_str()) == id);
+        place.is_some_and(|at| calls[at + 1..].iter().any(|(_, function)| *function == calls[at].1))
+    };
+    let long = |m: &&(usize, &Message)| m.1.role == Role::Tool && short_result(&m.1.content).is_some();
+    let results: Vec<_> = current[..end].iter().enumerate().collect();
+    let mut old = results.iter().filter(long);
+    let again = old.clone().find(|(_, m)| asked_again(m.tool_call_id.as_deref()));
+    let Some(&(at, _)) = again.or_else(|| old.next()) else { return false };
+    current[at].content = short_result(&current[at].content).unwrap_or_default();
+    true
 }
 
 fn forget_thoughts(messages: &mut [Message]) -> bool {
@@ -311,6 +338,32 @@ mod tests {
         }
         assert!(before[1].content.contains("Steps you already took"));
         assert!(rereads * 6 < steps, "{rereads} of {steps}");
+    }
+
+    #[test]
+    fn what_was_read_stays_until_the_window_is_full() {
+        let mut current = vec![Message::user("pedido atual")];
+        let mut removed = Removed::default();
+        let mut shortened = 0;
+        for id in 0..30 {
+            current.extend(step(id, id, 1000));
+            let fitted = fit("sys", &[], &mut current, &mut removed, 9000, &count).unwrap();
+            shortened += usize::from(fitted.before.is_some());
+            let whole = current.iter().filter(|m| m.content.len() == 1000).count();
+            assert!(whole >= 3.min(id + 1), "{whole} at {id}");
+        }
+        assert!(shortened <= 8, "{shortened}");
+    }
+
+    #[test]
+    fn a_result_that_was_asked_for_again_goes_first() {
+        let mut current = vec![Message::user("pedido atual")];
+        for (id, argument, result) in [(0, 1, 250), (1, 2, 4000), (2, 3, 250), (3, 2, 4000), (4, 4, 250), (5, 5, 250)] {
+            current.extend(step(id, argument, result));
+        }
+        fit("sys", &[], &mut current, &mut Removed::default(), 8800, &count).unwrap();
+        let whole: Vec<bool> = current.iter().skip(2).step_by(2).map(|m| !m.content.starts_with('[')).collect();
+        assert_eq!(whole, [true, false, true, true, true, true]);
     }
 
     #[test]

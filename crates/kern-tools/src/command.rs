@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use crate::Workspace;
+use crate::workspace::real_path;
 
 const OPERATORS: [&str; 10] = ["&&", "||", "|", ";", ">", ">>", "<", "&", "2>", "2>/dev/null"];
 
@@ -43,6 +44,24 @@ pub fn without_cd<'a>(command: &'a str, workspace: &Workspace) -> Result<&'a str
         )),
         Err(_) => Err(format!("commands always run in the project folder; leave out `cd {folder} &&`")),
     }
+}
+
+/// The same command with the paths that files have here. See [`real_path`]. What names no file may be anything else that
+/// starts with `/`, such as the text of a search.
+pub fn with_real_paths(command: &str, workspace: &Workspace) -> String {
+    let words = split(command).unwrap_or_default();
+    let paths = words.iter().skip(1).map(|word| (word.as_str(), real_path(word)));
+    let paths = paths.filter(|(old, new)| old != new && workspace.existing(new).is_ok());
+    paths.fold(command.to_string(), |text, (old, new)| text.replace(old, new))
+}
+
+/// Takes away a `PYTHONPATH=.` before `python -m`, which already looks in the project. There is no shell to read it, and
+/// small models write it in every command.
+pub fn without_python_path(command: &str) -> &str {
+    let bare = ["PYTHONPATH=. ", "PYTHONPATH=./ "].iter().find_map(|text| command.trim_start().strip_prefix(text));
+    bare.map(str::trim_start)
+        .filter(|rest| rest.starts_with("python -m ") || rest.starts_with("python3 -m "))
+        .unwrap_or(command)
 }
 
 #[cfg(unix)]
@@ -112,6 +131,30 @@ mod tests {
         assert!(clean("cd .. && ls").is_err());
         // Only the first one goes; the rest is still refused.
         assert!(parse(&clean("cd . && a && b").unwrap()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invented_folders_become_the_project() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["a.py", "b c.py"] {
+            std::fs::write(folder.path().join(name), "").unwrap();
+        }
+        let workspace = Workspace::new(folder.path()).unwrap();
+        let fixed = |command: &str| with_real_paths(command, &workspace);
+        assert_eq!(fixed("cat /testbed/a.py '/testbed/b c.py'"), "cat a.py 'b c.py'");
+        assert_eq!(fixed("ls /testbed"), "ls .");
+        for same in ["cat /etc/passwd", "ls /tmp", "python -m unittest", "echo 'x", "grep -rn /api/users ."] {
+            assert_eq!(fixed(same), same);
+        }
+    }
+
+    #[test]
+    fn a_python_path_that_changes_nothing_is_left_out() {
+        assert_eq!(without_python_path("PYTHONPATH=. python3 -m unittest"), "python3 -m unittest");
+        for same in ["PYTHONPATH=src python -m unittest", "PYTHONPATH=. make", "python -m unittest"] {
+            assert_eq!(without_python_path(same), same);
+        }
     }
 
     #[test]

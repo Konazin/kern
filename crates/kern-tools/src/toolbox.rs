@@ -502,7 +502,8 @@ impl Toolbox {
     }
 
     fn command(&self, text: &str, cancel: &Cancel) -> Result<ToolResult, String> {
-        let text = command::without_cd(text, &self.workspace)?;
+        let text = command::without_python_path(command::without_cd(text, &self.workspace)?);
+        let text = &command::with_real_paths(text, &self.workspace);
         let staging = self.git && text.starts_with("git add ");
         if self.git && (text.starts_with("git commit ") || staging && text.contains("git commit ")) {
             // The tool shows the person what goes in. Rewriting an old commit is another matter.

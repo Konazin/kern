@@ -194,7 +194,8 @@ pub fn is_safe(argv: &[String], workspace: &Workspace) -> bool {
         "git" => is_safe_git(&args, workspace),
         "pytest" => is_safe_test(&args, workspace),
         "python" | "python3" | "py" => {
-            matches!(args.as_slice(), ["-m", "unittest" | "pytest", ..]) && is_safe_test(&args[2..], workspace)
+            args == ["--version"]
+                || matches!(args.as_slice(), ["-m", "unittest" | "pytest", ..]) && is_safe_test(&args[2..], workspace)
         }
         "cargo" => matches!(args.as_slice(), ["test" | "check" | "build" | "clippy", rest @ ..]
             if rest.iter().all(|a| ["-q", "--quiet", "--all", "--workspace", "--release", "--all-targets", "--offline"].contains(a))),
@@ -210,6 +211,7 @@ pub fn is_safe(argv: &[String], workspace: &Workspace) -> bool {
         }
         _ if cfg!(windows) => false,
         "pwd" => args.is_empty(),
+        "which" => flags.is_empty() && !values.is_empty(),
         "ls" => letters("alhRtrSF1d") && inside(&values),
         "cat" => letters("nAbs") && inside(&values),
         "head" | "tail" => letters("nc") && inside(&paths),
@@ -249,6 +251,22 @@ fn is_safe_test(args: &[&str], workspace: &Workspace) -> bool {
     const FLAGS: &[&str] = &["-v", "-q", "-x", "-s", "-k", "-t", "-p", "-vv", "--tb=short", "--tb=long", "-b", "-f"];
     // `-p` names a file pattern in unittest but loads a plugin in pytest; both only reach project code.
     args.iter().all(|a| if a.starts_with('-') { FLAGS.contains(a) } else { workspace.resolve(a).is_ok() })
+}
+
+/// True for code of the project, or a few lines written on the spot, such as `python -c`. Alone it is not safe. In the
+/// sandbox it can do no more than the tests, which run whatever the model wrote in them.
+pub fn is_project_code(argv: &[String], workspace: &Workspace) -> bool {
+    let Some((program, args)) = argv.split_first() else { return false };
+    let inline = match program.as_str() {
+        "python" | "python3" | "py" => "-c",
+        "node" => "-e",
+        _ => return false,
+    };
+    match args {
+        [flag, _code, ..] if flag == inline => true,
+        [file, ..] if !file.starts_with('-') => workspace.resolve(file).is_ok_and(|path| path.is_file()),
+        _ => false,
+    }
 }
 
 /// True when a command may reach the network, install something, rewrite history or leave the project.
@@ -342,6 +360,21 @@ mod tests {
         for bad in ["cat /etc/passwd", "cat ../x", "find . -delete", "find / -name x", "grep -f /etc/passwd x", "ls ~"]
         {
             assert!(!is_safe(&argv(bad), &workspace), "{bad}");
+        }
+    }
+
+    #[test]
+    fn code_of_the_project_is_told_apart() {
+        let (folder, workspace) = project();
+        std::fs::write(folder.path().join("a.py"), "").unwrap();
+        for good in ["python -c print(1)", "python3 a.py --fast", "node -e 1"] {
+            assert!(is_project_code(&argv(good), &workspace), "{good}");
+            assert!(!is_safe(&argv(good), &workspace), "{good}");
+        }
+        for bad in
+            ["python missing.py", "python ../a.py", "python -m pip install x", "python", "bash -c ls", "./python a.py"]
+        {
+            assert!(!is_project_code(&argv(bad), &workspace), "{bad}");
         }
     }
 
