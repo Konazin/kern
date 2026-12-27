@@ -13,6 +13,8 @@ pub const CUT_TEXT: &str = " characters in total]";
 /// Shortening goes down to this share of the budget. Whatever it changes has to be read again from there on, which takes
 /// a minute without a graphics card, so it must not happen at every step.
 const COMPACT_TO: f64 = 0.6;
+/// The tool that brings the instructions of a skill.
+const LOAD: &str = "load_extra";
 /// Steps that stay even above `COMPACT_TO`, because the model is still working with them.
 const RECENT_STEPS: usize = 3;
 
@@ -149,7 +151,13 @@ fn shorten_oldest_result(current: &mut [Message], recent: usize) -> bool {
         let place = calls.iter().position(|(call, _)| Some(call.as_str()) == id);
         place.is_some_and(|at| calls[at + 1..].iter().any(|(_, function)| *function == calls[at].1))
     };
-    let long = |m: &&(usize, &Message)| m.1.role == Role::Tool && short_result(&m.1.content).is_some();
+    // Instructions are for the whole request, so they only go when there is no other way.
+    let kept =
+        |id: Option<&str>| recent > 1 && calls.iter().any(|(call, f)| Some(call.as_str()) == id && f.name == LOAD);
+    let long = |m: &&(usize, &Message)| {
+        let (_, m) = m;
+        m.role == Role::Tool && short_result(&m.content).is_some() && !kept(m.tool_call_id.as_deref())
+    };
     let results: Vec<_> = current[..end].iter().enumerate().collect();
     let mut old = results.iter().filter(long);
     let again = old.clone().find(|(_, m)| asked_again(m.tool_call_id.as_deref()));
@@ -196,19 +204,32 @@ fn halve_largest_result(current: &mut [Message]) -> bool {
 /// Drops the oldest call with its results, keeping a note of what it was.
 fn remove_oldest_step(current: &mut Vec<Message>, removed: &mut Vec<String>) -> bool {
     let steps: Vec<usize> = (0..current.len()).filter(|&i| !current[i].tool_calls.is_empty()).collect();
-    let [oldest, next, ..] = steps[..] else { return false };
+    let loads = |&&step: &&usize| current[step].tool_calls.iter().any(|call| call.function.name == LOAD);
+    let older = &steps[..steps.len().saturating_sub(1)];
+    let Some(&oldest) = older.iter().find(|step| !loads(step)).or(older.first()) else { return false };
+    let next = steps[steps.iter().position(|&step| step == oldest).unwrap_or(0) + 1];
     let end = (oldest + 1..next).find(|&i| current[i].role != Role::Tool).unwrap_or(next);
-    for message in current.drain(oldest..end) {
-        removed.extend(
-            message
-                .tool_calls
-                .iter()
-                .map(|call| format!("{} {}", call.function.name, one_line(&call.function.arguments, 60))),
-        );
+    let step: Vec<Message> = current.drain(oldest..end).collect();
+    for call in step.iter().flat_map(|message| &message.tool_calls) {
+        let result = step.iter().find(|m| m.tool_call_id.as_deref() == Some(&call.id));
+        let failed = result.is_some_and(|m| m.content.starts_with("Error:"));
+        removed.push(format!(
+            "{} {}{}",
+            call.function.name,
+            subject(&call.function.arguments),
+            if failed { " (failed)" } else { "" }
+        ));
     }
     let excess = removed.len().saturating_sub(12);
     removed.drain(..excess);
     true
+}
+
+/// What a call was about, without the texts that it carried.
+fn subject(arguments: &str) -> String {
+    let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
+    let main = ["path", "command", "pattern", "name", "action"].iter().find_map(|key| arguments[*key].as_str());
+    one_line(main.map_or_else(|| arguments.to_string(), str::to_string).as_str(), 60)
 }
 
 /// Last resort: the file the model just wrote is already on disk, so its text can leave the conversation.
@@ -364,6 +385,27 @@ mod tests {
         fit("sys", &[], &mut current, &mut Removed::default(), 8800, &count).unwrap();
         let whole: Vec<bool> = current.iter().skip(2).step_by(2).map(|m| !m.content.starts_with('[')).collect();
         assert_eq!(whole, [true, false, true, true, true, true]);
+    }
+
+    #[test]
+    fn instructions_stay_and_removed_steps_say_what_they_were() {
+        let skill = ToolCall::parse("skill", "load_extra", r#"{"name":"changelog"}"#);
+        let mut current = vec![Message::user("pedido atual"), Message::assistant("", std::slice::from_ref(&skill))];
+        current.push(Message::tool(&skill, "s".repeat(900)));
+        let edit = ToolCall::parse("edit", "edit_file", r#"{"old_text":"a","path":"app.py"}"#);
+        current.extend([Message::assistant("", std::slice::from_ref(&edit)), Message::tool(&edit, "Error: not found")]);
+        let mut removed = Removed::default();
+        for id in 0..30 {
+            current.extend(step(id, 100, 1000));
+            assert_paired(&fit("sys", &[], &mut current, &mut removed, 6000, &count).unwrap().messages);
+        }
+        assert!(current.iter().any(|m| m.content == "s".repeat(900)));
+        let mut current = vec![Message::user("x"), Message::assistant("", std::slice::from_ref(&edit))];
+        current.push(Message::tool(&edit, "Error: not found"));
+        current.extend(step(1, 1, 1));
+        let mut notes = Vec::new();
+        assert!(remove_oldest_step(&mut current, &mut notes));
+        assert_eq!(notes, ["edit_file app.py (failed)"]);
     }
 
     #[test]

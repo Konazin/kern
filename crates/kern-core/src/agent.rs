@@ -168,8 +168,9 @@ struct Circles {
 
 impl Circles {
     /// Returns whether this call repeats earlier ones without anything new.
-    fn repeated(&mut self, call: &ToolCall, done: &Done) -> bool {
-        if done.changed {
+    fn repeated(&mut self, call: &ToolCall, done: &Done, new_edit: bool) -> bool {
+        // An edit made before only undoes another one, and nothing is new after it.
+        if new_edit {
             *self = Self::default();
             return false;
         }
@@ -207,6 +208,8 @@ pub struct Agent {
     config: Config,
     history: Vec<Exchange>,
     removed: Removed,
+    /// Something left the conversation to make room for the latest reply.
+    shortened: bool,
     report: Report,
     /// How to check the project, as the conversation began. If it changed when a project appears, the model would have
     /// to read everything again.
@@ -221,6 +224,7 @@ impl Agent {
             config,
             history: Vec::new(),
             removed: Removed::default(),
+            shortened: false,
             report: Report::default(),
             check: None,
         }
@@ -295,6 +299,10 @@ impl Agent {
         let (mut acted, mut told_same, mut told_claim, mut must_act) = (false, false, false, false);
         loop {
             let mut turn = self.next_turn(&system, current, &schemas, thinking, must_act, cancel, listen)?;
+            // What left the conversation has to be read again, and that is not going in circles.
+            if std::mem::take(&mut self.shortened) {
+                circles.recent.clear();
+            }
             must_act = false;
             if turn.tool_calls.is_empty()
                 && let Some((text, calls)) = tool_calls_from_text(&turn.content)
@@ -397,12 +405,13 @@ impl Agent {
                 let mut done = self.run_tool(call, limit, cancel, listen);
                 unchecked |= done.changed;
                 // The same edit again only undoes another one.
-                if done.changed && edits.insert(format!("{} {:?}", call.name, call.arguments)) {
+                let new_edit = done.changed && edits.insert(format!("{} {:?}", call.name, call.arguments));
+                if new_edit {
                     idle = 0;
                 }
                 acted |= done.status == Status::Done && acts(&call.name);
                 refusals = if done.status == Status::Denied { refusals + 1 } else { 0 };
-                if circles.repeated(call, &done) {
+                if circles.repeated(call, &done, new_edit) {
                     done.text += WARNING;
                 }
                 current.push(Message::tool(call, done.text));
@@ -536,6 +545,7 @@ impl Agent {
         let fitted =
             budget::fit(system, &self.history, current, &mut self.removed, budget, &count).ok_or(Error::TooLarge)?;
         if let Some(before) = fitted.before {
+            self.shortened = true;
             listen(Event::Compacted { before, after: fitted.tokens });
         }
         let free = window.saturating_sub(fitted.tokens + MARGIN);
