@@ -2,6 +2,7 @@
 //! their names until it asks for one. What it asks for arrives as the result of a call, at the end of the
 //! conversation, and the model does not have to read everything again.
 
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,6 +19,8 @@ pub const LOAD: &str = "load_extra";
 pub const USE: &str = "use_extra";
 /// Letters of a description in the list, by how much room there is.
 const LENGTHS: [usize; 3] = [100, 50, 0];
+/// And for a skill, while there is room.
+const SKILL: usize = 200;
 const ANSWER: usize = 12_000;
 
 /// Something that adds abilities, for the interfaces to list.
@@ -166,9 +169,15 @@ impl Extras {
         let skills = |length| -> String {
             self.skills.iter().map(|skill| line(&skill.name, &skill.description, length)).collect()
         };
+        // A tool is found by its name. A skill is only used when its description says when, often in a second sentence.
+        let whole: String = self
+            .skills
+            .iter()
+            .map(|skill| format!("\n- {}: {}", skill.name, cut(skill.description.trim_end_matches('.'), SKILL)))
+            .collect();
         for length in LENGTHS {
             let tools = tools.iter().map(|tool| line(&self.label(tool), tool.description(), length));
-            let text = skills(length) + &tools.collect::<String>();
+            let text = whole.clone() + &tools.collect::<String>();
             if text.len() <= room {
                 return text;
             }
@@ -178,8 +187,8 @@ impl Extras {
             .into_iter()
             .map(|(server, count)| format!("\n- {server}: {count} tools, load it to see their names"))
             .collect();
-        for length in LENGTHS {
-            let text = skills(length) + &servers;
+        for text in iter::once(whole).chain(LENGTHS.into_iter().map(skills)) {
+            let text = text + &servers;
             if text.len() <= room {
                 return text;
             }
@@ -257,9 +266,13 @@ pub fn missing(label: &str, tool: &dyn ExternalTool, arguments: &Value) -> Optio
 /// The first sentence, up to a length.
 fn brief(text: &str, length: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line = line.split_once(". ").map_or(line.trim_end_matches('.'), |(first, _)| first);
+    cut(line.split_once(". ").map_or(line.trim_end_matches('.'), |(first, _)| first), length)
+}
+
+fn cut(text: &str, length: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= length {
-        return line.into();
+        return line;
     }
     if length == 0 {
         return String::new();
@@ -316,6 +329,23 @@ mod tests {
         let many = listed(&extras(&[("a", 400)]), 2500);
         assert!(many.ends_with("\n- a: 400 tools, load it to see their names"), "{many}");
         assert!(extras(&[("a", 400)]).load("a", false).unwrap().contains("- tool0: Does"));
+    }
+
+    #[test]
+    fn a_skill_keeps_when_to_use_it_beside_many_tools() {
+        let folder = tempfile::tempdir().unwrap();
+        let skill = folder.path().join("changelog");
+        std::fs::create_dir(&skill).unwrap();
+        let text =
+            "---\nname: changelog\ndescription: How to write an entry. Use it for any change in the changelog.\n---\nx";
+        std::fs::write(skill.join("SKILL.md"), text).unwrap();
+        let tools = (0..12).map(|n| Arc::new(Fake("server", format!("tool_{n}"))) as Arc<dyn ExternalTool>).collect();
+        let extras = Extras { skills: skills::find(&[folder.path().to_path_buf()]), tools, ..Extras::default() };
+        for room in [4000, 400, 200] {
+            let schema = extras.schemas(false, room)[0].to_string();
+            assert!(schema.contains("Use it for any change in the changelog"), "{room}: {schema}");
+        }
+        assert!(!extras.schemas(false, 60)[0].to_string().contains("How to write"));
     }
 
     #[test]

@@ -143,6 +143,8 @@ pub fn replace_once(original: &str, old: &str, new: &str) -> Result<String, Stri
     for (old, new) in &attempts {
         match original.matches(old.as_str()).count() {
             0 => {}
+            // The same insertion again, such as an import: what goes in already surrounds the place.
+            1 if new.contains(old.as_str()) && surrounds(original, old, new) => return Ok(original.into()),
             1 => return Ok(original.replacen(old.as_str(), new, 1)),
             count => {
                 return Err(format!(
@@ -154,20 +156,37 @@ pub fn replace_once(original: &str, old: &str, new: &str) -> Result<String, Stri
     if let Some(text) = replace_loosely(original, &attempts) {
         return Ok(text);
     }
-    // Without this hint a small model sends the same edit again and again.
-    if attempts.iter().any(|(_, new)| new.trim().len() > 10 && original.contains(new.as_str())) {
-        return Err("old_text was not found, but new_text is already in the file, so this edit was probably made \
-                    before. Go on to the next step"
-            .into());
-    }
     // Reading the whole file again rarely helps, since what comes back is what was misread before.
     let close = attempts.iter().rev().find_map(|(old, _)| closest(original, old));
+    // Without this hint a small model sends the same edit again and again. The new text may also be somewhere else, so
+    // it only counts when nothing else looks like the old one.
+    let done = attempts.iter().any(|(_, new)| {
+        let new = new.trim();
+        new.len() > 10 && original.contains(new) && close.is_none_or(|(_, text)| overlap(original, text, new))
+    });
+    if done {
+        return Err("old_text was not found, but new_text is already in the file, so this edit was probably made \
+                    before. If something else is still wrong, read the file"
+            .into());
+    }
     Err(match close {
         Some((line, text)) => format!(
             "old_text was not found. The closest text starts at line {line}. Copy it exactly as it is here:\n{text}"
         ),
         None => "old_text was not found. Read the file again and copy the exact text, including indentation".into(),
     })
+}
+
+/// Whether the only `old` of the file is already inside a `new`.
+fn surrounds(original: &str, old: &str, new: &str) -> bool {
+    let Some(at) = original.find(old) else { return false };
+    original.match_indices(new).any(|(start, _)| start <= at && at + old.len() <= start + new.len())
+}
+
+/// Whether `part`, a slice of `original`, shares some of its letters with a `new`.
+fn overlap(original: &str, part: &str, new: &str) -> bool {
+    let start = part.as_ptr() as usize - original.as_ptr() as usize;
+    original.match_indices(new).any(|(at, _)| at < start + part.len() && start < at + new.len())
 }
 
 /// Where each line with text starts and ends, without the spaces at its end.
@@ -368,6 +387,26 @@ mod tests {
         // Another name or number is another line, and one or two lines are too few to be sure.
         assert!(replace_once(file, &old.replace("lower", "upper").replace("-)", "-')"), "y").is_err());
         assert!(replace_once(file, "    return text.strip('-)", "y").is_err());
+    }
+
+    #[test]
+    fn an_insertion_is_made_once() {
+        let once = replace_once("import a\nx = 1\n", "import a\n", "import a\nimport b\n").unwrap();
+        assert_eq!(once, "import a\nimport b\nx = 1\n");
+        assert_eq!(replace_once(&once, "import a\n", "import a\nimport b\n").unwrap(), once);
+        // The same text in another place says nothing about this one.
+        let file = "def a():\n    x()\n    y()\n\ndef b():\n    z()\n";
+        assert!(replace_once(file, "    z()", "    x()\n    y()\n    z()").unwrap().ends_with("    y()\n    z()\n"));
+    }
+
+    #[test]
+    fn an_edit_only_counts_as_made_where_it_belongs() {
+        let file =
+            "def a(self):\n    return sum(self.items)\n\ndef b(self):\n    return self.itens[0] + self.items[1]\n";
+        let missed = |old| replace_once(file, old, "    return sum(self.items)").unwrap_err();
+        assert!(missed("    return self.items[0] + self.items[1]").contains("line 5"));
+        assert!(missed("    return max(self.items)").contains("already"));
+        assert!(missed("    while True: pass").contains("already"));
     }
 
     #[test]

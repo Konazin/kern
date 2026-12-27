@@ -119,7 +119,7 @@ fn a_skill_is_read_only_when_asked() {
     let mut tools = open(folder.path(), &Sources::default(), Access::Read);
     let schemas = tools.extra_schemas(ROOM);
     assert_eq!(schemas.len(), 1, "without outside tools there is nothing to call");
-    assert!(list(&tools).ends_with("\n- invoice: Makes invoices") && !list(&tools).contains("Step one"));
+    assert!(list(&tools).ends_with("\n- invoice: Makes invoices. Use for bills") && !list(&tools).contains("Step one"));
     assert_eq!(call(&mut tools, "load_extra", json!({"name": "invoice"})).text, "Step one");
     let wrong = call(&mut tools, "use_extra", json!({"name": "invoice", "arguments": {}}));
     assert!(wrong.text.contains("Read it with load_extra"), "{}", wrong.text);

@@ -12,6 +12,7 @@ use crate::workspace::Workspace;
 
 /// Lines shown for one edit.
 const SHOWN: usize = 6;
+const SEARCHED: usize = 60;
 /// More names than this gone at once is a file being rewritten, not something renamed.
 const NAMES: usize = 5;
 
@@ -39,13 +40,29 @@ pub fn after_edit(workspace: &Workspace, file: &Path, before: &str, after: &str)
         return None;
     }
     let pattern = format!(r"\b(?:{})\b", gone.join("|"));
-    let found = files::search(workspace, &pattern, ".", SHOWN).ok()?;
-    let lines: Vec<&str> = found.lines().filter(|line| !line.starts_with('[')).collect();
-    if lines.is_empty() || found == "No matches found." {
+    let found = files::search(workspace, &pattern, ".", SEARCHED).ok()?;
+    let name = workspace.relative(file);
+    // Each line is `file:number: text`.
+    let parts = |line: &str| line.splitn(3, ':').nth(2).map(str::to_string).unwrap_or_default();
+    let moved = found.lines().any(|line| defined(&parts(line)).iter().any(|name| gone.contains(name)));
+    let module = Regex::new(&format!(r"\b{}\b", regex::escape(file.file_stem()?.to_str()?))).ok()?;
+    let imports = |text: &str| ["import", "use ", "require", "include"].iter().any(|word| text.contains(word));
+    let here = |line: &str| line.starts_with(&format!("{name}:"));
+    let has_import = found.lines().any(|line| here(line) && imports(&parts(line)));
+    // After a move, who uses it from its new place is right.
+    let wrong = |line: &&str| {
+        let text = parts(line);
+        !moved || (imports(&text) && module.is_match(&text)) || (here(line) && !has_import)
+    };
+    let lines: Vec<&str> =
+        found.lines().filter(|line| line.contains(':') && !line.starts_with('[')).filter(wrong).collect();
+    if lines.is_empty() {
         return None;
     }
-    let name = workspace.relative(file);
-    Some(format!("{name} no longer defines {}. These lines still use it:\n{}", gone.join(", "), found))
+    let shown = lines.iter().take(SHOWN).copied().collect::<Vec<_>>().join("\n");
+    let more = if lines.len() > SHOWN { "\n[more lines exist]" } else { "" };
+    let still = if moved { "still look for it there" } else { "still use it" };
+    Some(format!("{name} no longer defines {}. These lines {still}:\n{shown}{more}", gone.join(", ")))
 }
 
 #[cfg(test)]
@@ -73,5 +90,25 @@ mod tests {
         assert!(text.contains("app.py:1") && text.contains("app.py:3") && !text.contains("Contabil"), "{text}");
         assert_eq!(told("class Outra:\n", "class Account:\n"), None);
         assert_eq!(told("class Conta:\n    a = 1\n", "class Conta:\n    a = 2\n"), None);
+    }
+
+    #[test]
+    fn a_moved_name_only_points_to_who_looks_in_the_old_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(folder.path()).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(workspace.root().join(name), text).unwrap();
+        let before = "def slug(text):\n    return text\n\nprint(slug('a'))\n";
+        let after = "from slugs import slug\n\nprint(slug('a'))\n";
+        write("slugs.py", "def slug(text):\n    return text\n");
+        write("shop.py", after);
+        write("other.py", "from slugs import slug\nslug('b')\n");
+        let told = |after| after_edit(&workspace, &workspace.root().join("shop.py"), before, after);
+        assert_eq!(told(after), None);
+        write("catalog.py", "from shop import slug\nslug('c')\n");
+        let text = told(after).unwrap();
+        assert!(text.contains("catalog.py:1") && !text.contains("slugs.py:") && !text.contains("shop.py:"), "{text}");
+        // Moved, and forgotten where it was.
+        write("shop.py", "print(slug('a'))\n");
+        assert!(told("print(slug('a'))\n").unwrap().contains("shop.py:1"));
     }
 }

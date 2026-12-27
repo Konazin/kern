@@ -169,9 +169,7 @@ fn a_call_cut_by_the_limit_is_explained_and_costs_less_thinking() {
 fn a_file_cut_by_the_limit_is_kept_and_continued() {
     let write = |content: &str, whole: bool| {
         let raw = json!({"path": "new.py", "content": content}).to_string();
-        // The keys come in alphabetical order, so the path is put first by hand.
-        let raw = format!("{{\"path\": \"new.py\", {}", &raw[1..raw.find(",\"path\"").unwrap()]);
-        let raw = if whole { raw + "}" } else { raw[..raw.len() - 1].to_string() };
+        let raw = if whole { raw } else { raw[..raw.len() - 2].to_string() };
         let finish_reason = if whole { "tool_calls" } else { "length" }.into();
         Ok(Turn { tool_calls: vec![ToolCall::parse("c", "write_file", &raw)], finish_reason, ..Turn::default() })
     };
@@ -488,4 +486,37 @@ fn the_prompt_only_changes_when_the_person_changes_it() {
     let system = |turn: usize| seen[turn][0].content.clone();
     assert_eq!(system(0), system(1));
     assert_eq!(system(2), format!("{}\n\nHow to talk to this user:\nBe direct.", system(0)));
+}
+
+#[test]
+fn undoing_and_redoing_an_edit_is_a_circle() {
+    let mut replies: Vec<Reply> =
+        (0..40).map(|n| if n % 2 == 0 { edit("n * 3", "n * 4") } else { edit("n * 4", "n * 3") }).collect();
+    replies.push(say("Não consegui."));
+    let mut run = Run::new(replies, 8192);
+    assert_eq!(run.ask("conserte").unwrap().stop, Stop::Repeating);
+    assert!(run.calls_left() > 25, "{}", run.calls_left());
+}
+
+#[test]
+fn reading_what_left_the_window_is_not_a_circle() {
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let mut replies: Vec<Reply> = (0..20).map(|n| call("read_file", json!({"path": names[n % 4]}))).collect();
+    replies.push(say("Li tudo."));
+    let mut run = Run::new(replies, 8192);
+    run.fix();
+    for name in names {
+        fs::write(run.root.join(name), format!("{name}\n").repeat(1000)).unwrap();
+    }
+    assert_eq!(run.ask("leia").unwrap().stop, Stop::Finished);
+}
+
+/// Another order makes the server read the call again, and shows the model a call that it did not write.
+#[test]
+fn a_call_goes_back_in_the_order_it_was_written() {
+    let mut run = Run::new(vec![edit("n * 3", "n * 2"), say("Pronto.")], 8192);
+    run.ask("conserte").unwrap();
+    let seen = run.script.seen.lock().unwrap();
+    let sent = &seen[1].iter().find_map(|message| message.tool_calls.first()).unwrap().function.arguments;
+    assert_eq!(sent, r#"{"path":"calc.py","old_text":"n * 3","new_text":"n * 2"}"#);
 }

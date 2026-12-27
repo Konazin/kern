@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use clap::ValueEnum;
-use kern_tools::{Approval, Approver, Decision, Workspace, command_words, is_project_code, is_safe};
+use kern_tools::{Approval, Approver, Decision, Workspace, checks, command_words, is_project_code, is_safe};
 
 use crate::language::Texts;
 
@@ -80,6 +80,19 @@ impl Approver for Rules {
         if !allowed {
             self.denied.lock().unwrap().push(request.clone());
         }
-        allowed.into()
+        match request {
+            // Without another way out, a small model only tries more commands.
+            Approval::Command { .. } if !allowed && self.commands == Commands::Auto => {
+                let check = checks(&self.workspace).first().map(|check| format!(", such as `{}`", check.command));
+                Decision::No {
+                    reason: Some(format!(
+                        "nobody is here to approve other commands. Use the tools, commands that only read the project, \
+                         or its tests{}",
+                        check.unwrap_or_default()
+                    )),
+                }
+            }
+            _ => allowed.into(),
+        }
     }
 }
