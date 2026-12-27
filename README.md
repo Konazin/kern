@@ -125,7 +125,7 @@ Arraste o mouse para selecionar: o texto vai para a área de transferência quan
 
 Uma mensagem que começa com `!` roda o comando no seu terminal, sem passar pelo modelo e fora da sandbox: `!git log`. A saída aparece na conversa e vai junto no próximo pedido. Vários rodam ao mesmo tempo, então um servidor pode ficar aberto (`!npm run dev`); `Esc` para o último, e fechar o Kern para todos. Também funciona com uma pergunta do Kern aberta.
 
-`/personalidade` escolhe o jeito do modelo falar (padrão, direto, colega ou professor) e quanto você sabe de programação, e aceita um texto seu, de até 600 letras. Só o que você escolher entra no prompt, no fim dele, em umas 20 a 60 palavras mais o seu texto. Vale para todas as abas, a partir do próximo pedido.
+`/personalidade` escolhe o jeito do modelo falar (padrão, direto, colega ou professor) e quanto você sabe de programação, e aceita um texto seu, de até 600 letras. Só o que você escolher entra no prompt, no fim dele, em umas 40 a 80 palavras mais o seu texto. Seja qual for o jeito, ele continua avisando o que falhou, o que não testou e o que é arriscado. Vale para todas as abas, a partir do próximo pedido.
 
 `/pensar` escolhe quanto o modelo pensa antes de agir: desligado, pouco, médio ou muito. O Kern lê do próprio modelo se ele aceita isso. O pensamento volta para o modelo enquanto ele faz a mesma tarefa e sai do contexto quando falta espaço.
 

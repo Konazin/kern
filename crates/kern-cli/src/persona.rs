@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 const FILE: &str = "persona";
 /// It is read again with each request, and the window may be small.
 pub const LONGEST: usize = 600;
+/// Goes last, so that asking for short answers, or for no warnings, does not hide a problem.
+const HONEST: &str = "Whatever the style, always say what failed, what you did not test and what is risky.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,7 +94,10 @@ impl Persona {
         let words = (!words.is_empty()).then(|| format!("In the user's words: {words}"));
         let rules = [self.voice.rule().map(String::from), self.knows.rule().map(String::from), words];
         let rules: Vec<String> = rules.into_iter().flatten().collect();
-        if rules.is_empty() { String::new() } else { format!("How to talk to this user:\n{}", rules.join("\n")) }
+        if rules.is_empty() {
+            return String::new();
+        }
+        format!("How to talk to this user:\n{}\n{HONEST}", rules.join("\n"))
     }
 }
 
@@ -108,6 +113,9 @@ mod tests {
         persona.save(data.path()).unwrap();
         assert_eq!(Persona::load(data.path()), persona);
         let prompt = persona.prompt();
-        assert!(prompt.contains("Be direct") && prompt.ends_with("words: uso \"Vue\"\n e Java"), "{prompt}");
+        assert!(
+            prompt.contains("Be direct") && prompt.ends_with(&format!("words: uso \"Vue\"\n e Java\n{HONEST}")),
+            "{prompt}"
+        );
     }
 }

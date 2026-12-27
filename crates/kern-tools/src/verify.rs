@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::command::parse;
 use crate::process::find_program;
 use crate::workspace::Workspace;
 
@@ -86,15 +87,14 @@ fn check_in(root: &Path, folder: &Path) -> Option<Check> {
     let at = root.join(folder);
     let exists = |name: &str| at.join(name).is_file();
     let text = |name: &str| fs::read_to_string(at.join(name)).unwrap_or_default();
-    // Spaces would need quotes, which are not worth it for a name that is so rare.
     let place = folder.to_str()?.replace('\\', "/");
-    if place.contains(char::is_whitespace) {
+    if place.contains(['\'', '"']) {
         return None;
     }
     // How to point each program to the folder, or nothing in the root.
     let point = |flag: &str, file: &str| match place.is_empty() {
         true => String::new(),
-        false => format!(" {flag}{place}{file}"),
+        false => format!(" {flag}{}", quoted(format!("{place}{file}"))),
     };
     let check = if exists("Cargo.toml") {
         Check::new(format!("cargo test -q{}", point("--manifest-path ", "/Cargo.toml")), false)
@@ -133,13 +133,23 @@ fn check_in(root: &Path, folder: &Path) -> Option<Check> {
         || text("tox.ini").contains("[pytest")
     {
         Check::new(format!("python -m pytest -q -x{}", point("", "")), false)
-    } else if has_python_tests(&at.join("tests")) {
-        let tests = if place.is_empty() { "tests".into() } else { format!("{place}/tests -t {place}") };
+    } else if has_python_tests(&at.join("tests")) && (place.is_empty() || exists("tests/__init__.py")) {
+        // From another folder, unittest only finds tests that are a package. Without this it fails before running any.
+        let tests = if place.is_empty() {
+            "tests".into()
+        } else {
+            format!("{} -t {}", quoted(format!("{place}/tests")), quoted(place))
+        };
         Check::new(format!("python -m unittest discover -s {tests}"), false)
     } else {
         return None;
     };
-    find_program(check.command.split(' ').next()?, root).map(|_| check)
+    find_program(parse(&check.command).ok()?.first()?, root).map(|_| check)
+}
+
+/// Single quotes, because the model writes the command inside JSON, where double ones need escaping.
+fn quoted(path: String) -> String {
+    if path.contains(char::is_whitespace) { format!("'{path}'") } else { path }
 }
 
 /// The program of the system, or else the copy that the project brings.
@@ -148,7 +158,7 @@ fn wrapped(at: &Path, place: &str, program: &str, copy: &str) -> String {
     match (own, place.is_empty()) {
         (false, _) => program.into(),
         (true, true) => format!("./{copy}"),
-        (true, false) => format!("{place}/{copy}"),
+        (true, false) => quoted(format!("{place}/{copy}")),
     }
 }
 
@@ -250,6 +260,27 @@ mod tests {
             (all, changed),
             (vec!["cargo test -q".into()], vec!["cargo test -q".into(), "npm --prefix web test --silent".to_string()])
         );
+    }
+
+    #[test]
+    fn a_folder_with_spaces_is_quoted() {
+        let program = |name: &str| find_program(name, Path::new(".")).is_some();
+        if program("cargo") {
+            let files = [("my app/Cargo.toml", ""), ("it's/Cargo.toml", "")];
+            let (all, changed) = found(&files, &["my app/src/lib.rs", "it's/src/lib.rs"]);
+            assert_eq!(all, ["cargo test -q --manifest-path 'my app/Cargo.toml'"]);
+            assert_eq!(changed, all);
+            assert_eq!(parse(&all[0]).unwrap().last().unwrap(), "my app/Cargo.toml");
+        }
+        if program("python") {
+            let tests = [("my app/tests/test_a.py", ""), ("my app/tests/__init__.py", "")];
+            assert_eq!(found(&tests[..1], &[]).0, Vec::<String>::new());
+            assert_eq!(found(&tests, &[]).0, ["python -m unittest discover -s 'my app/tests' -t 'my app'"]);
+        }
+        if cfg!(unix) && !program("mvn") {
+            // It is not marked as a program, so only its name is looked at.
+            assert_eq!(wrapped(Path::new("."), "my app", "mvn", "Cargo.toml"), "'my app/Cargo.toml'");
+        }
     }
 
     #[test]
