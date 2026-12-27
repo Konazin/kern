@@ -115,7 +115,7 @@ kern run --write --commands auto -m "conserta o teste que está falhando"
 kern undo                                      # desfaz o último pedido
 ```
 
-Sem `--write`, nada muda no projeto. `--commands auto` aprova só comandos que leem o projeto ou rodam os testes dele. `--allow-command` e `--allow-tool` aprovam um comando ou uma ferramenta de MCP pelo nome. `kern run --help` lista o resto, e `--json` troca a saída por um objeto para scripts.
+Sem `--write`, nada muda no projeto. `--commands auto` aprova só comandos que leem o projeto ou rodam os testes dele; com `--write` e a sandbox, também o código do projeto e `python -c`. `--allow-command` e `--allow-tool` aprovam um comando ou uma ferramenta de MCP pelo nome. `kern run --help` lista o resto, e `--json` troca a saída por um objeto para scripts.
 
 Na interface, `/` mostra os comandos, `Ctrl+R` abre outro projeto numa aba e `/reabrir` traz de volta as abas da última vez, cada uma com a sua conversa.
 

@@ -120,6 +120,9 @@ pub fn snapshot(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// A longer passage is better read again than repeated in an error.
+const CLOSE_LINES: usize = 20;
+
 /// New text of a file after replacing one exact passage.
 pub fn replace_once(original: &str, old: &str, new: &str) -> Result<String, String> {
     if old.is_empty() {
@@ -148,13 +151,93 @@ pub fn replace_once(original: &str, old: &str, new: &str) -> Result<String, Stri
             }
         }
     }
+    if let Some(text) = replace_loosely(original, &attempts) {
+        return Ok(text);
+    }
     // Without this hint a small model sends the same edit again and again.
     if attempts.iter().any(|(_, new)| new.trim().len() > 10 && original.contains(new.as_str())) {
         return Err("old_text was not found, but new_text is already in the file, so this edit was probably made \
                     before. Go on to the next step"
             .into());
     }
-    Err("old_text was not found. Read the file again and copy the exact text, including indentation".into())
+    // Reading the whole file again rarely helps, since what comes back is what was misread before.
+    let close = attempts.iter().rev().find_map(|(old, _)| closest(original, old));
+    Err(match close {
+        Some((line, text)) => format!(
+            "old_text was not found. The closest text starts at line {line}. Copy it exactly as it is here:\n{text}"
+        ),
+        None => "old_text was not found. Read the file again and copy the exact text, including indentation".into(),
+    })
+}
+
+/// Where each line with text starts and ends, without the spaces at its end.
+fn full_lines(text: &str) -> Vec<(usize, &str)> {
+    let mut start = 0;
+    let lines = text.split_inclusive('\n').map(|line| {
+        start += line.len();
+        (start - line.len(), line.trim_end())
+    });
+    lines.filter(|(_, line)| !line.is_empty()).collect()
+}
+
+/// The same edit when `old` got wrong only the empty lines, the spaces at the end of a line, or a few letters of one
+/// line. Small models drop a quote while copying, and then drop it again in every attempt. Indentation still counts.
+fn replace_loosely(original: &str, attempts: &[(String, String)]) -> Option<String> {
+    let lines = full_lines(original);
+    let only = |old: &[&str], alike: &dyn Fn(&str, &str) -> bool, wrong: usize| {
+        let fits = |at: &&[(usize, &str)]| {
+            let mut different = at.iter().zip(old).filter(|((_, line), old)| line != *old);
+            different.by_ref().take(wrong).all(|((_, line), old)| alike(line, old)) && different.next().is_none()
+        };
+        let mut places = lines.windows(old.len()).filter(fits);
+        places.next().filter(|_| places.next().is_none()).map(<[_]>::to_vec)
+    };
+    attempts.iter().find_map(|(old, new)| {
+        let old: Vec<&str> = full_lines(old).into_iter().map(|(_, line)| line).collect();
+        if old.is_empty() {
+            return None;
+        }
+        let place = only(&old, &|_, _| false, 0).or_else(|| {
+            // With fewer lines around it, a similar line could be another one.
+            (old.len() >= 3).then(|| only(&old, &nearly_same, 1)).flatten()
+        })?;
+        let mut new = new.trim_end().to_string();
+        // A line that was only copied to say where the edit goes keeps what the file has.
+        for ((_, line), old) in place.iter().zip(&old).filter(|((_, line), old)| line != *old) {
+            let copied = |text: &str| if text.trim_end() == *old { line.to_string() } else { text.to_string() };
+            new = new.split('\n').map(copied).collect::<Vec<_>>().join("\n");
+        }
+        let (end, last) = place[place.len() - 1];
+        Some(format!("{}{new}{}", &original[..place[0].0], &original[end + last.len()..]))
+    })
+}
+
+/// True when only a few punctuation marks are different. Another number or name may be another line, or an old version.
+fn nearly_same(a: &str, b: &str) -> bool {
+    let words = |text: &str| text.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect::<String>();
+    let marks = |text: &str| text.chars().filter(|c| !c.is_alphanumeric() && !c.is_whitespace()).count();
+    let indent = |text: &str| text.len() - text.trim_start().len();
+    words(a).len() >= 5 && words(a) == words(b) && indent(a) == indent(b) && marks(a).abs_diff(marks(b)) <= 2
+}
+
+/// The part of the file most like `old`, with the number of its first line.
+fn closest<'a>(original: &'a str, old: &str) -> Option<(usize, &'a str)> {
+    let lines = full_lines(original);
+    let old: Vec<&str> = old.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    // Comparing every line of a huge file would take seconds.
+    if old.is_empty() || old.len() > CLOSE_LINES || lines.len() * old.len() > 20_000 {
+        return None;
+    }
+    let score = |at: &[(usize, &str)]| -> f32 {
+        at.iter().zip(&old).map(|((_, line), old)| TextDiff::from_chars(line.trim(), *old).ratio()).sum()
+    };
+    let size = old.len().min(lines.len());
+    let best = lines.windows(size.max(1)).map(|at| (score(at), at)).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    if best.0 < old.len() as f32 * 0.7 {
+        return None;
+    }
+    let (start, (end, last)) = (best.1[0].0, best.1[size - 1]);
+    Some((original[..start].lines().count() + 1, &original[start..end + last.len()]))
 }
 
 fn without_line_numbers(text: &str) -> Option<String> {
@@ -263,6 +346,36 @@ mod tests {
         assert!(replace_once("a", "z", "c").unwrap_err().contains("not found"));
         assert!(replace_once("a", "", "c").is_err());
         assert!(replace_once("    return n * 2\n", "return n * 3", "return n * 2").unwrap_err().contains("already"));
+    }
+
+    #[test]
+    fn edits_forgive_empty_lines_and_spaces_at_the_end() {
+        let file = "import re\n\n\ndef a():  \n    return 1\n\n\ndef b():\n    return a()\n";
+        let edited = replace_once(file, "import re\n\ndef a():\n    return 1\n", "from x import a\n").unwrap();
+        assert_eq!(edited, "from x import a\n\n\ndef b():\n    return a()\n");
+        // Two places, or another indentation, are not the same passage.
+        assert!(replace_once("a \n\nb\n\na \n\nb\n", "a\nb", "c").is_err());
+        assert!(replace_once(file, "def b():\n\n  return a()", "c").is_err());
+    }
+
+    #[test]
+    fn edits_forgive_a_dropped_quote() {
+        let file = "import re\n\n\ndef slug(text):\n    text = text.lower()\n    return text.strip('-')\n\n\nx = 1\n";
+        let old = "def slug(text):\n    text = text.lower()\n    return text.strip('-)";
+        assert_eq!(replace_once(file, old, "y = 2").unwrap(), "import re\n\n\ny = 2\n\n\nx = 1\n");
+        let kept = "def slug(text):\n    return text.strip('-)";
+        assert!(replace_once(file, old, kept).unwrap().contains("def slug(text):\n    return text.strip('-')\n"));
+        // Another name or number is another line, and one or two lines are too few to be sure.
+        assert!(replace_once(file, &old.replace("lower", "upper").replace("-)", "-')"), "y").is_err());
+        assert!(replace_once(file, "    return text.strip('-)", "y").is_err());
+    }
+
+    #[test]
+    fn a_missed_edit_shows_what_is_there() {
+        let file = "x = 1\n\ndef slug(text):\n    text = re.sub(r'[^a-z]+', '-', text)\n    return text\n";
+        let error = replace_once(file, "def slug(text):\n    text = re.sub(r'[^a-z]', '-', text)\n", "").unwrap_err();
+        assert!(error.contains("line 3") && error.ends_with("    text = re.sub(r'[^a-z]+', '-', text)"), "{error}");
+        assert!(!replace_once(file, "class Other:\n    pass", "").unwrap_err().contains("closest"));
     }
 
     #[test]

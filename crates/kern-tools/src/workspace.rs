@@ -59,13 +59,13 @@ impl Workspace {
     }
 
     pub fn existing(&self, value: &str) -> Result<PathBuf, String> {
-        let path = self.resolve(value)?;
+        let path = self.resolve(real_path(value))?;
         if path.exists() { Ok(path) } else { Err(format!("'{value}' does not exist")) }
     }
 
     /// Like [`resolve`](Self::resolve), but refuses git's own files: a changed hook or config runs code later.
     pub fn writable(&self, value: &str) -> Result<PathBuf, String> {
-        let path = self.resolve(value)?;
+        let path = self.resolve(real_path(value))?;
         if path == self.root || path.is_dir() {
             return Err(format!("'{value}' is a folder"));
         }
@@ -99,6 +99,20 @@ impl Workspace {
     }
 }
 
+/// Small models put files in the folder of the exercises they learned from, such as `/testbed/a.py`, and keep doing it
+/// after being told. When this computer has no such folder, it can only mean the project.
+pub fn real_path(value: &str) -> &str {
+    let Some((folder, rest)) = value.strip_prefix('/').map(|path| path.split_once('/').unwrap_or((path, ""))) else {
+        return value;
+    };
+    match folder {
+        "" | "." | ".." => value,
+        _ if Path::new("/").join(folder).symlink_metadata().is_ok() => value,
+        _ if rest.is_empty() => ".",
+        _ => rest.trim_start_matches('/'),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +134,21 @@ mod tests {
         for bad in [".git/hooks/pre-commit", ".GIT/config", "src", "."] {
             assert!(workspace.writable(bad).is_err(), "{bad}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_does_not_exist_means_the_project() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::write(base.path().join("a.py"), "").unwrap();
+        let workspace = Workspace::new(base.path()).unwrap();
+        assert_eq!(workspace.existing("/testbed/a.py").unwrap(), workspace.root().join("a.py"));
+        assert_eq!(workspace.existing("/testbed").unwrap(), workspace.root());
+        assert_eq!(workspace.writable("/testbed/new.py").unwrap(), workspace.root().join("new.py"));
+        for bad in ["/etc/passwd", "/testbed/../../etc/passwd", "/testbed/.git/config", "/", "/../etc/passwd", "/tmp"] {
+            assert!(workspace.writable(bad).is_err(), "{bad}");
+        }
+        assert!(workspace.existing("/testbed//etc/passwd").is_err());
     }
 
     #[cfg(unix)]

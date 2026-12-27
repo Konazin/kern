@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -36,7 +37,8 @@ pub struct Options {
     /// Limits edits to this file (can be repeated)
     #[arg(long, value_name = "FILE", requires = "write")]
     only: Vec<String>,
-    /// Commands approved without asking; `auto` means those that only read the project or run its tests
+    /// Commands approved without asking; `auto` means those that only read the project or run its tests.
+    /// With --write and the sandbox, also code of the project and `python -c`
     #[arg(long, value_enum, default_value_t, value_name = "WHICH")]
     commands: Commands,
     /// Approves exactly this command (can be repeated)
@@ -73,6 +75,8 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
         settings.prompt = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
 
+    let sandbox = config.sandbox(&data)?;
+    let internet = config.internet(&data);
     let rules = Arc::new(Rules {
         workspace,
         write: options.write,
@@ -81,13 +85,14 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
         allowed: options.allow_command.clone(),
         tools: options.allow_tool.clone(),
         commit: options.allow_commit,
+        held: sandbox.is_some() && !internet.load(Ordering::Relaxed),
         denied: Mutex::default(),
     });
     let access = if options.write { Access::Full } else { Access::Read };
     let mut tools = Toolbox::new(project, &data, access, rules.clone()).map_err(|error| error.to_string())?;
     tools.set_extras(Catalog::new(config, &data, Vec::new()).open(tools.workspace().root()));
-    tools.set_sandbox(config.sandbox(&data)?);
-    tools.set_internet(config.internet(&data));
+    tools.set_sandbox(sandbox);
+    tools.set_internet(internet);
     if options.no_verify {
         tools.stop_checking();
     }

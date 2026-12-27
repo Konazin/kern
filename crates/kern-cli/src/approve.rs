@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use clap::ValueEnum;
-use kern_tools::{Approval, Approver, Decision, Workspace, command_words, is_safe};
+use kern_tools::{Approval, Approver, Decision, Workspace, command_words, is_project_code, is_safe};
 
 use crate::language::Texts;
 
@@ -25,6 +25,8 @@ pub struct Rules {
     /// From outside Kern.
     pub tools: Vec<String>,
     pub commit: bool,
+    /// Commands run in the sandbox and without internet.
+    pub held: bool,
     pub denied: Mutex<Vec<Approval>>,
 }
 
@@ -37,7 +39,9 @@ impl Rules {
 
     fn command(&self, command: &str) -> bool {
         let Ok(argv) = command_words(command) else { return false };
-        self.listed(command) || (self.commands == Commands::Auto && is_safe(&argv, &self.workspace))
+        // Whoever may change any file may also write a test, and that runs.
+        let code = || self.held && self.write && self.only.is_empty() && is_project_code(&argv, &self.workspace);
+        self.listed(command) || (self.commands == Commands::Auto && (is_safe(&argv, &self.workspace) || code()))
     }
 }
 
