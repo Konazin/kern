@@ -78,7 +78,10 @@ jobs:
       - name: model
         run: |
           mkdir -p ../llama && cd ../llama
-          gh release download --repo ggml-org/llama.cpp --pattern '*bin-${{ matrix.llama }}'
+          # A versão mais nova pode ainda estar sem os arquivos deste sistema.
+          url=$(gh api 'repos/ggml-org/llama.cpp/releases?per_page=30' --jq '[.[].assets[] | select(.name | endswith("bin-${{ matrix.llama }}"))][0].browser_download_url')
+          echo "$url"
+          curl -fsSLO "$url"
           case '${{ matrix.llama }}' in *.zip) 7z x *.zip > /dev/null ;; *) tar xzf *.tar.gz ;; esac
           curl -fsSL "$MODEL" -o model.gguf
           server=$(find . -name 'llama-server${{ matrix.exe }}' | head -1)
