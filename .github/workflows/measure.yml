@@ -1,0 +1,60 @@
+# Mede o Kern com um modelo de verdade, sem o computador de ninguém: um ramo measure/* começa a medição.
+name: Measure
+
+on:
+  push:
+    branches: ['measure/**']
+
+permissions:
+  contents: read
+
+env:
+  REPO: https://huggingface.co/unsloth
+
+jobs:
+  tasks:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [old, new, cool]
+        cases:
+          - { names: two_bugs_two_modules root_cause_dependency, first: 0, reps: 3 }
+          - { names: two_bugs_two_modules root_cause_dependency, first: 1, reps: 3 }
+          - { names: rename_class_5_files extract_function_module, first: 0, reps: 3 }
+          - { names: edit_inside_long_file feature_with_test run_tests_then_fix, first: 0, reps: 3 }
+          - { names: cross_file_question git_status_question git_commit_one_file git_find_change, first: 0, reps: 3 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - if: matrix.variant == 'old'
+        run: git checkout -q 86ec8a6 -- crates Cargo.toml Cargo.lock
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - run: &model |
+          mkdir -p ../llama && cd ../llama
+          url=$(gh api 'repos/ggml-org/llama.cpp/releases?per_page=30' --jq '[.[].assets[] | select(.name | endswith("bin-ubuntu-x64.tar.gz"))][0].browser_download_url')
+          curl -fsSL "$url" | tar xz
+          curl -fsSL "$REPO/Qwen3.5-${SIZE:-4B}-GGUF/resolve/main/Qwen3.5-${SIZE:-4B}-Q4_K_M.gguf" -o model.gguf
+          nohup $(find . -name llama-server | head -1) -m model.gguf --port 8090 -c 8192 -np 1 --jinja $EXTRA > server.log 2>&1 &
+          for _ in $(seq 90); do curl -fs localhost:8090/health && break; sleep 1; done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXTRA: ${{ matrix.variant == 'cool' && '--temp 0.3' || '' }}
+      - run: python3 .github/measure.py target/release/kern result ${{ matrix.cases.reps }} ${{ matrix.cases.names }}
+        env: { FIRST: '${{ matrix.cases.first }}' }
+      - if: always()
+        run: cat result.jsonl; tail -c 300000 result.log
+
+  question:
+    strategy:
+      matrix: { size: [2B, 4B] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: { SIZE: '${{ matrix.size }}' }
+    steps:
+      - uses: actions/checkout@v7
+      - run: *model
+        env: { GH_TOKEN: '${{ github.token }}' }
+      - run: python3 .github/tested_question.py http://127.0.0.1:8090
