@@ -528,6 +528,31 @@ fn reading_what_left_the_window_is_not_a_circle() {
     assert_eq!(run.ask("leia").unwrap().stop, Stop::Finished);
 }
 
+#[test]
+fn reading_the_same_forever_is_a_circle_even_with_a_full_window() {
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let mut replies: Vec<Reply> = (0..60).map(|n| call("read_file", json!({"path": names[n % 4]}))).collect();
+    replies.push(say("Li tudo."));
+    let mut run = Run::new(replies, 8192);
+    run.fix();
+    for name in names {
+        fs::write(run.root.join(name), format!("{name}\n").repeat(1000)).unwrap();
+    }
+    assert_eq!(run.ask("leia").unwrap().stop, Stop::Repeating);
+    assert!(run.calls_left() > 30, "{}", run.calls_left());
+}
+
+/// Different edits can still go around the same contents.
+#[test]
+fn coming_back_to_an_earlier_content_is_not_progress() {
+    let back_and_forth = [("n * 3", "n * 4"), ("* 4", "* 3"), ("return n * 3", "return n * 4"), ("n * 4", "n * 3")];
+    let mut replies: Vec<Reply> = (0..40).map(|n| edit(back_and_forth[n % 4].0, back_and_forth[n % 4].1)).collect();
+    replies.push(say("Não consegui."));
+    let mut run = Run::new(replies, 8192);
+    assert_eq!(run.ask("conserte").unwrap().stop, Stop::Repeating);
+    assert!(run.calls_left() > 25, "{}", run.calls_left());
+}
+
 /// Another order makes the server read the call again, and shows the model a call that it did not write.
 #[test]
 fn a_call_goes_back_in_the_order_it_was_written() {

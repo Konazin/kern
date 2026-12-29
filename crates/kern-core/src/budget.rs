@@ -212,13 +212,18 @@ fn remove_oldest_step(current: &mut Vec<Message>, removed: &mut Vec<String>) -> 
     let step: Vec<Message> = current.drain(oldest..end).collect();
     for call in step.iter().flat_map(|message| &message.tool_calls) {
         let result = step.iter().find(|m| m.tool_call_id.as_deref() == Some(&call.id));
-        let failed = result.is_some_and(|m| m.content.starts_with("Error:"));
-        removed.push(format!(
-            "{} {}{}",
-            call.function.name,
-            subject(&call.function.arguments),
-            if failed { " (failed)" } else { "" }
-        ));
+        let result = result.map_or("", |m| m.content.as_str());
+        let code = |text: &str| {
+            text.split("exit code ").nth(1).and_then(|rest| rest.split_whitespace().next()).map(String::from)
+        };
+        let ending = match call.function.name.as_str() {
+            _ if result.starts_with("Error:") => " (failed)".into(),
+            "run_command" => {
+                code(result).filter(|code| code != "0").map_or(String::new(), |code| format!(" (exit code {code})"))
+            }
+            _ => String::new(),
+        };
+        removed.push(format!("{} {}{ending}", call.function.name, subject(&call.function.arguments)));
     }
     let excess = removed.len().saturating_sub(12);
     removed.drain(..excess);
@@ -229,7 +234,26 @@ fn remove_oldest_step(current: &mut Vec<Message>, removed: &mut Vec<String>) -> 
 fn subject(arguments: &str) -> String {
     let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
     let main = ["path", "command", "pattern", "name", "action"].iter().find_map(|key| arguments[*key].as_str());
-    one_line(main.map_or_else(|| arguments.to_string(), str::to_string).as_str(), 60)
+    let main = one_line(main.map_or_else(|| arguments.to_string(), str::to_string).as_str(), 60);
+    // Without what it tried, the model tries the same edit again.
+    match (arguments["old_text"].as_str(), arguments["new_text"].as_str()) {
+        (Some(old), Some(new)) => {
+            let (old, new) = different(old, new);
+            format!("{main}: `{}` to `{}`", one_line(old, 60), one_line(new, 60))
+        }
+        _ => main,
+    }
+}
+
+/// What an edit really changes, from the first different line to the last.
+fn different<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str) {
+    let same = |a: &mut dyn Iterator<Item = &'a str>, b: &mut dyn Iterator<Item = &'a str>| {
+        a.zip(b).take_while(|(a, b)| a == b).map(|(a, _)| a.len()).sum::<usize>()
+    };
+    let start = same(&mut old.split_inclusive('\n'), &mut new.split_inclusive('\n'));
+    let (old, new) = (&old[start..], &new[start..]);
+    let end = same(&mut old.split_inclusive('\n').rev(), &mut new.split_inclusive('\n').rev());
+    (&old[..old.len() - end], &new[..new.len() - end])
 }
 
 /// Last resort: the file the model just wrote is already on disk, so its text can leave the conversation.
@@ -406,6 +430,9 @@ mod tests {
         let mut notes = Vec::new();
         assert!(remove_oldest_step(&mut current, &mut notes));
         assert_eq!(notes, ["edit_file app.py (failed)"]);
+        let edit = r#"{"old_text":"def f():\n    return 1\n","new_text":"def f():\n    return 2\n","path":"app.py"}"#;
+        assert_eq!(subject(edit), "app.py: `return 1` to `return 2`");
+        assert_eq!(subject(r#"{"old_text":"a","new_text":"a\nb","path":"app.py"}"#), "app.py: `a` to `a b`");
     }
 
     #[test]

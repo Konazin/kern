@@ -1,10 +1,12 @@
 //! One request at a time: ask the model, run the tools it calls, check the result, answer.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::fmt;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
+use std::{fmt, fs};
 
 use kern_llm::{
     Backend, Cancel, Dial, Fields, Message, Piece, Request, Role, Thinking, ToolCall, Turn, estimate_tokens,
@@ -21,6 +23,9 @@ use crate::{DEFAULT_PROMPT, Event, Exchange, prompt};
 const REPEAT_LIMIT: usize = 3;
 /// Calls remembered to notice that. Older results may have left the window, so reading them again is fair.
 const RECENT_CALLS: usize = 8;
+/// The same, counting everything since the last new edit. With a full window a model forgets that it already looked, and
+/// would go on until the limit of steps.
+const EVER_LIMIT: usize = 6;
 /// Warnings about it before giving up.
 const WARNINGS: usize = 2;
 const WARNING: &str = "\n\n[You already made this exact call and got this same result. Do not make it again. \
@@ -168,6 +173,7 @@ type Listener<'a> = &'a mut dyn FnMut(Event);
 #[derive(Default)]
 struct Circles {
     recent: VecDeque<(String, String)>,
+    ever: HashMap<(String, String), usize>,
     warnings: usize,
 }
 
@@ -183,6 +189,9 @@ impl Circles {
         static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+\.\d+ ?m?s").unwrap());
         let step = (format!("{} {:?}", call.name, call.arguments), TIME.replace_all(&done.text, "").into_owned());
         let repeated = self.recent.iter().filter(|old| **old == step).count() + 1 >= REPEAT_LIMIT;
+        let ever = self.ever.entry(step.clone()).or_default();
+        *ever += 1;
+        let repeated = repeated || *ever >= EVER_LIMIT;
         self.recent.push_back(step);
         if self.recent.len() > RECENT_CALLS {
             self.recent.pop_front();
@@ -204,7 +213,8 @@ struct Done {
     /// For the model.
     text: String,
     status: Status,
-    changed: bool,
+    /// The file that is different now.
+    changed: Option<String>,
 }
 
 pub struct Agent {
@@ -300,12 +310,13 @@ impl Agent {
         let mut thinking = self.config.thinking.get();
         let (mut empty, mut unchecked, mut refusals, mut circles) = (0, false, 0, Circles::default());
         let mut told_unfinished = false;
-        let (mut idle, mut edits) = (0, HashSet::new());
+        // Every content that the files already had: going back to one of them is not progress.
+        let (mut idle, mut contents) = (0, HashSet::new());
         let (mut acted, mut told_same, mut told_claim, mut must_act) = (false, false, false, false);
         let (mut ran, mut told_untested) = (false, false);
         loop {
             let mut turn = self.next_turn(&system, current, &schemas, thinking, must_act, cancel, listen)?;
-            // What left the conversation has to be read again, and that is not going in circles.
+            // What left the conversation has to be read again, and once or twice that is not going in circles.
             if std::mem::take(&mut self.shortened) {
                 circles.recent.clear();
             }
@@ -420,10 +431,14 @@ impl Agent {
                     return Err(Error::Cancelled);
                 }
                 let limit = (cut && call.arguments.is_err()).then_some(turn.usage.completion);
+                if acts(&call.name)
+                    && let Some(file) = call.text("path")
+                {
+                    contents.insert(self.content(&file));
+                }
                 let mut done = self.run_tool(call, limit, cancel, listen);
-                unchecked |= done.changed;
-                // The same edit again only undoes another one.
-                let new_edit = done.changed && edits.insert(format!("{} {:?}", call.name, call.arguments));
+                unchecked |= done.changed.is_some();
+                let new_edit = done.changed.as_ref().is_some_and(|file| contents.insert(self.content(file)));
                 if new_edit {
                     idle = 0;
                 }
@@ -649,11 +664,10 @@ impl Agent {
             Status::Denied => stats.tool_denied += 1,
             Status::Failed => stats.tool_errors += 1,
         }
-        let changed = result.changed.is_some();
-        if let Some(file) = result.changed
-            && !self.report.files_changed.contains(&file)
+        if let Some(file) = &result.changed
+            && !self.report.files_changed.contains(file)
         {
-            self.report.files_changed.push(file);
+            self.report.files_changed.push(file.clone());
         }
         listen(Event::ToolFinished {
             name: call.name.clone(),
@@ -662,7 +676,15 @@ impl Agent {
             summary: result.summary,
             seconds: started.elapsed().as_secs_f64(),
         });
-        Done { text: result.text, status: result.status, changed }
+        Done { text: result.text, status: result.status, changed: result.changed }
+    }
+
+    /// A number that stands for what the file has now.
+    fn content(&self, file: &str) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let path = self.tools.workspace().root().join(file);
+        (path.components().collect::<PathBuf>(), fs::read(&path).ok()).hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Runs the project's tests and returns what to tell the model when they fail.
