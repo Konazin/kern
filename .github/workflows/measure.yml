@@ -18,13 +18,12 @@ jobs:
       matrix:
         variant: [old, new, cool]
         cases:
-          - { names: two_bugs_two_modules root_cause_dependency, first: 0, reps: 3 }
-          - { names: two_bugs_two_modules root_cause_dependency, first: 1, reps: 3 }
-          - { names: rename_class_5_files extract_function_module, first: 0, reps: 3 }
-          - { names: edit_inside_long_file feature_with_test run_tests_then_fix, first: 0, reps: 3 }
-          - { names: cross_file_question git_status_question git_commit_one_file git_find_change, first: 0, reps: 3 }
+          - { names: two_bugs_two_modules root_cause_dependency, first: 0, reps: 4 }
+          - { names: two_bugs_two_modules root_cause_dependency, first: 1, reps: 4 }
+          - { names: two_bugs_two_modules root_cause_dependency, first: 2, reps: 4 }
+          - { names: two_bugs_two_modules, first: 3, reps: 5 }
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -46,15 +45,3 @@ jobs:
         env: { FIRST: '${{ matrix.cases.first }}' }
       - if: always()
         run: cat result.jsonl; tail -c 300000 result.log
-
-  question:
-    strategy:
-      matrix: { size: [2B, 4B] }
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env: { SIZE: '${{ matrix.size }}' }
-    steps:
-      - uses: actions/checkout@v7
-      - run: *model
-        env: { GH_TOKEN: '${{ github.token }}' }
-      - run: python3 .github/tested_question.py http://127.0.0.1:8090
