@@ -1,6 +1,6 @@
 import { Look, Say, Icon, Press, Button } from "base.slint";
 
-export struct Mode { name: string, about: string, color: color }
+export struct Mode { name: string, about: string, color: color, off: bool }
 
 export component Composer inherits Rectangle {
     in-out property <string> draft;
@@ -141,7 +141,8 @@ export component Composer inherits Rectangle {
         modes-list := VerticalLayout {
             padding: 6px;
             for item[i] in root.modes: Press {
-                height: 58px;
+                visible: !item.off;
+                height: item.off ? 0px : 58px;
                 back: i == root.mode ? Look.raised : transparent;
                 label: item.name;
                 clicked => { root.popup = 0; root.set-mode(i); }

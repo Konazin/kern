@@ -102,16 +102,16 @@ pub enum Level {
     Ask,
     /// Edits, and commands that only read the project or test it.
     Edit,
-    /// Also commands with a good score from the model.
+    /// Also commands with a good score from the model. Only with a sandbox, because the score can be wrong.
     Score,
 }
 
 impl Level {
-    pub fn next(self) -> Self {
+    pub fn next(self, sandbox: bool) -> Self {
         match self {
             Self::Ask => Self::Edit,
-            Self::Edit => Self::Score,
-            Self::Score => Self::Ask,
+            Self::Edit if sandbox => Self::Score,
+            Self::Edit | Self::Score => Self::Ask,
         }
     }
 }
@@ -135,6 +135,8 @@ pub struct Gate {
     rules: Arc<Mutex<Rules>>,
     place: Place,
     model: Arc<dyn Backend>,
+    /// What an approved command runs may only change the project.
+    sandbox: bool,
     /// From this score on, a command runs.
     cut: u16,
     /// What the person asked for, which helps to judge a command.
@@ -150,10 +152,11 @@ impl Gate {
         rules: Arc<Mutex<Rules>>,
         place: Place,
         model: Arc<dyn Backend>,
+        sandbox: bool,
         cut: u16,
     ) -> Self {
         let (task, cancel) = Default::default();
-        Self { workspace, rules, place, model, cut, task, cancel, testing: AtomicBool::new(false) }
+        Self { workspace, rules, place, model, sandbox, cut, task, cancel, testing: AtomicBool::new(false) }
     }
 
     /// Only commands that the fixed rules leave undecided go to the model. It is asked while the task still has its
@@ -161,7 +164,7 @@ impl Gate {
     fn score(&self, request: &Approval) -> Option<u16> {
         let (Approval::Command { command } | Approval::Verify { command, .. }) = request else { return None };
         let undecided = command_words(command).is_ok_and(|argv| can_be_judged(&argv, &self.workspace));
-        if self.rules.lock().unwrap().level != Level::Score || !undecided {
+        if self.rules.lock().unwrap().level != Level::Score || !self.sandbox || !undecided {
             return None;
         }
         let _ = self.place.news.send(News::Judging);
@@ -344,12 +347,17 @@ mod tests {
 
     /// Whether the person was asked, and the score that they saw. They always say no.
     fn asked(level: Level, opinion: Option<f64>, command: &str) -> Option<Option<u16>> {
+        asked_in(true, level, opinion, command)
+    }
+
+    fn asked_in(sandbox: bool, level: Level, opinion: Option<f64>, command: &str) -> Option<Option<u16>> {
         let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("long.py"), "x = 1\n".repeat(1000)).unwrap();
         let (news, received) = mpsc::channel();
         let rules = Arc::new(Mutex::new(Rules { level, ..Rules::default() }));
         let place = Place { turns: Arc::default(), tab: 1, news };
         let workspace = Workspace::new(folder.path()).unwrap();
-        let gate = Gate::new(workspace, rules, place, Arc::new(Opinion(opinion)), 850);
+        let gate = Gate::new(workspace, rules, place, Arc::new(Opinion(opinion)), sandbox, 850);
         let request = Approval::Command { command: command.into() };
         let person = thread::spawn(move || {
             received.iter().find_map(|news| match news {
@@ -373,5 +381,7 @@ mod tests {
         for never in ["rm main.py", "git push", "curl x", "git checkout -- ."] {
             assert_eq!(asked(Level::Score, Some(1.0), never), Some(None), "{never}");
         }
+        assert_eq!(asked(Level::Score, Some(1.0), "python long.py"), Some(None), "the model would see only its start");
+        assert_eq!(asked_in(false, Level::Score, Some(1.0), "python main.py"), Some(None), "nothing holds it");
     }
 }

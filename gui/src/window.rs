@@ -427,7 +427,7 @@ impl Gui {
         ui.set_settings(lists.settings.model());
         ui.set_console_lines(lists.console.model());
         let now = Instant::now();
-        let gui = Self {
+        let mut gui = Self {
             tabs,
             ui: ui.as_weak(),
             lists,
@@ -944,7 +944,7 @@ impl Gui {
     }
 
     /// Everything takes the side of the theme: the grounds, the lines and the quiet texts too.
-    fn paint_theme(&self) {
+    fn paint_theme(&mut self) {
         let ui = self.ui();
         let look = ui.global::<Look>();
         let theme = self.theme();
@@ -968,14 +968,18 @@ impl Gui {
         self.show_modes();
     }
 
-    fn show_modes(&self) {
+    fn show_modes(&mut self) {
         let colors = [self.theme().accent, 0xffd9a0, 0x7be0a4, 0x6bb8ff];
         let mode = |((name, about), color): (&(&str, &str), u32)| Mode {
             name: (*name).into(),
             about: (*about).into(),
             color: Color::from_argb_encoded(0xff00_0000 | color),
+            off: false,
         };
-        self.lists.modes.set(words().modes.iter().zip(colors).map(mode).collect());
+        let mut modes: Vec<Mode> = words().modes.iter().zip(colors).map(mode).collect();
+        // Without a sandbox the opinion of the model runs nothing.
+        modes[Level::Score as usize].off = !self.tabs.app().info.sandbox;
+        self.lists.modes.set(modes);
     }
 
     /// Returns whether the keys meant something.
@@ -1378,7 +1382,7 @@ impl Gui {
         }
     }
 
-    fn speak(&self, ui: &Main) {
+    fn speak(&mut self, ui: &Main) {
         let (words, texts, say) = (words(), t(), ui.global::<Say>());
         say.set_new_chat(texts.commands[0].0.into());
         say.set_search(words.search.into());

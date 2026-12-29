@@ -1316,7 +1316,7 @@ impl App {
             }
             Action::Auto => {
                 let mut rules = self.rules.lock().unwrap();
-                rules.level = rules.level.next();
+                rules.level = rules.level.next(self.info.sandbox);
                 let level = rules.level;
                 drop(rules);
                 self.tell(match level {

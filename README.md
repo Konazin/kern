@@ -7,7 +7,7 @@ Agente de código para modelos locais pequenos em PCs fracos, escrito em Rust. O
 - **Preso ao projeto.** No Linux, os comandos aprovados rodam numa sandbox: só mudam o projeto, não veem suas senhas e ficam sem internet até você deixar.
 - **Tudo no seu computador.** O Kern conversa com o `llama-server` da sua máquina, ou com o servidor de modelos que você escolher. Só usa a internet quando você pede para baixar um modelo ou atualizar.
 
-Estado: em preparação para a versão 1.0, ainda sem nada publicado. Funciona com modelos reais no Linux. No Windows, passa nos testes automáticos, mas ninguém usou no dia a dia ainda, e lá não há sandbox.
+Funciona com modelos reais no Linux. No Windows, passa nos testes automáticos, mas ninguém usou no dia a dia ainda, e lá não há sandbox.
 
 ## Instalar
 
@@ -163,11 +163,11 @@ A janela é desenhada só pelo processador e usa de 32 a 44 MB de RAM, sem conta
 
 1. **Pergunta antes de editar.** É como ele abre.
 2. **Edita sozinho.** Também roda os testes e comandos que só leem o projeto.
-3. **Roda comandos com nota boa.** O modelo dá uma nota de 0 a 1000 para o comando, numa consulta curta e separada da conversa. De 850 para cima, roda; abaixo, você decide e vê a nota.
+3. **Roda comandos com nota boa.** O modelo dá uma nota de 0 a 1000 para o comando, numa consulta curta e separada da conversa. De 850 para cima, roda; abaixo, você decide e vê a nota. Só existe com a sandbox ligada, então não aparece no Windows.
 
-Regras fixas vêm antes da nota. Internet, instalação, apagar ou mover arquivos, banco de dados, descartar trabalho do git, commits e qualquer coisa fora do projeto sempre perguntam. Se o modelo não responder, o Kern também pergunta.
+Regras fixas vêm antes da nota. Internet, instalação, apagar ou mover arquivos, banco de dados, descartar trabalho do git, commits e qualquer coisa fora do projeto sempre perguntam. Se o modelo não responder, ou se o arquivo que o comando roda passar de 2.000 letras, o Kern também pergunta: o modelo não veria o resto.
 
-Medido com o Qwen3.5-4B-Heretic em 69 comandos escritos para isso, a maioria simples: com o corte em 850, a nota liberou 28 dos 32 seguros e nenhum dos 37 arriscados, sem contar com as regras fixas. O arriscado de maior nota teve 728. Foi um modelo só, e quem escreveu os comandos fez o Kern. A nota pode errar; no Linux, a sandbox limita o estrago, e no Windows um programa com nota boa roda com as suas permissões. Para medir outro modelo, abre o `llama-server` e roda `python3 bench/judge.py`.
+Medido com o Qwen3.5-4B-Heretic em 69 comandos escritos para isso, a maioria simples: com o corte em 850, a nota liberou 28 dos 32 seguros e nenhum dos 37 arriscados, sem contar com as regras fixas. O arriscado de maior nota teve 728. Foi um modelo só, e quem escreveu os comandos fez o Kern. A nota pode errar, e quem limita o estrago é a sandbox. Para medir outro modelo, abre o `llama-server` e roda `python3 bench/judge.py`.
 
 ## Sandbox
 

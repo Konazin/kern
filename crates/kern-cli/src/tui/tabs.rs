@@ -136,12 +136,12 @@ impl Tabs {
         let (sender, news) = mpsc::channel();
         self.opened += 1;
         let place = Place { turns: self.turns.clone(), tab: self.opened, news: sender.clone() };
-        let gate =
-            Arc::new(Gate::new(workspace.clone(), rules.clone(), place.clone(), shared.model.clone(), shared.cut));
-        let mut tools = Toolbox::new(workspace.root(), &shared.data, Access::Full, gate.clone())
-            .map_err(|error| error.to_string())?;
         let sandbox = (shared.sandbox)()?;
         let held = sandbox.is_some();
+        let (model, cut) = (shared.model.clone(), shared.cut);
+        let gate = Arc::new(Gate::new(workspace.clone(), rules.clone(), place.clone(), model, held, cut));
+        let mut tools = Toolbox::new(workspace.root(), &shared.data, Access::Full, gate.clone())
+            .map_err(|error| error.to_string())?;
         tools.set_sandbox(sandbox);
         tools.set_internet(shared.internet.clone());
         tools.set_extras(shared.extras.open(workspace.root()));
