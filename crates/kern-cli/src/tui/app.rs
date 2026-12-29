@@ -26,6 +26,7 @@ use crate::config::{self, data_folder};
 use crate::download::Problem;
 use crate::endpoints::{self, State};
 use crate::explain::{describe, explain};
+use crate::export;
 use crate::extras::Catalog;
 use crate::language::{Activity, Language, t};
 use crate::models::{self, Models, Suggestion};
@@ -52,7 +53,7 @@ pub const SHORT_OUTPUT: usize = 12;
 /// Bytes of that output that reach the model.
 const RAN_OUTPUT: usize = 4000;
 /// Goes after the request, and never appears on the screen.
-const RAN: &str = "\n\n[Commands that I ran myself in the project folder, and what they printed:";
+pub const RAN: &str = "\n\n[Commands that I ran myself in the project folder, and what they printed:";
 const NOTICE: Duration = Duration::from_secs(4);
 /// The opening animation rests after a while, to leave the processor alone.
 const RESTLESS: Duration = Duration::from_secs(30);
@@ -63,6 +64,8 @@ const STARLIGHT: Duration = Duration::from_secs(4);
 pub enum Action {
     New,
     Sessions,
+    /// Writes the conversation to a file.
+    Export,
     Plan,
     Auto,
     Undo,
@@ -126,9 +129,10 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 23] = [
+pub const COMMANDS: [(Action, &str); 24] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
+    (Action::Export, ""),
     (Action::Plan, "Shift+Tab"),
     (Action::Auto, "Ctrl+P"),
     (Action::Undo, ""),
@@ -460,10 +464,13 @@ pub struct App {
 
 impl App {
     pub fn new(info: Info, workspace: Workspace, store: Store, rules: Arc<Mutex<Rules>>, jobs: Sender<Job>) -> Self {
+        let sessions = store.list();
+        let mut editor = Editor::default();
+        editor.remember(sent_before(&sessions).into_iter());
         Self {
             info,
             entries: Vec::new(),
-            editor: Editor::default(),
+            editor,
             picker: None,
             question: None,
             work: Work::Idle,
@@ -473,7 +480,7 @@ impl App {
             hits: Vec::new(),
             anchor: None,
             planning: false,
-            sessions: store.list(),
+            sessions,
             home_choice: 0,
             queued: None,
             coming: None,
@@ -1194,9 +1201,8 @@ impl App {
             KeyCode::End => self.editor.end(),
             KeyCode::PageUp => self.scroll += 10,
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
-            KeyCode::Up if self.at_home() && self.editor.is_empty() && !self.recent().is_empty() => {
-                self.home_choice = self.home_choice.saturating_sub(1);
-            }
+            // Above the first conversation are the messages already sent.
+            KeyCode::Up if self.at_home() && self.editor.is_empty() && self.home_choice > 0 => self.home_choice -= 1,
             KeyCode::Down if self.at_home() && self.editor.is_empty() => {
                 self.home_choice = (self.home_choice + 1).min(self.recent().len().saturating_sub(1));
             }
@@ -1311,6 +1317,7 @@ impl App {
             action,
             Action::New
                 | Action::Sessions
+                | Action::Export
                 | Action::Open(_)
                 | Action::Undo
                 | Action::Messages
@@ -1334,6 +1341,15 @@ impl App {
                 let item =
                     |s: &Session| Item { label: s.title.clone(), detail: age(s.updated), action: Action::Open(s.id) };
                 self.picker = Some(Picker::new(Kind::Sessions, self.sessions.iter().map(item).collect()));
+            }
+            Action::Export => {
+                let Some(session) = self.session.as_ref().filter(|session| !session.turns.is_empty()) else {
+                    return self.tell(t().no_messages);
+                };
+                match export::save(session, &self.info.project) {
+                    Ok(path) => self.add(Block::Note((t().exported)(&path.display().to_string()))),
+                    Err(error) => self.tell((t().not_saved)(&error.to_string())),
+                }
             }
             Action::Open(id) => self.open(id),
             Action::Plan => {
@@ -1860,8 +1876,7 @@ impl App {
         let Some(session) = self.sessions.iter().find(|session| session.id == id).cloned() else { return };
         self.leave_conversation();
         for Exchange { question, answer, .. } in &session.turns {
-            let said = question.split(RAN).next().unwrap_or_default();
-            self.add(Block::User(said.into()));
+            self.add(Block::User(said(question).into()));
             self.add(Block::Answer(answer.clone()));
         }
         let time = |index: usize| session.asked.get(index).copied().unwrap_or(0);
@@ -2306,6 +2321,28 @@ pub fn how_it_went(check: &Verification) -> &'static str {
     }
 }
 
+/// How many messages of other days the arrow up brings back.
+const REMEMBERED: usize = 200;
+
+/// What the person wrote in the saved conversations of this project, the newest last.
+fn sent_before(sessions: &[Session]) -> Vec<String> {
+    let mut sent: Vec<(u64, &str)> = sessions
+        .iter()
+        .flat_map(|session| {
+            let time = |index: usize| session.asked.get(index).copied().unwrap_or(session.id);
+            session.turns.iter().enumerate().map(move |(index, turn)| (time(index), said(&turn.question)))
+        })
+        .collect();
+    sent.sort_by_key(|(time, _)| *time);
+    sent.drain(..sent.len().saturating_sub(REMEMBERED));
+    sent.into_iter().map(|(_, text)| text.trim().to_string()).collect()
+}
+
+/// A question without what the person had run before it.
+fn said(question: &str) -> &str {
+    question.split(RAN).next().unwrap_or_default()
+}
+
 /// The models of this computer, then the ones worth getting.
 fn model_items(models: &Models) -> Vec<Item> {
     let (found, chosen) = (models.find(), models.chosen());
@@ -2489,6 +2526,29 @@ mod tests {
         app.key(stop);
         app.key(stop);
         assert!(matches!(app.wish, Some(Wish::Close)));
+    }
+
+    #[test]
+    fn the_arrow_up_brings_back_messages_of_other_days() {
+        let (_folder, app, _jobs) = app();
+        let session = |id, asked: &[u64], turns: &[&str]| Session {
+            id,
+            asked: asked.to_vec(),
+            turns: turns.iter().map(|text| Exchange::new(*text, "ok")).collect(),
+            ..Session::new("x")
+        };
+        app.store.save(&session(1, &[10, 40], &["um", "quatro"])).unwrap();
+        app.store.save(&session(2, &[20, 30], &["dois", &format!("três{RAN}$ ls")])).unwrap();
+        let App { info, workspace, store, rules, jobs, .. } = app;
+        let mut app = App::new(info, workspace, store, rules, jobs);
+        let mut arrow = |code| {
+            app.key(KeyEvent::new(code, KeyModifiers::NONE));
+            app.editor.text().to_string()
+        };
+        assert_eq!(arrow(KeyCode::Down), "", "it goes through the conversations of the opening screen");
+        assert_eq!(arrow(KeyCode::Up), "");
+        assert_eq!([0; 5].map(|_| arrow(KeyCode::Up)), ["quatro", "três", "dois", "um", "um"]);
+        assert_eq!(arrow(KeyCode::Down), "dois");
     }
 
     #[test]

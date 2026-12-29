@@ -93,6 +93,8 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     tools.set_extras(Catalog::new(config, &data, Vec::new()).open(tools.workspace().root()));
     tools.set_sandbox(sandbox);
     tools.set_internet(internet);
+    let [commands, checks] = config.timeouts();
+    tools.set_timeouts(commands, checks);
     if options.no_verify {
         tools.stop_checking();
     }

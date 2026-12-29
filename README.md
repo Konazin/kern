@@ -121,6 +121,8 @@ In the interface, `/` shows the commands, `Ctrl+R` opens another project in a ta
 
 While the model works, you can read what it thinks and each line that it writes or edits, before the file changes. One line says what is happening, for how long and at how many tokens per second. With `llama-server`, it also shows how much of the request the model has already read, as a percentage.
 
+The arrow up, with the message box empty, brings back what you already wrote in this project, also in other days. `/export` writes the conversation to a Markdown file in your documents folder.
+
 Drag the mouse to select: the text goes to the clipboard when you let go, without the line breaks that the screen added. A double click takes the word. Over SSH, copying depends on the terminal accepting OSC 52.
 
 A message that starts with `!` runs the command in your terminal, without going through the model and outside the sandbox: `!git log`. The output appears in the conversation and goes along with the next request. Several run at the same time, so a server can stay open (`!npm run dev`); `Esc` stops the latest, and closing Kern stops them all. It also works while Kern has a question open.
@@ -245,6 +247,10 @@ step_limit = true
 
 # Internet for the model's commands without asking. It is what /internet turns on and off.
 internet = false
+
+# How many seconds a command of the model may take, and the project's tests and build. Raise them for a large project.
+command_timeout = 120
+test_timeout = 300
 
 # When off, the terminal takes care of the mouse and of selecting.
 mouse = true

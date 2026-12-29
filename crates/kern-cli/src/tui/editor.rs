@@ -38,6 +38,12 @@ impl Editor {
         self.text = text;
     }
 
+    /// Messages of other days, the newest last, for the arrow up.
+    pub fn remember(&mut self, messages: impl Iterator<Item = String>) {
+        self.sent = messages.filter(|text| !text.is_empty()).collect();
+        self.sent.dedup();
+    }
+
     /// Takes the message and remembers it.
     pub fn send(&mut self) -> String {
         let text = self.text.trim().to_string();

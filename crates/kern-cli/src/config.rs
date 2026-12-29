@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use directories::ProjectDirs;
 use kern_llm::{Dial, Thinking};
@@ -35,6 +37,10 @@ pub struct Config {
     pub step_limit: Option<bool>,
     /// Commands of the model have internet without asking.
     pub internet: Option<bool>,
+    /// Seconds that a command of the model may take.
+    pub command_timeout: Option<NonZeroU32>,
+    /// Seconds that the tests and the build of the project may take.
+    pub test_timeout: Option<NonZeroU32>,
     /// Off leaves the mouse to the terminal, with its own way to select text.
     pub mouse: bool,
     /// Score from which a command runs without asking, up to 1000.
@@ -76,6 +82,8 @@ impl Default for Config {
             thinking: None,
             step_limit: None,
             internet: None,
+            command_timeout: None,
+            test_timeout: None,
             mouse: true,
             score: None,
             sandbox: true,
@@ -121,6 +129,11 @@ impl Config {
         settings.limited.store(self.step_limit.unwrap_or(!data.join(NO_LIMIT).exists()), Ordering::Relaxed);
         settings.about = Arc::new(Persona::load(data).prompt().into());
         settings
+    }
+
+    /// For commands, and for tests and builds.
+    pub fn timeouts(&self) -> [Option<Duration>; 2] {
+        [self.command_timeout, self.test_timeout].map(|time| Some(Duration::from_secs(time?.get().into())))
     }
 
     pub fn internet(&self, data: &Path) -> Arc<AtomicBool> {

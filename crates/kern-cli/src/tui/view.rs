@@ -771,7 +771,7 @@ fn search(frame: &mut Frame, picker: &Picker, hits: &mut Vec<(Rect, Hit)>) {
     let found = picker.found();
     let gaps = picker.kind == Kind::Commands && picker.query.is_empty() && usize::from(area.height) >= found.len() + 12;
     // Places of the blank lines between groups of commands, which only appear when the whole list does.
-    let gap_before = |i: usize| gaps && matches!(i, 2 | 5 | 9 | 11);
+    let gap_before = |i: usize| gaps && matches!(i, 3 | 6 | 10 | 12);
     let sides = picker.sides();
     let above = if sides.is_some() { 2 } else { 0 };
     let lines = found.len().max(1) + if gaps { 4 } else { 0 } + usize::from(above);

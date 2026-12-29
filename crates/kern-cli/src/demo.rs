@@ -56,6 +56,7 @@ pub fn shared(config: &Config) -> Result<(Shared, PathBuf), String> {
         extras: Arc::new(Catalog::new(&Config::default(), &data, vec![Arc::new(Weather)])),
         settings: config.agent(&data),
         internet: config.internet(&data),
+        timeouts: config.timeouts(),
         cut: config.cut(),
         about: Arc::new(move || (d().name.into(), (d().details)(&shown))),
         prepare: Arc::new(|_| Ok(())),

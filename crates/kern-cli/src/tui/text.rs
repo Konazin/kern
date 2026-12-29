@@ -7,7 +7,8 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::theme::{ACCENT, ADDED, GREEN, MUTED, PANEL, RED, REMOVED, TEXT, YELLOW, bold, span};
+use super::highlight::Highlighter;
+use super::theme::{ACCENT, ADDED, GREEN, LINE, MUTED, PANEL, RED, REMOVED, TEXT, YELLOW, bold, span};
 
 /// A line on the screen, and what of it is text that a person would want to copy.
 #[derive(Clone, Debug, Default)]
@@ -143,18 +144,26 @@ pub fn plain(text: &str, width: usize, style: Style) -> Vec<Row> {
     text.lines().flat_map(|line| wrap(&[Span::styled(tabs(line), style)], width)).collect()
 }
 
-/// The part of Markdown that models really use in answers: code, bold, titles and lists.
+/// The part of Markdown that models really use in answers: code, bold, titles, lists and tables.
 pub fn markdown(text: &str, width: usize) -> Vec<Row> {
     let mut lines = Vec::new();
-    let mut code = false;
-    for line in text.lines() {
+    let mut code: Option<Highlighter> = None;
+    let mut source = text.lines().peekable();
+    while let Some(line) = source.next() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            code = !code;
+        if let Some(language) = trimmed.strip_prefix("```") {
+            code = if code.is_some() { None } else { Some(Highlighter::new(language)) };
             continue;
         }
-        if code {
-            lines.extend(code_lines(line, width));
+        if let Some(code) = &mut code {
+            lines.extend(code_lines(&tabs(line), code, width));
+        } else if let Some(sides) = source.peek().and_then(|next| table_sides(line, next)) {
+            source.next();
+            let mut cells = vec![table_cells(line)];
+            while let Some(row) = source.next_if(|row| row.contains('|')) {
+                cells.push(table_cells(row));
+            }
+            lines.extend(table(&cells, &sides, width));
         } else if let Some(title) = trimmed.strip_prefix('#') {
             lines.extend(wrap(&[bold(title.trim_start_matches('#').trim(), TEXT)], width));
         } else if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
@@ -170,9 +179,110 @@ pub fn markdown(text: &str, width: usize) -> Vec<Row> {
     lines
 }
 
-fn code_lines(line: &str, width: usize) -> Vec<Row> {
+/// Whether each column goes to the right, when these two lines start a table.
+fn table_sides(titles: &str, marks: &str) -> Option<Vec<bool>> {
+    let marks = table_cells(marks);
+    let divides = |mark: &String| mark.contains('-') && mark.chars().all(|letter| "-: ".contains(letter));
+    let starts = titles.contains('|') && marks.iter().all(divides) && marks.len() == table_cells(titles).len();
+    starts.then(|| marks.iter().map(|mark| mark.ends_with(':') && !mark.starts_with(':')).collect())
+}
+
+/// The cells of a line. A `|` in code or after a `\` is part of the text.
+fn table_cells(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let mut cells = vec![String::new()];
+    let (mut code, mut escaped) = (false, false);
+    for letter in line.chars() {
+        let cell = cells.last_mut().unwrap();
+        match letter {
+            '|' if escaped => {
+                cell.pop();
+                cell.push('|');
+            }
+            '|' if !code => cells.push(String::new()),
+            _ => cell.push(letter),
+        }
+        code ^= letter == '`';
+        escaped = letter == '\\';
+    }
+    // The one that closes the line opens no cell.
+    if cells.len() > 1 && cells.last().is_some_and(|cell| cell.trim().is_empty()) {
+        cells.pop();
+    }
+    cells.iter().map(|cell| cell.trim().to_string()).collect()
+}
+
+/// A column narrower than this says nothing.
+const NARROWEST: usize = 6;
+
+fn table(cells: &[Vec<String>], right: &[bool], width: usize) -> Vec<Row> {
+    let columns = right.len();
+    let styled = |row: usize, column: usize| -> Vec<Span<'static>> {
+        let text = cells[row].get(column).map_or("", String::as_str);
+        if row == 0 { inline(text).into_iter().map(|part| part.patch_style(BOLD)).collect() } else { inline(text) }
+    };
+    let size = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    let mut widths: Vec<usize> = (0..columns)
+        .map(|column| (0..cells.len()).map(|row| size(&styled(row, column))).max().unwrap_or(0).max(1))
+        .collect();
+    let room = width.saturating_sub(3 * (columns - 1));
+    if room < widths.iter().map(|size| (*size).min(NARROWEST)).sum() {
+        // It does not fit side by side: each line of the table becomes a list.
+        let mut rows = Vec::new();
+        for row in 1..cells.len() {
+            for column in 0..columns {
+                let title = Span::raw(": ").patch_style(BOLD);
+                rows.extend(wrap(&[styled(0, column), vec![title], styled(row, column)].concat(), width));
+            }
+            if row + 1 < cells.len() {
+                rows.push(Row::default());
+            }
+        }
+        return rows;
+    }
+    while widths.iter().sum::<usize>() > room {
+        *widths.iter_mut().max().unwrap() -= 1;
+    }
+    let mut rows = Vec::new();
+    for row in 0..cells.len() {
+        let parts: Vec<Vec<Row>> = (0..columns).map(|column| wrap(&styled(row, column), widths[column])).collect();
+        for height in 0..parts.iter().map(Vec::len).max().unwrap_or(0) {
+            let mut spans = Vec::new();
+            for (column, part) in parts.iter().enumerate() {
+                let mut line = part.get(height).map(|row| row.line.spans.clone()).unwrap_or_default();
+                // The space where it was broken would push a column aside.
+                if let Some(last) = line.last_mut() {
+                    last.content = last.content.trim_end().to_string().into();
+                }
+                let rest = Span::raw(" ".repeat(widths[column].saturating_sub(size(&line))));
+                if column > 0 {
+                    spans.push(span(" │ ", LINE));
+                }
+                if right[column] {
+                    line.insert(0, rest);
+                } else {
+                    line.push(rest);
+                }
+                spans.extend(line);
+            }
+            rows.push(Row::from(Line::from(spans)));
+        }
+        if row == 0 {
+            let bars: Vec<String> = widths.iter().map(|size| "─".repeat(*size)).collect();
+            rows.push(Row::from(Line::from(span(bars.join("─┼─"), LINE))));
+        }
+    }
+    rows
+}
+
+const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
+
+fn code_lines(line: &str, code: &mut Highlighter, width: usize) -> Vec<Row> {
     let style = Style::new().fg(YELLOW).bg(PANEL);
-    wrap(&[Span::styled(tabs(line), style)], width.saturating_sub(2))
+    let spans: Vec<Span> =
+        code.line(line).into_iter().map(|(text, color)| Span::styled(text.to_string(), style.fg(color))).collect();
+    wrap(&spans, width.saturating_sub(2))
         .into_iter()
         .map(|wrapped| wrapped.indent(1, style).fill(width, style))
         .collect()
@@ -288,6 +398,28 @@ mod tests {
     fn markdown_keeps_the_text_and_drops_the_marks() {
         let text = "## Título\n**Forte** e `código` com 2 ** 3\n- item\n```py\n\tx = 1\n```";
         assert_eq!(shown(&markdown(text, 40)), ["Título", "Forte e código com 2 ** 3", "• item", "     x = 1"]);
+    }
+
+    #[test]
+    fn tables_fit_the_screen() {
+        let text = "Veja:\n\n| Nome | Preço |\n|:--|--:|\n| `a|b` | 5 |\n| um nome comprido | 1000 |\n\nfim";
+        let wide = [
+            "Veja:",
+            "",
+            "Nome             │ Preço",
+            "─────────────────┼──────",
+            "a|b              │     5",
+            "um nome comprido │  1000",
+            "",
+            "fim",
+        ];
+        assert_eq!(shown(&markdown(text, 40)), wide);
+        let narrow =
+            ["Nome       │ Preço", "───────────┼──────", "a|b        │     5", "um nome    │  1000", "comprido   │"];
+        assert_eq!(shown(&markdown(text, 18))[2..7], narrow);
+        assert_eq!(shown(&markdown(text, 9))[2..4], ["Nome: a|b", "Preço: 5"]);
+        assert!((1..60).all(|width| shown(&markdown(text, width)).iter().all(|row| row.width() <= width.max(2))));
+        assert_eq!(shown(&markdown("a | b\n- c", 40)), ["a | b", "• c"]);
     }
 
     #[test]
