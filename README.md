@@ -1,15 +1,15 @@
 # Kern
 
-Agente de código para modelos locais pequenos em PCs fracos, escrito em Rust. O alvo é um computador com 8 GB de RAM e sem placa de vídeo. Lê o projeto, edita arquivos, roda testes e usa git, sempre com as permissões decididas pelo código, não pelo modelo.
+A coding agent for small local models on weak computers, written in Rust. The target is a computer with 8 GB of RAM and no graphics card. It reads the project, edits files, runs tests and uses git, always with permissions decided by the code and not by the model.
 
-- **Leve.** Um arquivo de 6 MB, sem Node nem Python. Usou 6 MB de RAM nos testes, sem contar o modelo.
-- **Prompt curto.** Instruções e ferramentas somam uns 800 tokens. Skills e MCP só gastam prompt quando ligados, e mesmo assim entram só os nomes.
-- **Preso ao projeto.** No Linux, os comandos aprovados rodam numa sandbox: só mudam o projeto, não veem suas senhas e ficam sem internet até você deixar.
-- **Tudo no seu computador.** O Kern conversa com o `llama-server` da sua máquina, ou com o servidor de modelos que você escolher. Só usa a internet quando você pede para baixar um modelo ou atualizar.
+- **Light.** One 6 MB file, without Node or Python. It used 6 MB of RAM in the tests, not counting the model.
+- **Short prompt.** Instructions and tools add up to about 800 tokens. Skills and MCP only spend prompt when they are on, and even then only their names go in.
+- **Held to the project.** On Linux, approved commands run in a sandbox: they only change the project, do not see your passwords and have no internet until you allow it.
+- **Everything on your computer.** Kern talks to the `llama-server` on your machine, or to the model server that you choose. It only uses the internet when you ask it to download a model or to update.
 
-Funciona com modelos reais no Linux. No Windows, passa nos testes automáticos, mas ninguém usou no dia a dia ainda, e lá não há sandbox.
+It works with real models on Linux. On Windows it passes the automatic tests, but nobody has used it day to day yet, and there is no sandbox there. The interface speaks English, Portuguese and Spanish.
 
-## Instalar
+## Install
 
 Linux:
 
@@ -17,273 +17,273 @@ Linux:
 curl -fsSL https://raw.githubusercontent.com/Konazin/kern/main/install.sh | sh
 ```
 
-Windows, no PowerShell:
+Windows, in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/Konazin/kern/main/install.ps1 | iex
 ```
 
-Os dois baixam a versão mais nova, conferem o SHA-256 e instalam só para o seu usuário. Depois, `kern update` atualiza. O Kern nunca procura versões por conta própria.
+Both download the latest version, check its SHA-256 and install it only for your user. After that, `kern update` updates it. Kern never looks for versions by itself.
 
-Você também precisa do `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), e, no Linux, do pacote `bubblewrap` para a sandbox. O modelo o Kern baixa por você.
+You also need `llama-server`, from [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), and, on Linux, the `bubblewrap` package for the sandbox. Kern downloads the model for you.
 
-## Comparado com outros agentes
+## Compared with other agents
 
-Em 24 de dezembro de 2026, o Kern enfrentou o [Pi](https://github.com/earendil-works/pi) 1.11.0 e o [little-coder](https://github.com/itayinbarr/little-coder) 1.20.0 em 11 tarefas de código, todos com o mesmo modelo, um Qwen3.5 de 4B. Empatou em acertos e gastou menos tempo, tokens e memória.
+On December 24, 2026, Kern faced [Pi](https://github.com/earendil-works/pi) 1.11.0 and [little-coder](https://github.com/itayinbarr/little-coder) 1.20.0 in 11 coding tasks, all with the same model, a 4B Qwen3.5. It tied in tasks solved and spent less time, tokens and memory.
 
-| | Kern, 8 mil | Pi, 8 mil | Kern, 16 mil | little-coder, 16 mil |
+| | Kern, 8K | Pi, 8K | Kern, 16K | little-coder, 16K |
 | --- | --- | --- | --- | --- |
-| Acertos | 48 de 55 | 47 de 55 | 17 de 22 | 17 de 22 |
-| Tempo mediano por tarefa | 7,9 s | 11,4 s | 8,5 s | 17,2 s |
-| Tokens lidos no total | 112 mil | 150 mil | 41 mil | 95 mil |
-| Memória, sem o modelo | 6 MB | 106 MB | 6 MB | 301 MB |
+| Solved | 48 of 55 | 47 of 55 | 17 of 22 | 17 of 22 |
+| Median time per task | 7.9 s | 11.4 s | 8.5 s | 17.2 s |
+| Tokens read in total | 112K | 150K | 41K | 95K |
+| Memory, without the model | 6 MB | 106 MB | 6 MB | 301 MB |
 
-"8 mil" e "16 mil" são o tamanho do contexto, em tokens. O little-coder só aparece em 16 mil porque o prompt dele enche a janela de 8 mil.
+"8K" and "16K" are the size of the context, in tokens. little-coder only appears with 16K because its prompt fills the 8K window.
 
-**O que isso não prova.** As 11 tarefas foram escolhidas por quem fez o Kern, e ele já tinha sido ajustado com elas, com um modelo só. Tudo rodou com placa de vídeo. Diferença de um ou dois acertos é sorte. E há uma tarefa em que o Kern perde feio: corrigir dois bugs em módulos diferentes, 2 de 5 contra 5 de 5 do Pi.
+**What this does not prove.** The 11 tasks were chosen by whoever made Kern, and Kern had already been tuned with them, with a single model. Everything ran with a graphics card. A difference of one or two tasks is luck. And there is one task where Kern loses badly: fixing two bugs in different modules, 2 of 5 against 5 of 5 for Pi.
 
 <details>
-<summary>Acertos por tarefa, contexto de 8 mil</summary>
+<summary>Results per task, 8K context</summary>
 
-| Tarefa | Kern | Pi | Tempo do Kern | Tempo do Pi |
+| Task | Kern | Pi | Kern's time | Pi's time |
 | --- | --- | --- | --- | --- |
-| Dois bugs em módulos diferentes | 2 de 5 | 5 de 5 | 39,2 s | 36,0 s |
-| Renomear classe em 5 arquivos | 3 de 5 | 4 de 5 | 17,1 s | 23,4 s |
-| Achar a causa em uma dependência | 4 de 5 | 4 de 5 | 19,4 s | 21,8 s |
-| Achar uma mudança no git | 4 de 5 | 3 de 5 | 1,4 s | 4,7 s |
-| Extrair função para outro módulo | 5 de 5 | 3 de 5 | 11,9 s | 22,7 s |
-| Responder sobre vários arquivos | 5 de 5 | 3 de 5 | 5,1 s | 11,3 s |
-| Criar função com teste | 5 de 5 | 5 de 5 | 10,3 s | 14,7 s |
-| Rodar os testes e corrigir | 5 de 5 | 5 de 5 | 7,8 s | 11,3 s |
-| Editar no meio de um arquivo longo | 5 de 5 | 5 de 5 | 7,7 s | 7,1 s |
-| Dizer o estado do git | 5 de 5 | 5 de 5 | 3,1 s | 3,5 s |
-| Fazer commit de um arquivo só | 5 de 5 | 5 de 5 | 1,6 s | 2,6 s |
+| Two bugs in different modules | 2 of 5 | 5 of 5 | 39.2 s | 36.0 s |
+| Rename a class in 5 files | 3 of 5 | 4 of 5 | 17.1 s | 23.4 s |
+| Find the cause in a dependency | 4 of 5 | 4 of 5 | 19.4 s | 21.8 s |
+| Find a change in git | 4 of 5 | 3 of 5 | 1.4 s | 4.7 s |
+| Extract a function to another module | 5 of 5 | 3 of 5 | 11.9 s | 22.7 s |
+| Answer about several files | 5 of 5 | 3 of 5 | 5.1 s | 11.3 s |
+| Create a function with a test | 5 of 5 | 5 of 5 | 10.3 s | 14.7 s |
+| Run the tests and fix | 5 of 5 | 5 of 5 | 7.8 s | 11.3 s |
+| Edit the middle of a long file | 5 of 5 | 5 of 5 | 7.7 s | 7.1 s |
+| Tell the state of git | 5 of 5 | 5 of 5 | 3.1 s | 3.5 s |
+| Commit a single file | 5 of 5 | 5 of 5 | 1.6 s | 2.6 s |
 
-O tempo é a mediana das 5 tentativas.
+The time is the median of the 5 attempts.
 
 </details>
 
-**Como foi feito**
+**How it was done**
 
-- Modelo Qwen3.5-4B-Heretic em Q4_K_M, no llama.cpp com Vulkan, numa RX 5700 de 8 GB limitada a 110 W.
-- Os agentes se revezaram na mesma tarefa, com o mesmo pedido, cada tentativa num projeto novo e dentro de uma sandbox (bubblewrap). Foram 5 repetições contra o Pi e 2 contra o little-coder.
-- Um verificador conferiu o resultado de cada tarefa, e o acerto só conta se o agente também terminou direito.
-- O Pi correu com uma configuração ajustada para janela pequena. Ele desconta 4.096 tokens da resposta, e sem o ajuste quase não sobraria espaço.
-- Cada tentativa esperou a placa esfriar, fora do tempo medido.
-- A memória é o pico somado de todos os processos do agente (PSS), sem o `llama-server`. O pico mais alto foi de 15 MB no Kern, 169 MB no Pi e 328 MB no little-coder; a tabela mostra a mediana.
-- O cache do servidor não foi limpo entre tentativas, e os tokens lidos não contam o que já estava nele. Num primeiro uso, com o cache vazio, um prompt grande custa mais do que a tabela mostra.
+- Model Qwen3.5-4B-Heretic in Q4_K_M, on llama.cpp with Vulkan, on an 8 GB RX 5700 limited to 110 W.
+- The agents took turns on the same task, with the same request, each attempt in a new project and inside a sandbox (bubblewrap). There were 5 repetitions against Pi and 2 against little-coder.
+- A checker verified the result of each task, and a task only counts as solved if the agent also ended properly.
+- Pi ran with settings adjusted for a small window. It takes 4,096 tokens off the reply, and without the adjustment there would be almost no room left.
+- Each attempt waited for the card to cool down, outside the measured time.
+- Memory is the summed peak of all processes of the agent (PSS), without `llama-server`. The highest peak was 15 MB for Kern, 169 MB for Pi and 328 MB for little-coder; the table shows the median.
+- The server's cache was not cleared between attempts, and the tokens read do not count what was already in it. On a first use, with an empty cache, a large prompt costs more than the table shows.
 
-Para repetir no Linux, com o bubblewrap instalado:
+To repeat it on Linux, with bubblewrap installed:
 
 ```bash
-GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM=1 llama-server -m modelo.gguf --port 8080 -c 8192 -np 1 --jinja \
+GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM=1 llama-server -m model.gguf --port 8080 -c 8192 -np 1 --jinja \
   --device Vulkan0 -ngl 99 --cache-ram 1024 --metrics --slots --chat-template-kwargs '{"enable_thinking":false}'
 
-npm install --prefix PASTA --ignore-scripts @earendil-works/pi-coding-agent@1.11.0 little-coder@1.20.0
-python3 bench/duel.py --tools PASTA --label duelo --agents kern pi --repetitions 5
+npm install --prefix FOLDER --ignore-scripts @earendil-works/pi-coding-agent@1.11.0 little-coder@1.20.0
+python3 bench/duel.py --tools FOLDER --label duel --agents kern pi --repetitions 5
 ```
 
-## Sem placa de vídeo
+## Without a graphics card
 
-As mesmas 11 tarefas, só com processador: 4 núcleos virtuais de um Xeon de 2,1 GHz, com o `llama-server` preso em 5 GB de RAM, que é o que sobra para ele num PC de 8 GB. Contexto de 8 mil tokens.
+The same 11 tasks, with the processor only: 4 virtual cores of a 2.1 GHz Xeon, with `llama-server` held to 5 GB of RAM, which is what is left for it on an 8 GB computer. 8K tokens of context.
 
-| | Qwen3.5 4B | 4B com MCP ligado | Qwen3.5 2B |
+| | Qwen3.5 4B | 4B with MCP on | Qwen3.5 2B |
 | --- | --- | --- | --- |
-| Acertos | 19 de 22 | 9 de 11 | 3 de 11 |
-| Tempo mediano por tarefa | 1 min 40 s | 1 min 19 s | 2 min 14 s |
-| Leitura do prompt | 55 tokens/s | | 169 tokens/s |
-| Geração | 6 tokens/s | | 12 tokens/s |
-| RAM que o servidor não devolve | 3,6 GB | | 1,8 GB |
+| Solved | 19 of 22 | 9 of 11 | 3 of 11 |
+| Median time per task | 1 min 40 s | 1 min 19 s | 2 min 14 s |
+| Reading the prompt | 55 tokens/s | | 169 tokens/s |
+| Writing | 6 tokens/s | | 12 tokens/s |
+| RAM that the server does not give back | 3.6 GB | | 1.8 GB |
 
-O 4B dá conta, sem pressa: um commit leva 20 segundos, corrigir dois bugs em módulos diferentes leva 4 minutos. O 2B só acertou perguntas sobre o git e uma edição pequena; nas outras, ficou dando voltas. A coluna do MCP usa três servidores com mais de 100 ferramentas no total, que as tarefas não precisavam: eles não derrubaram os acertos nem o tempo.
+The 4B gets there, without hurry: a commit takes 20 seconds, and fixing two bugs in different modules takes 4 minutes. The 2B only got questions about git and one small edit right; in the others it went in circles. The MCP column uses three servers with more than 100 tools in total, which the tasks did not need: they hurt neither the results nor the time.
 
-Aqui só o Kern foi medido, sem os rivais, e num servidor virtual: um PC de verdade, com outra memória e um navegador aberto, pode ser mais lento. Com uma ou duas tentativas por tarefa, os acertos dão uma ideia, não uma taxa. Uma das duas rodadas do 4B foi antes do último ajuste no Kern.
+Only Kern was measured here, without the rivals, and on a virtual server: a real computer, with other memory and an open browser, may be slower. With one or two attempts per task, the results give an idea and not a rate. One of the two rounds of the 4B was before the last adjustment in Kern.
 
-Sem limite, o `llama-server` chegou a 11 GB de RAM em 13 minutos com o 4B, porque guarda cópias da conversa para não reler. O Kern põe um teto nessas cópias. Se você abre o servidor por conta própria num PC fraco, use `--cache-ram 0 --ctx-checkpoints 8 --checkpoint-min-step 256`.
+Without a limit, `llama-server` reached 11 GB of RAM in 13 minutes with the 4B, because it keeps copies of the conversation to avoid reading it again. Kern puts a ceiling on those copies. If you open the server yourself on a weak computer, use `--cache-ram 0 --ctx-checkpoints 8 --checkpoint-min-step 256`.
 
-## Usar
+## Use
 
-`kern demo` abre a interface num projeto de mentira, com respostas prontas e sem modelo.
+`kern demo` opens the interface on a made-up project, with ready answers and no model.
 
-Com um `llama-server` já aberto em `127.0.0.1:8080`:
+With a `llama-server` already open at `127.0.0.1:8080`:
 
 ```bash
-kern status                                    # o modelo está pronto?
-kern                                           # abre a interface nesta pasta
-kern run -m "o que este projeto faz?"          # só lê
-kern run --write --commands auto -m "conserta o teste que está falhando"
-kern undo                                      # desfaz o último pedido
+kern status                                    # is the model ready?
+kern                                           # opens the interface in this folder
+kern run -m "what does this project do?"       # only reads
+kern run --write --commands auto -m "fix the failing test"
+kern undo                                      # undoes the latest request
 ```
 
-Sem `--write`, nada muda no projeto. `--commands auto` aprova só comandos que leem o projeto ou rodam os testes dele; com `--write` e a sandbox, também o código do projeto e `python -c`. `--allow-command` e `--allow-tool` aprovam um comando ou uma ferramenta de MCP pelo nome. `kern run --help` lista o resto, e `--json` troca a saída por um objeto para scripts.
+Without `--write`, nothing changes in the project. `--commands auto` approves only commands that read the project or run its tests; with `--write` and the sandbox, also the project's own code and `python -c`. `--allow-command` and `--allow-tool` approve a command or an MCP tool by name. `kern run --help` lists the rest, and `--json` replaces the output with an object for scripts.
 
-Na interface, `/` mostra os comandos, `Ctrl+R` abre outro projeto numa aba e `/reabrir` traz de volta as abas da última vez, cada uma com a sua conversa.
+In the interface, `/` shows the commands, `Ctrl+R` opens another project in a tab and `/reopen` brings back the tabs of the last time, each with its conversation.
 
-Enquanto o modelo trabalha, dá para ler o que ele pensa e cada linha que ele escreve ou edita, antes de o arquivo mudar. Uma linha diz o que está acontecendo, há quanto tempo e a quantos tokens por segundo. Com o `llama-server`, mostra também quanto do pedido o modelo já leu, em porcentagem.
+While the model works, you can read what it thinks and each line that it writes or edits, before the file changes. One line says what is happening, for how long and at how many tokens per second. With `llama-server`, it also shows how much of the request the model has already read, as a percentage.
 
-Arraste o mouse para selecionar: o texto vai para a área de transferência quando você solta, sem as quebras que a tela fez. Dois cliques pegam a palavra. Por SSH, a cópia depende de o terminal aceitar OSC 52.
+Drag the mouse to select: the text goes to the clipboard when you let go, without the line breaks that the screen added. A double click takes the word. Over SSH, copying depends on the terminal accepting OSC 52.
 
-Uma mensagem que começa com `!` roda o comando no seu terminal, sem passar pelo modelo e fora da sandbox: `!git log`. A saída aparece na conversa e vai junto no próximo pedido. Vários rodam ao mesmo tempo, então um servidor pode ficar aberto (`!npm run dev`); `Esc` para o último, e fechar o Kern para todos. Também funciona com uma pergunta do Kern aberta.
+A message that starts with `!` runs the command in your terminal, without going through the model and outside the sandbox: `!git log`. The output appears in the conversation and goes along with the next request. Several run at the same time, so a server can stay open (`!npm run dev`); `Esc` stops the latest, and closing Kern stops them all. It also works while Kern has a question open.
 
-`/personalidade` escolhe o jeito do modelo falar (padrão, direto, colega ou professor) e quanto você sabe de programação, e aceita um texto seu, de até 600 letras. Só o que você escolher entra no prompt, no fim dele, em umas 40 a 80 palavras mais o seu texto. Seja qual for o jeito, ele continua avisando o que falhou, o que não testou e o que é arriscado. Vale para todas as abas, a partir do próximo pedido.
+`/personality` picks how the model talks (plain, direct, teammate or teacher) and how much you know about programming, and accepts a text of your own of up to 600 letters. Only what you pick goes into the prompt, at its end, in some 40 to 80 words plus your text. Whatever the style, it still says what failed, what it did not test and what is risky. It applies to all tabs, from the next request on.
 
-`/pensar` escolhe quanto o modelo pensa antes de agir: desligado, pouco, médio ou muito. O Kern lê do próprio modelo se ele aceita isso. O pensamento volta para o modelo enquanto ele faz a mesma tarefa e sai do contexto quando falta espaço.
+`/effort` picks how much the model thinks before acting: off, low, medium or high. Kern reads from the model itself whether it supports that. The thinking goes back to the model during the same task and leaves the context when room is short.
 
-Quando uma resposta bate no limite de tokens no meio de um arquivo novo, o Kern guarda a parte que chegou e o modelo continua dali.
+When a reply hits the token limit in the middle of a new file, Kern keeps the part that arrived and the model goes on from there.
 
-Depois de editar, o Kern roda os testes do projeto e devolve as falhas ao modelo. Se o projeto não tem testes, ele compila. Vale também para projetos em subpastas, como `backend/pom.xml`: ele escolhe o que foi editado. Reconhece Cargo, Go, Maven, Gradle, npm e Python. Se o modelo acabou de rodar os mesmos testes e nada mudou, ele usa esse resultado em vez de rodar de novo. Quando uma edição apaga ou renomeia uma função, ele mostra ao modelo onde o projeto ainda usa o nome antigo.
+After an edit, Kern runs the project's tests and gives the failures back to the model. If the project has no tests, it compiles. That also works for projects in subfolders, such as `backend/pom.xml`: it picks the one that was edited. It recognizes Cargo, Go, Maven, Gradle, npm and Python. If the model has just run the same tests and nothing changed, it uses that result instead of running them again. When an edit deletes or renames a function, it shows the model where the project still uses the old name.
 
-Códigos de saída: 0 certo, 1 erro, 2 terminou mas os testes falham, 130 interrompido.
+Exit codes: 0 right, 1 error, 2 finished but the tests fail, 130 interrupted.
 
-## Janela
+## Window
 
-O mesmo Kern em uma janela, para Linux e Windows. Ainda não faz parte da instalação; por enquanto, compila daqui, com Rust 1.95 ou mais novo:
+The same Kern in a window, for Linux and Windows. It is not part of the installation yet; for now it is built from here, with Rust 1.95 or newer:
 
 ```bash
 cd gui
-cargo run --release -- demo     # respostas prontas, sem modelo, num projeto de mentira
-cargo run --release -- PASTA    # um projeto seu; sem a pasta, abre o último usado
+cargo run --release -- demo      # ready answers, no model, on a made-up project
+cargo run --release -- FOLDER    # a project of yours; without the folder, opens the last one used
 ```
 
-Ela tem uma abertura animada de seis segundos, com ou sem som, que vem desligada: liga na configuração. É desenhada na hora, com as cores escolhidas, e qualquer tecla ou clique pula. O som usa o `pw-play`, o `paplay` ou o `aplay` do sistema; sem nenhum deles, ela toca muda.
+It has an animated opening of six seconds, with or without sound, which comes turned off: turn it on in the settings. It is drawn on the spot, with the chosen colors, and any key or click skips it. The sound uses the system's `pw-play`, `paplay` or `aplay`; without any of them, it plays silently.
 
-`Ctrl+J` abre um terminal dentro da janela, um por projeto, na pasta dele. É o seu shell, com a sua conta e fora da sandbox. Ele só liga quando você abre, e escondê-lo não para o que está rodando. `Ctrl+Shift+C` e `Ctrl+Shift+V` copiam e colam; com texto selecionado, um botão manda o trecho para a mensagem; e, quando aparece um endereço local, como `localhost:5173`, outro botão abre no navegador.
+`Ctrl+J` opens a terminal inside the window, one per project, in its folder. It is your shell, with your account and outside the sandbox. It only starts when you open it, and hiding it does not stop what is running. `Ctrl+Shift+C` and `Ctrl+Shift+V` copy and paste; with text selected, a button sends it to the message; and when a local address appears, such as `localhost:5173`, another button opens it in the browser.
 
-O painel ao lado da conversa lista todos os arquivos que a tarefa mudou, e um clique mostra as mudanças de cada um. Quando uma mudança tem vários trechos, dá para recusar só alguns antes de aplicar, e o modelo fica sabendo quais. Clicar numa linha começa um comentário sobre ela; vários vão na mesma mensagem.
+The panel next to the conversation lists all the files that the task changed, and a click shows the changes of each one. When a change has several parts, you can refuse only some of them before applying, and the model is told which. Clicking a line starts a comment on it; several go in the same message.
 
-São cinco cores, na configuração: Rosa, Eclipse, Netuno, Aurora e Nebulosa. A cor muda a janela inteira, dos fundos aos botões.
+There are five colors, in the settings: Pink, Eclipse, Neptune, Aurora and Nebula. The color changes the whole window, from the backgrounds to the buttons.
 
-A janela é desenhada só pelo processador e usa de 32 a 44 MB de RAM, sem contar o modelo. Parada na conversa, gasta de 1% a 2% de um núcleo. Numa conversa de 60 perguntas, gasta 3% enquanto o modelo pensa e 8% enquanto ele escreve. Na tela inicial, com o buraco negro girando a 60 quadros por segundo, são 13% em 1280x800 e 27% em 1920x1080; ele para quando você vai para outra janela e pode ser desligado na configuração. Medido no Linux, em um Xeon de 2,1 GHz.
+The window is drawn by the processor alone and uses 32 to 44 MB of RAM, not counting the model. Resting on a conversation, it takes 1% to 2% of a core. In a conversation of 60 questions, it takes 3% while the model thinks and 8% while it writes. On the home screen, with the black hole turning at 60 frames per second, it takes 13% at 1280x800 and 27% at 1920x1080; it stops when you go to another window and can be turned off in the settings. Measured on Linux, on a 2.1 GHz Xeon.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)
 
-## Permissões
+## Permissions
 
-`Ctrl+P` escolhe quanto o Kern pergunta:
+`Ctrl+P` picks how much Kern asks:
 
-1. **Pergunta antes de editar.** É como ele abre.
-2. **Edita sozinho.** Também roda os testes e comandos que só leem o projeto.
-3. **Roda comandos com nota boa.** O modelo dá uma nota de 0 a 1000 para o comando, numa consulta curta e separada da conversa. De 850 para cima, roda; abaixo, você decide e vê a nota. Só existe com a sandbox ligada, então não aparece no Windows.
+1. **Asks before editing.** This is how it opens.
+2. **Edits on its own.** It also runs the tests and commands that only read the project.
+3. **Runs commands with a good score.** The model gives the command a score from 0 to 1000, in a short question apart from the conversation. From 850 up, it runs; below that, you decide and see the score. It only exists with the sandbox on, so it does not appear on Windows.
 
-Regras fixas vêm antes da nota. Internet, instalação, apagar ou mover arquivos, banco de dados, descartar trabalho do git, commits e qualquer coisa fora do projeto sempre perguntam. Se o modelo não responder, ou se o arquivo que o comando roda passar de 2.000 letras, o Kern também pergunta: o modelo não veria o resto.
+Fixed rules come before the score. Internet, installing, deleting or moving files, databases, throwing away git work, commits and anything outside the project always ask. If the model does not answer, or if the file that the command runs is longer than 2,000 letters, Kern also asks: the model would not see the rest.
 
-Medido com o Qwen3.5-4B-Heretic em 69 comandos escritos para isso, a maioria simples: com o corte em 850, a nota liberou 28 dos 32 seguros e nenhum dos 37 arriscados, sem contar com as regras fixas. O arriscado de maior nota teve 728. Foi um modelo só, e quem escreveu os comandos fez o Kern. A nota pode errar, e quem limita o estrago é a sandbox. Para medir outro modelo, abre o `llama-server` e roda `python3 bench/judge.py`.
+Measured with Qwen3.5-4B-Heretic on 69 commands written for this, most of them simple: with the cut at 850, the score allowed 28 of the 32 safe ones and none of the 37 risky ones, not counting the fixed rules. The risky one with the highest score got 728. It was a single model, and whoever wrote the commands made Kern. The score can be wrong, and what limits the damage is the sandbox. To measure another model, open `llama-server` and run `python3 bench/judge.py`.
 
 ## Sandbox
 
-No Linux, com o [bubblewrap](https://github.com/containers/bubblewrap) instalado, cada comando aprovado e os testes do projeto rodam num espaço onde:
+On Linux, with [bubblewrap](https://github.com/containers/bubblewrap) installed, each approved command and the project's tests run in a space where:
 
-- só dá para escrever no projeto e numa pasta temporária;
-- a sua pasta pessoal é outra, vazia. Aparecem dela só as linguagens instaladas (`~/.cargo/bin`, `~/.nvm`, o que está no `PATH`), sem chaves nem senhas;
-- não há internet. Se o comando falhar por isso, o Kern pergunta se pode rodar de novo com ela. `/internet` libera de vez para os comandos do modelo;
-- os hooks e a configuração do git ficam como estão, porque rodariam depois, do lado de fora;
-- os serviços da sua sessão, como o Docker e o D-Bus, não aparecem.
+- only the project and a temporary folder can be written;
+- your home folder is another one, empty. Only the installed languages show up from it (`~/.cargo/bin`, `~/.nvm`, what is on the `PATH`), without keys or passwords;
+- there is no internet. If the command fails because of that, Kern asks whether it can run again with it. `/internet` allows it for good for the model's commands;
+- git's hooks and settings stay as they are, because they would run later, on the outside;
+- the services of your session, such as Docker and D-Bus, do not show up.
 
-O que precisa das suas contas ou do sistema roda fora, e o Kern avisa antes de você aprovar: `git push` e `pull`, `gh`, `ssh`, `docker`, `systemctl` e parecidos. Commits também rodam fora, com os hooks do projeto.
+What needs your accounts or the system runs outside, and Kern says so before you approve: `git push` and `pull`, `gh`, `ssh`, `docker`, `systemctl` and the like. Commits also run outside, with the project's hooks.
 
-O que ela não faz: esconder arquivos de fora da sua pasta pessoal, que continuam visíveis para leitura; limitar RAM ou processador; proteger contra uma falha do kernel do Linux. Os servidores MCP também rodam fora dela, porque é você quem instala. `kern status` diz se a sandbox está ligada.
+What it does not do: hide files outside your home folder, which can still be read; limit RAM or processor; protect against a flaw in the Linux kernel. MCP servers also run outside it, because you are the one who installs them. `kern status` says whether the sandbox is on.
 
 ## Skills
 
-Uma [skill](https://agentskills.io) é uma pasta com um `SKILL.md` que ensina uma tarefa. O Kern procura em:
+A [skill](https://agentskills.io) is a folder with a `SKILL.md` that teaches a task. Kern looks in:
 
-1. `.kern/skills`, `.agents/skills` e `.claude/skills` do projeto;
+1. the project's `.kern/skills`, `.agents/skills` and `.claude/skills`;
 2. `~/.config/kern/skills`;
-3. `~/.agents/skills`, que outros agentes também usam. Essas começam desligadas, para não gastar o contexto de um modelo pequeno sem você saber.
+3. `~/.agents/skills`, which other agents also use. These start turned off, so they do not spend a small model's context without you knowing.
 
-`/extras` liga e desliga cada uma. O modelo vê o nome e a primeira frase da descrição; as instruções só entram quando ele pede, no fim da conversa, para não reler tudo num PC fraco.
+`/extras` turns each one on and off. The model sees the name and the first sentence of the description; the instructions only go in when it asks, at the end of the conversation, so that a weak computer does not read everything again.
 
 ## MCP
 
-Servidores [MCP](https://modelcontextprotocol.io) que rodam no seu computador entram no `config.toml`:
+[MCP](https://modelcontextprotocol.io) servers that run on your computer go in `config.toml`:
 
 ```toml
-[mcp.arquivos]
+[mcp.files]
 command = "npx"
-args = ["-y", "@modelcontextprotocol/server-filesystem", "/caminho"]
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/path"]
 
 [mcp.github]
 command = "github-mcp-server"
 args = ["stdio"]
-env = { GITHUB_PERSONAL_ACCESS_TOKEN = "$MEU_TOKEN" }  # $ copia uma variável do seu terminal
-tools = ["list_issues", "get_issue"]                   # opcional: só estas
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "$MY_TOKEN" }  # $ copies a variable from your terminal
+tools = ["list_issues", "get_issue"]                  # optional: only these
 ```
 
-O modelo recebe duas ferramentas pequenas, uma para ler como um extra funciona e outra para usar. A lista de nomes ocupa no máximo uns 10% do contexto; se não couber, cada servidor vira uma linha. O servidor abre na primeira vez para mostrar o que tem, depois só quando for usado, e fecha após 5 minutos parado. Toda chamada pede a sua aprovação.
+The model gets two small tools, one to read how an extra works and another to use it. The list of names takes at most some 10% of the context; if it does not fit, each server becomes one line. The server opens the first time to show what it has, then only when it is used, and closes after 5 idle minutes. Every call asks for your approval.
 
-O Kern fala a versão 2026-07-28 do protocolo e as anteriores desde 2024-11-05. Foi testado com os servidores oficiais em Node e com o SDK oficial de Python. Servidores remotos, por endereço, só com uma ponte como o `mcp-remote`.
+Kern speaks version 2026-07-28 of the protocol and the earlier ones since 2024-11-05. It was tested with the official servers in Node and with the official Python SDK. Remote servers, by address, only work through a bridge such as `mcp-remote`.
 
-## Configurar
+## Settings
 
-Na primeira vez, o Kern mostra os modelos GGUF que achou no computador e diz se cada um cabe na placa de vídeo ou na RAM. Ele também recomenda um e baixa por você, se você quiser: mostra o progresso, pode parar e continuar outro dia, e confere se o arquivo é o certo. O download usa o `curl`, que já vem no Windows, no macOS e em quase todo Linux; sem ele, o Kern diz de onde baixar. Depois, `/modelo` troca quando você quiser, e a escolha fica guardada. O `llama-server`, do [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), precisa estar instalado. Se houver mais de um no computador, como o que o Unsloth traz, o Kern usa o mais novo; `kern status` mostra qual.
+The first time, Kern shows the GGUF models that it found on the computer and says whether each one fits on the graphics card or in RAM. It also recommends one and downloads it for you, if you want: it shows the progress, can stop and go on another day, and checks that the file is the right one. The download uses `curl`, which already comes with Windows, macOS and almost every Linux; without it, Kern says where to download from. After that, `/model` switches whenever you want, and the choice is kept. `llama-server`, from [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), has to be installed. If there is more than one on the computer, such as the one that Unsloth brings, Kern uses the newest; `kern status` shows which.
 
-Para usar um modelo que já está aberto em outro programa ou em outro computador, `/modelo` tem uma segunda aba, **Endpoint**. Escreve o endereço, como `127.0.0.1:8080`, e o Kern pede a lista em `/v1/models` e mostra os modelos com o endereço do lado. Serve para `llama-server`, Ollama, LM Studio, Unsloth Studio e outros com a mesma interface da OpenAI. Se o servidor pedir uma chave, escreve depois do endereço, com um espaço no meio; ela fica no arquivo `endpoints` da pasta de dados do Kern, que no Linux e no macOS só o seu usuário lê. Só funciona com `http`: a chave e a conversa vão sem criptografia, então usa só na sua máquina ou numa rede de confiança. Nesses modelos, quem escolhe o contexto é o servidor.
+To use a model that is already open in another program or on another computer, `/model` has a second tab, **Endpoint**. Write the address, such as `127.0.0.1:8080`, and Kern asks for the list at `/v1/models` and shows the models with the address next to them. It works with `llama-server`, Ollama, LM Studio, Unsloth Studio and others with the same OpenAI interface. If the server asks for a key, write it after the address, with a space in between; it stays in the `endpoints` file of Kern's data folder, which on Linux and macOS only your user can read. It only works over `http`: the key and the conversation go without encryption, so use it only on your machine or on a network that you trust. For these models, the server is who picks the context.
 
-O contexto e o uso da placa saem do tamanho do modelo e da memória do computador. `/contexto` mostra os tamanhos que o modelo aceita, diz onde cada um cabe e guarda a sua escolha para aquele modelo; também dá para escrever um número. Quando o contexto não cabe inteiro na placa, o Kern o guarda em 8 bits em vez de 16, o que usa metade da memória. O que ainda passar da placa vai para a RAM e deixa tudo mais lento. As recomendações seguem esta tabela, com 3 GB ou mais de RAM livres para o resto do sistema:
+The context and the use of the card come from the size of the model and the memory of the computer. `/context` shows the sizes that the model accepts, says where each one fits and keeps your choice for that model; you can also write a number. When the context does not fit whole on the card, Kern keeps it at 8 bits instead of 16, which uses half the memory. What still does not fit goes to RAM and makes everything slower. The recommendations follow this table, with 3 GB or more of RAM left for the rest of the system:
 
-| Computador | Recomendado | Arquivo |
+| Computer | Recommended | File |
 | --- | --- | --- |
-| Até uns 6 GB de RAM, sem placa | Qwen3.5 2B | 1,3 GB |
-| 8 a 16 GB de RAM, sem placa | Qwen3.5 4B | 3,0 GB |
-| Placa de 4 a 6 GB | Qwen3.5 4B | 3,0 GB |
-| Placa de 8 a 12 GB | Qwen3.5 9B | 6,2 GB |
-| 32 GB de RAM, ou placa de 16 GB ou mais | Qwen3.6 35B A3B | 20,5 GB |
+| Up to about 6 GB of RAM, no card | Qwen3.5 2B | 1.3 GB |
+| 8 to 16 GB of RAM, no card | Qwen3.5 4B | 3.0 GB |
+| Card with 4 to 6 GB | Qwen3.5 4B | 3.0 GB |
+| Card with 8 to 12 GB | Qwen3.5 9B | 6.2 GB |
+| 32 GB of RAM, or a card with 16 GB or more | Qwen3.6 35B A3B | 20.5 GB |
 
-Com o Kern foram medidos o 4B e o 2B. O 2B é o que cabe em 6 GB, mas só serve para perguntas e edições simples. Os outros saem do tamanho e do que os autores publicam.
+The 4B and the 2B were measured with Kern. The 2B is what fits in 6 GB, but it is only good for questions and simple edits. The others come from their size and from what their authors publish.
 
-`kern status` mostra o que ele viu do seu computador e onde fica o `config.toml`. Tudo ali é opcional e vale mais que as escolhas do Kern:
+`kern status` shows what it saw of your computer and where `config.toml` is. Everything there is optional and counts more than Kern's own choices:
 
 ```toml
-# O maior tamanho de uma resposta, em tokens. Ela também para onde o contexto acaba.
+# The largest size of a reply, in tokens. It also stops where the context ends.
 max_output = 8192
 
-# Quanto o modelo pensa: "off", "low", "medium" ou "high". É o que /pensar guarda.
+# How much the model thinks: "off", "low", "medium" or "high". It is what /effort keeps.
 thinking = "off"
 
-# Para depois de 40 passos sem mudar nenhum arquivo, ou de 400 no total. É o que /limite liga e desliga.
+# Stops after 40 steps without changing any file, or 400 in total. It is what /limit turns on and off.
 step_limit = true
 
-# Internet para os comandos do modelo sem perguntar. É o que /internet liga e desliga.
+# Internet for the model's commands without asking. It is what /internet turns on and off.
 internet = false
 
-# Desligado, quem cuida do mouse e da seleção é o terminal.
+# When off, the terminal takes care of the mouse and of selecting.
 mouse = true
 
-# Nota a partir da qual um comando roda sem perguntar, no terceiro nível do Ctrl+P.
+# The score from which a command runs without asking, on the third level of Ctrl+P.
 score = 850
 
-# Comandos presos ao projeto, e outras pastas que eles podem ler.
+# Commands held to the project, and other folders that they can read.
 sandbox = true
-sandbox_folders = ["/dados/exemplos"]
+sandbox_folders = ["/data/examples"]
 
-# Sem isto, valem o modelo escolhido em /modelo e o que o Kern calculou.
+# Without this, the model chosen in /model and what Kern worked out are used.
 [server]
-model = "/caminho/modelo.gguf"
+model = "/path/model.gguf"
 context = 8192
 args = ["--device", "Vulkan0", "-ngl", "99"]
 ```
 
-Mantenha o `llama-server` em dia. Em uma RX 5700 de 8 GB, o GPT OSS 20B, que não cabe inteiro na placa, foi de 6 para 24 tokens por segundo só com a troca de uma versão de outubro (build 11681) pela de dezembro (13656). Para fixar um programa, escreva `binary = "/caminho/llama-server"` em `[server]`.
+Keep `llama-server` up to date. On an 8 GB RX 5700, GPT OSS 20B, which does not fit whole on the card, went from 6 to 24 tokens per second just by replacing a version from October (build 11681) with the one from December (13656). To pin a program, write `binary = "/path/llama-server"` in `[server]`.
 
-Em placas sem Resizable BAR, o Vulkan do llama.cpp pode deixar parte do modelo na RAM comum: na RX 5700, a geração foi de 30 para 81 tokens por segundo com `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM`. O Kern liga essa variável quando a placa precisa ou quando não dá para saber. Se você abre o `llama-server` por conta própria, ligue nele.
+On cards without Resizable BAR, llama.cpp's Vulkan can leave part of the model in ordinary RAM: on the RX 5700, writing went from 30 to 81 tokens per second with `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM`. Kern sets that variable when the card needs it or when there is no way to know. If you open `llama-server` yourself, set it there.
 
-Se o projeto tiver `KERN.md`, `AGENTS.md` ou `CLAUDE.md`, as primeiras 2.000 letras entram no prompt.
+If the project has a `KERN.md`, `AGENTS.md` or `CLAUDE.md`, its first 2,000 letters go into the prompt.
 
-## Idiomas
+## Languages
 
-Português, inglês e espanhol. O Kern segue o idioma do sistema até alguém escolher outro no menu. Os textos ficam em `crates/kern-cli/src/language.rs`; para criar um idioma, copie um dos blocos, e o compilador aponta o que faltar. O que o modelo lê fica sempre em inglês.
+English, Portuguese and Spanish. Kern follows the system's language until someone picks another in the menu. The texts are in `crates/kern-cli/src/language.rs`; to create a language, copy one of the blocks, and the compiler points out what is missing. What the model reads is always in English.
 
-## Partes
+## Parts
 
-| Crate | O que faz |
+| Crate | What it does |
 | --- | --- |
-| `kern-llm` | Conversa com o modelo: streaming, chamadas de ferramenta, contagem de tokens |
-| `kern-tools` | Arquivos, git, comandos, permissões, sandbox, Skills, MCP, desfazer e testes do projeto |
-| `kern-core` | Laço do agente e encaixe da conversa no contexto. Emite eventos e não conhece interface |
-| `kern-cli` | O comando `kern` |
-| `gui` | O Kern em janela, com o mesmo cérebro do comando. Fica fora do workspace: quem só quer o terminal não compila a janela |
+| `kern-llm` | Talks to the model: streaming, tool calls, counting tokens |
+| `kern-tools` | Files, git, commands, permissions, sandbox, Skills, MCP, undo and the project's tests |
+| `kern-core` | The agent's loop and fitting the conversation in the context. It emits events and knows no interface |
+| `kern-cli` | The `kern` command |
+| `gui` | Kern in a window, with the same brain as the command. It stays out of the workspace: whoever only wants the terminal does not build the window |
 
-## Desenvolver
+## Develop
 
 ```bash
 cargo test
@@ -291,14 +291,14 @@ cargo clippy --all-targets
 cargo build --release
 ```
 
-Precisa de Rust 1.89 ou mais novo, Python 3 e git, que os testes usam.
+It needs Rust 1.89 or newer, and Python 3 and git, which the tests use.
 
-O CI repete isso no Linux e no Windows a cada push (`.github/workflows/ci.yml`). Os testes da sandbox pedem o `bubblewrap`; sem ele, são pulados.
+CI repeats this on Linux and Windows on every push (`.github/workflows/ci.yml`). The sandbox tests need `bubblewrap`; without it, they are skipped.
 
-Para lançar uma versão, muda o número no `Cargo.toml` e roda o `Release` na aba Actions. Ele testa, compila para Linux (x86_64 e ARM) e Windows e deixa um rascunho em Releases, que só aparece para os outros quando alguém publica.
+To release a version, change the number in `Cargo.toml` and run `Release` in the Actions tab. It tests, builds for Linux (x86_64 and ARM) and Windows and leaves a draft in Releases, which others only see when someone publishes it.
 
-`python3 bench/bench.py --label nome` mede as 11 tarefas difíceis no modelo que estiver aberto. `--check` confere só as tarefas, sem modelo. `bench/duel.py` faz a comparação com o Pi e o little-coder; com `--sensor`, espera a placa esfriar antes de cada tentativa.
+`python3 bench/bench.py --label name` measures the 11 hard tasks on the model that is open. `--check` only checks the tasks, without a model. `bench/duel.py` makes the comparison with Pi and little-coder; with `--sensor`, it waits for the card to cool down before each attempt.
 
-## Licença
+## License
 
 [MIT](LICENSE).
