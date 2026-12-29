@@ -2,7 +2,7 @@
 
 A coding agent for small local models on weak computers, written in Rust. The target is a computer with 8 GB of RAM and no graphics card. It reads the project, edits files, runs tests and uses git, always with permissions decided by the code and not by the model.
 
-- **Light.** One 6 MB file, without Node or Python. It used 6 MB of RAM in the tests, not counting the model.
+- **Light.** One 7 MB file, without Node or Python. It used 6 MB of RAM in the tests, not counting the model.
 - **Short prompt.** Instructions and tools add up to about 800 tokens. Skills and MCP only spend prompt when they are on, and even then only their names go in.
 - **Held to the project.** On Linux, approved commands run in a sandbox: they only change the project, do not see your passwords and have no internet until you allow it.
 - **Everything on your computer.** Kern talks to the `llama-server` on your machine, or to the model server that you choose. It only uses the internet when you ask it to download a model or to update.
