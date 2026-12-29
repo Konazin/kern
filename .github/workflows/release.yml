@@ -1,9 +1,11 @@
-# Uma tag vX.Y.Z compila as versões e deixa um rascunho em Releases. Ninguém baixa nada até alguém publicar.
+# Rodado à mão na aba Actions, compila a versão do Cargo.toml e deixa um rascunho em Releases. Ninguém baixa nada até
+# alguém publicar, e é aí que a tag vX.Y.Z nasce. Um PR que muda este arquivo só ensaia, sem rascunho.
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release.yml]
 
 permissions:
   contents: read
@@ -26,8 +28,6 @@ jobs:
       RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
     steps:
       - uses: actions/checkout@v7
-      - name: A tag é a versão do Cargo.toml
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
       - run: cargo test --locked --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
@@ -42,19 +42,22 @@ jobs:
           if-no-files-found: error
 
   draft:
+    if: github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: out
           merge-multiple: true
       - run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           cd out
-          echo "${GITHUB_REF_NAME#v}" > VERSION
+          echo "$version" > VERSION
           sha256sum kern-* > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Kern ${GITHUB_REF_NAME#v}" --generate-notes *
+          gh release create "v$version" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Kern $version" --generate-notes *
         env:
           GH_TOKEN: ${{ github.token }}
