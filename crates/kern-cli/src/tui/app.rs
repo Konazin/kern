@@ -2213,6 +2213,7 @@ impl App {
                     Stop::Repeating => Some(t().repeating),
                     Stop::Refused => Some(t().refused_a_lot),
                     Stop::NothingDone => Some(t().nothing_done),
+                    Stop::NotTested => Some(t().not_tested),
                     Stop::CutOff => Some(t().cut_off),
                 };
                 if let Some(note) = note {

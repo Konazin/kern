@@ -36,6 +36,9 @@ const CLAIM_LETTERS: usize = 400;
 const NOTHING_DONE: &str = "[You answered that this was done, but you used no tool for it, so nothing was \
      done. Do it now with the tools. If it was done in an earlier request, or you only want to explain, answer again \
      and say exactly that.]";
+const TESTED_PROMPT: &str = include_str!("tested.txt");
+const NOT_TESTED: &str = "[Nothing ran in this request, neither tests nor code, so you cannot say what the tests show. \
+     Run them now with run_command, or answer again without that. If you mean an earlier request, say so.]";
 /// Shorter answers, like "Done.", may well be the same twice.
 const SAME_ANSWER: usize = 80;
 const COPIED: &str = "This text is only the short form of an older call. Write the whole text.";
@@ -115,6 +118,8 @@ pub enum Stop {
     Refused,
     /// The model says it did something, but it used no tool for that, even after being told.
     NothingDone,
+    /// The model talks about the result of tests, and nothing ran, even after being told.
+    NotTested,
     /// The answer reached the output limit and may be incomplete.
     CutOff,
 }
@@ -297,6 +302,7 @@ impl Agent {
         let mut told_unfinished = false;
         let (mut idle, mut edits) = (0, HashSet::new());
         let (mut acted, mut told_same, mut told_claim, mut must_act) = (false, false, false, false);
+        let (mut ran, mut told_untested) = (false, false);
         loop {
             let mut turn = self.next_turn(&system, current, &schemas, thinking, must_act, cancel, listen)?;
             // What left the conversation has to be read again, and that is not going in circles.
@@ -371,6 +377,18 @@ impl Agent {
                         stop = Stop::NothingDone;
                     }
                 }
+                if stop == Stop::Finished
+                    && !ran
+                    && self.report.verification.is_none()
+                    && self.claims_tests(&turn.content, cancel)
+                {
+                    if !told_untested {
+                        told_untested = true;
+                        self.answer_again(turn, NOT_TESTED, current, listen);
+                        continue;
+                    }
+                    stop = Stop::NotTested;
+                }
                 return Ok(Answer { text: turn.content.trim().to_string(), stop });
             }
 
@@ -410,6 +428,8 @@ impl Agent {
                     idle = 0;
                 }
                 acted |= done.status == Status::Done && acts(&call.name);
+                // It ran even when it failed, as a test that does not pass.
+                ran |= call.name == "run_command" && done.status != Status::Denied && runs_code(call);
                 refusals = if done.status == Status::Denied { refusals + 1 } else { 0 };
                 if circles.repeated(call, &done, new_edit) {
                     done.text += WARNING;
@@ -457,6 +477,21 @@ impl Agent {
                 self.history[index].mark_false();
             }
         }
+    }
+
+    /// Whether the answer tells the result of tests. Without a word about them nobody has to be asked, and the question
+    /// goes around the sentences that have it, which often are the last ones.
+    fn claims_tests(&self, answer: &str, cancel: &Cancel) -> bool {
+        static WORDS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\b(test|teste|prueba|passou|passaram|passed|unittest|pytest)").unwrap());
+        let Some(word) = WORDS.find_iter(answer).last() else { return false };
+        let before = answer[..word.start()].chars().rev().take(CLAIM_LETTERS / 2).collect::<Vec<_>>();
+        let part: String =
+            before.into_iter().rev().chain(answer[word.start()..].chars().take(CLAIM_LETTERS / 2)).collect();
+        let question =
+            format!("Reply:\n{part}\n\nDoes the assistant say that tests were run, or what their result is?");
+        let messages = [Message::system(TESTED_PROMPT.trim()), Message::user(question)];
+        self.backend.yes_or_no(&messages, cancel).is_some_and(|yes| yes >= CLAIM)
     }
 
     /// Whether the answer says that work was done. Small models say so without having called anything.
@@ -668,6 +703,15 @@ fn calls_size(calls: &[ToolCall]) -> usize {
 
 fn acts(tool: &str) -> bool {
     !LOOKING.contains(&tool)
+}
+
+/// Whether the command may have tested something. The ones that only look at files did not.
+fn runs_code(call: &ToolCall) -> bool {
+    const ONLY_LOOK: [&str; 12] =
+        ["ls", "cat", "head", "tail", "grep", "rg", "find", "pwd", "wc", "tree", "echo", "git"];
+    let command = call.text("command").unwrap_or_default();
+    let mut parts = command.split(['&', '|', ';']).filter_map(|part| part.split_whitespace().next());
+    parts.any(|program| program != "cd" && !ONLY_LOOK.contains(&program))
 }
 
 /// The text of older calls is cut to save space, and a copy of that would replace a real file.

@@ -387,6 +387,7 @@ pub struct Texts {
     pub context_chosen: fn(usize) -> String,
     pub context_is_fixed: fn(usize) -> String,
     pub nothing_done: &'static str,
+    pub not_tested: &'static str,
     /// `--help`, by subcommand and option. English is written next to the options themselves.
     pub help: &'static [(&'static str, &'static str)],
 }
@@ -782,6 +783,7 @@ pub static ENGLISH: Texts = Texts {
     context_chosen: |tokens| format!("Context of {tokens} tokens from the next message on"),
     context_is_fixed: |tokens| format!("config.toml fixes the context at {tokens} tokens"),
     nothing_done: "The model says it did this, but no file changed and no command ran in this request. Do not trust this answer.",
+    not_tested: "The model talks about the result of tests, but nothing was run in this request. Run them before trusting this answer.",
     help: &[],
 };
 
@@ -1184,6 +1186,7 @@ pub static PORTUGUESE: Texts = Texts {
     context_chosen: |tokens| format!("Contexto de {tokens} tokens a partir da próxima mensagem"),
     context_is_fixed: |tokens| format!("O config.toml fixa o contexto em {tokens} tokens"),
     nothing_done: "O modelo diz que fez, mas nenhum arquivo mudou e nenhum comando rodou neste pedido. Não confie nessa resposta.",
+    not_tested: "O modelo fala do resultado de testes, mas nada foi executado neste pedido. Rode os testes antes de confiar nessa resposta.",
     help: &[
         ("", "Agente de código para modelos locais. Sem comando, abre a interface"),
         ("/project", "Pasta do projeto"),
@@ -1603,6 +1606,7 @@ pub static SPANISH: Texts = Texts {
     context_chosen: |tokens| format!("Contexto de {tokens} tokens desde el próximo mensaje"),
     context_is_fixed: |tokens| format!("config.toml fija el contexto en {tokens} tokens"),
     nothing_done: "El modelo dice que lo hizo, pero ningún archivo cambió ni se ejecutó ningún comando en este pedido. No confíes en esta respuesta.",
+    not_tested: "El modelo habla del resultado de pruebas, pero nada se ejecutó en este pedido. Ejecútalas antes de confiar en esta respuesta.",
     help: &[
         ("", "Agente de código para modelos locales. Sin comando, abre la interfaz"),
         ("/project", "Carpeta del proyecto"),

@@ -43,7 +43,9 @@ impl Backend for Script {
 
     /// Stands for the question of whether an answer says that work was done.
     fn yes_or_no(&self, messages: &[Message], _: &Cancel) -> Option<f64> {
-        Some(if messages.last()?.content.contains("Criei") { 1.0 } else { 0.0 })
+        let about_tests = messages[0].content.contains("tests were run");
+        let claim = if about_tests { "testes passam" } else { "Criei" };
+        Some(if messages.last()?.content.contains(claim) { 1.0 } else { 0.0 })
     }
 
     fn count_prompt(&self, _: &[Message], _: &[Value]) -> Option<usize> {
@@ -369,6 +371,21 @@ fn the_person_is_warned_when_the_model_insists() {
     let last = &seen[3];
     assert!(last[1].content.contains("still not done: cria") && last[1].content.ends_with("e agora?"));
     assert!(!last.iter().any(|message| message.content.contains("Criei")), "the model must not learn from it");
+}
+
+#[test]
+fn nobody_tells_the_result_of_tests_that_did_not_run() {
+    let run_it = |command: &str| call("run_command", json!({"command": command}));
+    let claim = || say("Está certo: os testes passam.");
+    let mut run = Run::new(vec![claim(), run_it("python -m unittest discover -s tests"), claim()], 8192);
+    assert_eq!(run.ask("está certo?").unwrap().stop, Stop::Finished);
+    assert!(run.script.seen.lock().unwrap()[1].last().unwrap().content.contains("Nothing ran"));
+
+    let mut run = Run::new(vec![run_it("ls tests"), claim(), claim()], 8192);
+    assert_eq!(run.ask("está certo?").unwrap().stop, Stop::NotTested);
+    // Kern itself ran them after the edit.
+    let mut run = Run::new(vec![edit("n * 3", "n * 2"), claim()], 8192);
+    assert_eq!(run.ask("conserta").unwrap().stop, Stop::Finished);
 }
 
 #[test]
