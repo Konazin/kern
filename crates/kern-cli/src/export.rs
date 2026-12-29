@@ -50,7 +50,7 @@ fn markdown(session: &Session, project: &str) -> String {
         }
         for step in &turn.steps {
             let arguments: Value = serde_json::from_str(&step.arguments).unwrap_or_default();
-            let target = ["command", "pattern", "path", "action", "message", "name"]
+            let target = ["command", "pattern", "path", "action", "message", "name", "query", "url"]
                 .iter()
                 .find_map(|key| arguments[key].as_str())
                 .unwrap_or_default();

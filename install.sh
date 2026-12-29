@@ -33,11 +33,11 @@ main() {
     mv "$temporary/$file" "$folder/kern"
     echo "Kern is in $folder/kern"
 
-    profile='~/.profile'
-    [ $system = linux ] || profile='~/.zprofile' # what zsh reads there
+    profile=.profile
+    [ $system = linux ] || profile=.zprofile # what zsh reads there
     case ":$PATH:" in
         *":$folder:"*) echo "Open a project folder and run: kern" ;;
-        *) echo "Add it to your PATH: echo 'export PATH=\"$folder:\$PATH\"' >> $profile" ;;
+        *) echo "Add it to your PATH: echo 'export PATH=\"$folder:\$PATH\"' >> ~/$profile" ;;
     esac
     command -v llama-server >/dev/null ||
         echo "Kern also needs llama-server: https://github.com/ggml-org/llama.cpp/releases"

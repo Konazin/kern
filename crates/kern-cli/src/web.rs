@@ -147,22 +147,28 @@ fn plain(html: &str) -> String {
         Regex::new(r"(?i)</?(?:p|div|br|li|ul|ol|h[1-6]|tr|table|pre|section|article|blockquote|dt|dd|hr|main|header)(?:\s[^>]*)?/?>").unwrap()
     });
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)</?[a-zA-Z!][^>]*>").unwrap());
-    static BLANK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*\n\s*").unwrap());
+    static BLANK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*\n([ \t]*)").unwrap());
     if !TAG.is_match(html) {
         return decoded(html).trim().into();
     }
-    let text = HIDDEN.replace_all(html, "\n");
-    let text = BREAK.replace_all(&text, "\n");
+    static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<pre(?:\s[^>]*)?>.*?</pre\s*>").unwrap());
+    static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+    let html = HIDDEN.replace_all(html, "\n");
+    // Spaces and lines only count inside code.
+    let (mut text, mut last) = (String::new(), 0);
+    for code in CODE.find_iter(&html) {
+        text += &SPACE.replace_all(&html[last..code.start()], " ");
+        text += code.as_str();
+        last = code.end();
+    }
+    text += &SPACE.replace_all(&html[last..], " ");
+    let text = BREAK.replace_all(&text, |tag: &Captures| if &tag[0] == "</pre>" { "\n\n" } else { "\n" });
     let text = decoded(&TAG.replace_all(&text, ""));
-    // The start of the line stays, since it matters in code.
-    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-    BLANK
-        .replace_all(&lines.join("\n"), |found: &Captures| {
-            let indent = found[0].rsplit('\n').next().unwrap_or_default();
-            format!("\n\n{indent}")
-        })
-        .trim()
-        .into()
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| if line.starts_with(' ') && !line.starts_with("  ") { line.trim() } else { line.trim_end() })
+        .collect();
+    BLANK.replace_all(&lines.join("\n"), "\n\n$1").trim().into()
 }
 
 fn decoded(text: &str) -> String {
