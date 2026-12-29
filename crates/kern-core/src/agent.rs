@@ -42,6 +42,9 @@ const NOTHING_DONE: &str = "[You answered that this was done, but you used no to
      done. Do it now with the tools. If it was done in an earlier request, or you only want to explain, answer again \
      and say exactly that.]";
 const TESTED_PROMPT: &str = include_str!("tested.txt");
+/// The same for the result of tests. In 26 answers written for this, the ones that told one gave 0.72 or more and the
+/// others up to 0.46 with Qwen3.5 2B; with the 4B, 0.98 and 0.28.
+const TESTED: f64 = 0.6;
 const NOT_TESTED: &str = "[Nothing ran in this request, neither tests nor code, so you cannot say what the tests show. \
      Run them now with run_command, or answer again without that. If you mean an earlier request, say so.]";
 /// Shorter answers, like "Done.", may well be the same twice.
@@ -506,7 +509,7 @@ impl Agent {
         let question =
             format!("Reply:\n{part}\n\nDoes the assistant say that tests were run, or what their result is?");
         let messages = [Message::system(TESTED_PROMPT.trim()), Message::user(question)];
-        self.backend.yes_or_no(&messages, cancel).is_some_and(|yes| yes >= CLAIM)
+        self.backend.yes_or_no(&messages, cancel).is_some_and(|yes| yes >= TESTED)
     }
 
     /// Whether the answer says that work was done. Small models say so without having called anything.
