@@ -2,16 +2,16 @@
 
 A coding agent for small local models on weak computers, written in Rust. The target is a computer with 8 GB of RAM and no graphics card. It reads the project, edits files, runs tests and uses git, always with permissions decided by the code and not by the model.
 
-- **Light.** One 7 MB file, without Node or Python. It used 6 MB of RAM in the tests, not counting the model.
+- **Light.** One 9 MB file, without Node or Python. It used 6 MB of RAM in the tests, not counting the model.
 - **Short prompt.** Instructions and tools add up to about 800 tokens. Skills and MCP only spend prompt when they are on, and even then only their names go in.
 - **Held to the project.** On Linux, approved commands run in a sandbox: they only change the project, do not see your passwords and have no internet until you allow it.
-- **Everything on your computer.** Kern talks to the `llama-server` on your machine, or to the model server that you choose. It only uses the internet when you ask it to download a model or to update.
+- **Everything on your computer.** Kern talks to the `llama-server` on your machine, or to the model server that you choose. It only uses the internet when you ask it to download a model or to update, or if you turn on the web search.
 
-It works with real models on Linux. On Windows it passes the automatic tests, but nobody has used it day to day yet, and there is no sandbox there. The interface speaks English, Portuguese and Spanish.
+It works with real models on Linux. On Windows it passes the automatic tests, but nobody has used it day to day yet, and there is no sandbox there. On macOS it is new: it passes the same tests, also without a sandbox. The interface speaks English, Portuguese and Spanish.
 
 ## Install
 
-Linux:
+Linux and macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Konazin/kern/main/install.sh | sh
@@ -112,10 +112,11 @@ kern status                                    # is the model ready?
 kern                                           # opens the interface in this folder
 kern run -m "what does this project do?"       # only reads
 kern run --write --commands auto -m "fix the failing test"
+kern run -c -m "now write a test for it"       # goes on with the latest conversation
 kern undo                                      # undoes the latest request
 ```
 
-Without `--write`, nothing changes in the project. `--commands auto` approves only commands that read the project or run its tests; with `--write` and the sandbox, also the project's own code and `python -c`. `--allow-command` and `--allow-tool` approve a command or an MCP tool by name. `kern run --help` lists the rest, and `--json` replaces the output with an object for scripts.
+Without `--write`, nothing changes in the project. `--commands auto` approves only commands that read the project or run its tests; with `--write` and the sandbox, also the project's own code and `python -c`. `--allow-command` and `--allow-tool` approve a command or an MCP tool by name. `-c` goes on with the latest conversation of the project, or starts one, and keeps it, so it also shows up in the interface; without it, `kern run` remembers nothing. Close that conversation in the interface before, or the last one to answer is the one that stays. `kern run --help` lists the rest, and `--json` replaces the output with an object for scripts.
 
 In the interface, `/` shows the commands, `Ctrl+R` opens another project in a tab and `/reopen` brings back the tabs of the last time, each with its conversation.
 
@@ -217,11 +218,23 @@ The model gets two small tools, one to read how an extra works and another to us
 
 Kern speaks version 2026-07-28 of the protocol and the earlier ones since 2024-11-05. It was tested with the official servers in Node and with the official Python SDK. Remote servers, by address, only work through a bridge such as `mcp-remote`.
 
+## Web
+
+It comes turned off, and while it is off the model does not even know that it exists. In `/extras`, turn on **Web search** and the model gets two tools: `web_search`, which brings six results, and `web_page`, which reads the text of a page, whole or only the parts with some words.
+
+Each search and each page asks first and shows exactly what goes out, because what the model writes there leaves your computer. "Always" is worth for that tool until you close Kern. It does not open addresses of your computer or of your network. What a page says is only information for the model, but a page can still try to trick it: that is why everything else keeps asking as before. In `kern run`, `--allow-tool web_search` and `--allow-tool web_page` allow them.
+
+The searches go to DuckDuckGo, with no account or key, through the page that it makes for simple browsers. It may refuse whoever searches too much. If you have a [SearXNG](https://docs.searxng.org), write its address in `config.toml`, with `json` turned on in its `search.formats`:
+
+```toml
+search = "http://127.0.0.1:8888"
+```
+
 ## Settings
 
 The first time, Kern shows the GGUF models that it found on the computer and says whether each one fits on the graphics card or in RAM. It also recommends one and downloads it for you, if you want: it shows the progress, can stop and go on another day, and checks that the file is the right one. The download uses `curl`, which already comes with Windows, macOS and almost every Linux; without it, Kern says where to download from. After that, `/model` switches whenever you want, and the choice is kept. `llama-server`, from [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), has to be installed. If there is more than one on the computer, such as the one that Unsloth brings, Kern uses the newest; `kern status` shows which.
 
-To use a model that is already open in another program or on another computer, `/model` has a second tab, **Endpoint**. Write the address, such as `127.0.0.1:8080`, and Kern asks for the list at `/v1/models` and shows the models with the address next to them. It works with `llama-server`, Ollama, LM Studio, Unsloth Studio and others with the same OpenAI interface. If the server asks for a key, write it after the address, with a space in between; it stays in the `endpoints` file of Kern's data folder, which on Linux and macOS only your user can read. It only works over `http`: the key and the conversation go without encryption, so use it only on your machine or on a network that you trust. For these models, the server is who picks the context.
+To use a model that is already open in another program or on another computer, `/model` has a second tab, **Endpoint**. Write the address, such as `127.0.0.1:8080`, and Kern asks for the list at `/v1/models` and shows the models with the address next to them. It works with `llama-server`, Ollama, LM Studio, Unsloth Studio and others with the same OpenAI interface. If the server asks for a key, write it after the address, with a space in between; it stays in the `endpoints` file of Kern's data folder, which on Linux and macOS only your user can read. With `https://` in front, such as `https://my-server.com`, the key and the conversation go encrypted, and Kern accepts the certificates that your system accepts. Without it they go open, so use that only on your machine or on a network that you trust. For these models, the server is who picks the context.
 
 The context and the use of the card come from the size of the model and the memory of the computer. `/context` shows the sizes that the model accepts, says where each one fits and keeps your choice for that model; you can also write a number. When the context does not fit whole on the card, Kern keeps it at 8 bits instead of 16, which uses half the memory. What still does not fit goes to RAM and makes everything slower. The recommendations follow this table, with 3 GB or more of RAM left for the rest of the system:
 

@@ -101,6 +101,7 @@ fn status(project: &Path, config: &Config) -> Result<ExitCode, String> {
         let state = if catalog.is_on(&extra) { "" } else { texts.extra_off };
         match &extra {
             Extra::Skill { name, .. } => line("skill", &format!("{name}{state}")),
+            Extra::Web => line("web", if state.is_empty() { texts.web_on } else { texts.web_off }),
             Extra::Server { name, tools: 0 } => line("mcp", &format!("{name}{state}")),
             Extra::Server { name, tools } => line("mcp", &format!("{name}, {}{state}", (texts.tools)(*tools))),
         }

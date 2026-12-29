@@ -1606,6 +1606,7 @@ impl App {
             let mark = if self.info.extras.is_on(&extra) { "●" } else { "○" };
             let (name, detail) = match &extra {
                 Extra::Skill { name, description, .. } => (name, format!("Skill · {}", short(description, 44))),
+                Extra::Web => (&t().web_name.into(), t().web_about.into()),
                 Extra::Server { name, tools: 0 } => (name, "MCP".into()),
                 Extra::Server { name, tools } => (name, format!("MCP · {}", (t().tools)(*tools))),
             };

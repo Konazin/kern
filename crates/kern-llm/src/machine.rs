@@ -204,7 +204,13 @@ fn installed_memory() -> Option<u64> {
     (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullTotalPhys)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+#[cfg(target_os = "macos")]
+fn installed_memory() -> Option<u64> {
+    let output = Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).stdin(Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
 fn installed_memory() -> Option<u64> {
     None
 }

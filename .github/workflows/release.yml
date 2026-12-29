@@ -17,6 +17,8 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, file: kern-linux-x86_64 }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, file: kern-linux-aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, file: kern-macos-aarch64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, file: kern-macos-x86_64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, file: kern-windows-x86_64.exe }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -29,6 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      # O HTTPS traz um pouco de C, que precisa do compilador da musl.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
       - run: cargo test --locked --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - run: |

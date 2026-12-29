@@ -19,7 +19,7 @@ use kern_cli::tui::star::{Stage, facts, glow};
 use kern_cli::tui::tabs::Tabs;
 use kern_cli::tui::worker::Level;
 use kern_cli::tui::{Shared, clock_time};
-use kern_cli::{config, models, projects};
+use kern_cli::{config, explain, models, projects};
 use kern_llm::{Machine, Message, ModelFile, Thinking, estimate_tokens};
 use kern_tools::{Approval, Decision, Extra as Addition, Workspace};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
@@ -336,7 +336,7 @@ fn question_text(question: &Question) -> (String, String) {
         Approval::Write { .. } => Default::default(),
         Approval::Command { command } | Approval::Verify { command, .. } => (command.clone(), question.note.into()),
         Approval::Internet { command } => (command.clone(), t().internet_why.into()),
-        Approval::External { source, arguments, .. } => (arguments.clone(), (t().from_outside)(source)),
+        Approval::External { source, arguments, .. } => (arguments.clone(), explain::outside(source)),
         Approval::Commit { message, paths, summary } => {
             (message.clone(), if summary.trim().is_empty() { paths.join("\n") } else { summary.clone() })
         }
@@ -1882,6 +1882,7 @@ impl Gui {
                     let tokens = estimate_tokens(&[Message::user(format!("{name}: {description}"))], &[]);
                     (name, "Skill".to_string(), description.clone(), Some(tokens))
                 }
+                Addition::Web => (&t().web_name.into(), "Web".into(), t().web_about.into(), None),
                 Addition::Server { name, tools: 0 } => (name, "MCP".into(), String::new(), None),
                 Addition::Server { name, tools } => (name, "MCP".into(), (texts.tools)(*tools), None),
             };

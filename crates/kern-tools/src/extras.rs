@@ -36,6 +36,8 @@ pub enum Extra {
         name: String,
         tools: usize,
     },
+    /// Searches and pages of the internet, by whoever shows Kern.
+    Web,
 }
 
 #[derive(Default)]

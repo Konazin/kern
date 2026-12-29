@@ -12,7 +12,7 @@ use std::time::Instant;
 use clap::Args;
 use kern_core::{Agent, Answer, Error, Event, Report, Stop};
 use kern_llm::{Cancel, HttpBackend, LocalServer};
-use kern_tools::{Access, Approval, Status, Summary, Toolbox, Workspace};
+use kern_tools::{Access, Approval, Moment, Status, Summary, Toolbox, Workspace};
 use serde_json::{Value, json};
 
 use crate::approve::{self, Commands, Rules};
@@ -21,6 +21,7 @@ use crate::explain::{describe, explain, explain_model};
 use crate::extras::Catalog;
 use crate::language::{ENGLISH, t};
 use crate::models::Models;
+use crate::sessions::{Session, Store, now};
 
 /// The work was done, but the project's tests fail.
 const UNVERIFIED: u8 = 2;
@@ -31,6 +32,9 @@ pub struct Options {
     /// What to do; without it, reads standard input
     #[arg(short, long = "message", value_name = "TASK")]
     message: Option<String>,
+    /// Goes on with the project's latest conversation, or starts one, and saves it
+    #[arg(short = 'c', long = "continue")]
+    going_on: bool,
     /// Allows creating and editing the project's files
     #[arg(long)]
     write: bool,
@@ -75,6 +79,7 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
         settings.prompt = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
 
+    let store = options.going_on.then(|| Store::open(&data, &workspace));
     let sandbox = config.sandbox(&data)?;
     let internet = config.internet(&data);
     let rules = Arc::new(Rules {
@@ -126,6 +131,14 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     };
 
     let mut agent = Agent::new(Arc::new(backend), tools, settings);
+    let asked = now();
+    let mut session =
+        store.as_ref().map(|store| store.list().into_iter().next().unwrap_or_else(|| Session::new(&task)));
+    if let Some(session) = &session {
+        agent.set_history(session.turns.clone());
+        // So that undoing in the interface also knows what is done here.
+        agent.tools().set_moment(Moment { conversation: session.id, time: asked });
+    }
     let started = Instant::now();
     let result = agent.ask(&task, &cancel, &mut |event| {
         if !options.quiet {
@@ -134,6 +147,14 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     });
     let seconds = started.elapsed().as_secs_f64();
 
+    if let Some((store, session)) = store.as_ref().zip(session.as_mut()).filter(|_| result.is_ok()) {
+        // Old conversations do not have the time of each question.
+        session.asked.resize(agent.history().len().saturating_sub(1), 0);
+        session.asked.push(asked);
+        session.turns = agent.history().to_vec();
+        session.updated = now();
+        store.save(session).map_err(|error| (t().not_saved)(&error.to_string()))?;
+    }
     let report = agent.report();
     let denied = rules.denied.lock().unwrap().clone();
     if options.json {
