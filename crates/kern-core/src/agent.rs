@@ -30,6 +30,14 @@ const EVER_LIMIT: usize = 6;
 const WARNINGS: usize = 2;
 const WARNING: &str = "\n\n[You already made this exact call and got this same result. Do not make it again. \
      Use what you have, or try something different: read another file, or make a different edit.]";
+/// The same tests failing this many times, with other edits in between, mean that the idea behind the edits is wrong.
+/// Then the model hears it and thinks before the next edit.
+const SAME_FAILURE: usize = 4;
+/// And after this many it is not going to find out.
+const HOPELESS: usize = 12;
+const RETHINK: &str = "\n\n[This already failed the same way before, after different edits, so the cause is not what you \
+     thought. Do not patch the same lines again. Take one failing test, compare the value that it expects with what the \
+     code gives, follow the code step by step until they part, and then write that whole function again.]";
 /// Tools that only look. A request that used nothing else did not do anything.
 const LOOKING: [&str; 5] = ["list_files", "search_files", "read_file", "git", "load_extra"];
 const CLAIM_PROMPT: &str = include_str!("claim.txt");
@@ -42,6 +50,9 @@ const NOTHING_DONE: &str = "[You answered that this was done, but you used no to
      done. Do it now with the tools. If it was done in an earlier request, or you only want to explain, answer again \
      and say exactly that.]";
 const TESTED_PROMPT: &str = include_str!("tested.txt");
+/// The same for the result of tests. In 26 answers written for this, the ones that told one gave 0.72 or more and the
+/// others up to 0.46 with Qwen3.5 2B; with the 4B, 0.98 and 0.28.
+const TESTED: f64 = 0.6;
 const NOT_TESTED: &str = "[Nothing ran in this request, neither tests nor code, so you cannot say what the tests show. \
      Run them now with run_command, or answer again without that. If you mean an earlier request, say so.]";
 /// Shorter answers, like "Done.", may well be the same twice.
@@ -208,6 +219,24 @@ impl Circles {
     }
 }
 
+/// What failed in the output of a command, without what changes from one run to the next. `None` when it went well.
+fn failure(output: &str) -> Option<String> {
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+        let tests = r"(?:FAIL|ERROR|FAILED|--- FAIL):?\s+\S+.*|test \S+ \.\.\. FAILED|not ok .*";
+        Regex::new(&format!(r"(?m)^\s*(?:{tests}|\[ERROR\] .*\]\s.*|error(?:\[\w+\])?: .*)$")).unwrap()
+    });
+    static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"0x[0-9a-f]+|\d+").unwrap());
+    let (first, rest) = output.split_once('\n').unwrap_or((output, ""));
+    if !first.starts_with("exit code ") || first == "exit code 0" {
+        return None;
+    }
+    let mut names: Vec<&str> = NAMES.find_iter(rest).map(|name| name.as_str().trim()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let what = if names.is_empty() { rest.trim().into() } else { names.join("\n") };
+    Some(NUMBERS.replace_all(&what, "").into_owned())
+}
+
 /// What a tool call left behind.
 struct Done {
     /// For the model.
@@ -314,8 +343,12 @@ impl Agent {
         let (mut idle, mut contents) = (0, HashSet::new());
         let (mut acted, mut told_same, mut told_claim, mut must_act) = (false, false, false, false);
         let (mut ran, mut told_untested) = (false, false);
+        // Each failure of the project, with how many times it came after an edit.
+        let (mut failures, mut edited, mut rethink, mut hopeless) = (HashMap::new(), true, false, false);
         loop {
-            let mut turn = self.next_turn(&system, current, &schemas, thinking, must_act, cancel, listen)?;
+            let effort = if rethink { self.harder(thinking) } else { thinking };
+            rethink = false;
+            let mut turn = self.next_turn(&system, current, &schemas, effort, must_act, cancel, listen)?;
             // What left the conversation has to be read again, and once or twice that is not going in circles.
             if std::mem::take(&mut self.shortened) {
                 circles.recent.clear();
@@ -446,8 +479,22 @@ impl Agent {
                 // It ran even when it failed, as a test that does not pass.
                 ran |= call.name == "run_command" && done.status != Status::Denied && runs_code(call);
                 refusals = if done.status == Status::Denied { refusals + 1 } else { 0 };
+                edited |= done.changed.is_some();
                 if circles.repeated(call, &done, new_edit) {
                     done.text += WARNING;
+                } else if call.name == "run_command"
+                    && runs_code(call)
+                    && edited
+                    && let Some(failure) = failure(&done.text)
+                {
+                    edited = false;
+                    let times = failures.entry(failure).or_insert(0);
+                    *times += 1;
+                    if *times % SAME_FAILURE == 0 {
+                        done.text += RETHINK;
+                        rethink = true;
+                    }
+                    hopeless |= *times >= HOPELESS;
                 }
                 current.push(Message::tool(call, done.text));
             }
@@ -463,7 +510,7 @@ impl Agent {
                     listen,
                 );
             }
-            if circles.stuck() {
+            if circles.stuck() || hopeless {
                 return self.wrap_up(
                     Stop::Repeating,
                     unchecked,
@@ -506,7 +553,7 @@ impl Agent {
         let question =
             format!("Reply:\n{part}\n\nDoes the assistant say that tests were run, or what their result is?");
         let messages = [Message::system(TESTED_PROMPT.trim()), Message::user(question)];
-        self.backend.yes_or_no(&messages, cancel).is_some_and(|yes| yes >= CLAIM)
+        self.backend.yes_or_no(&messages, cancel).is_some_and(|yes| yes >= TESTED)
     }
 
     /// Whether the answer says that work was done. Small models say so without having called anything.
@@ -555,6 +602,12 @@ impl Agent {
             Err(_) => String::new(),
         };
         Ok(Answer { text, stop })
+    }
+
+    /// For the one reply that needs thinking, if the model can do it without reading everything again.
+    fn harder(&self, thinking: Thinking) -> Thinking {
+        let can = self.backend.abilities().is_some_and(|model| !model.effort_in_prompt());
+        if can && thinking == Thinking::Off { Thinking::Low } else { thinking }
     }
 
     /// For a reply that does not need thinking. Some models read their effort in the first lines of the prompt, and
@@ -746,4 +799,27 @@ fn copied_a_cut_text(call: &ToolCall) -> bool {
 fn target(call: &ToolCall) -> String {
     let value = ["command", "pattern", "path", "action", "message", "name"].iter().find_map(|key| call.text(key));
     one_line(&value.unwrap_or_default(), 90)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_failure_is_known_in_another_run() {
+        let python = |ms: u32, got: &str| {
+            format!(
+                "exit code 1\nF.\nFAIL: test_title (test_text.TestText.test_title)\nAssertionError: '{got}' != 'a'\nRan 2 tests in 0.0{ms}s\nFAILED (failures=1)"
+            )
+        };
+        assert_eq!(failure(&python(1, "b")), failure(&python(2, "c")));
+        assert_ne!(failure(&python(1, "b")), failure("exit code 1\nFAIL: test_other (x)\nFAILED (failures=1)"));
+        let java = |line| format!("exit code 1\n[ERROR] /p/A.java:[{line},8] cannot find symbol\n[ERROR] For more");
+        assert_eq!(failure(&java(12)), failure(&java(15)));
+        assert_ne!(failure(&java(12)), failure("exit code 1\n[ERROR] /p/B.java:[1,8] ';' expected"));
+        assert!(failure("exit code 2\nsomething else").is_some());
+        for fine in ["exit code 0\nFAIL: x", "Error: not found", "stopped after 5s"] {
+            assert_eq!(failure(fine), None);
+        }
+    }
 }

@@ -553,6 +553,21 @@ fn coming_back_to_an_earlier_content_is_not_progress() {
     assert!(run.calls_left() > 25, "{}", run.calls_left());
 }
 
+#[test]
+fn edits_that_always_fail_the_same_way_make_it_think_again_and_then_stop() {
+    let mut replies = Vec::new();
+    for n in 3..40 {
+        replies.push(edit(&format!("n * {n}"), &format!("n * {}", n + 1)));
+        replies.push(call("run_command", json!({"command": "python -m unittest discover -s tests"})));
+    }
+    let mut run = Run::new(replies, 100_000);
+    assert_eq!(run.ask("conserte").unwrap().stop, Stop::Repeating);
+    let seen = run.script.seen.lock().unwrap();
+    let hints: Vec<usize> =
+        (0..seen.len()).filter(|n| seen[*n].last().unwrap().content.contains("Do not patch")).collect();
+    assert_eq!(hints, [8, 16]);
+}
+
 /// Another order makes the server read the call again, and shows the model a call that it did not write.
 #[test]
 fn a_call_goes_back_in_the_order_it_was_written() {
