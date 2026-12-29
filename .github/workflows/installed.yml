@@ -1,0 +1,98 @@
+# O que os testes comuns não veem: instalar, atualizar, usar num terminal de verdade e abrir um modelo.
+name: Installed
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - install.sh
+      - install.ps1
+      - crates/kern-cli/src/update.rs
+      - crates/kern-cli/src/tui/mod.rs
+      - crates/kern-llm/src/server.rs
+      - .github/*.py
+      - .github/workflows/installed.yml
+
+permissions:
+  contents: read
+
+env:
+  MODEL: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, shell: bash }
+          - { os: ubuntu-24.04-arm, shell: bash }
+          - { os: windows-latest, shell: pwsh }
+          - { os: windows-latest, shell: powershell } # a 5.1, que já vem no Windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os != 'Windows'
+        run: |
+          sh < install.sh
+          ~/.local/bin/kern --version
+      - if: runner.os == 'Windows' && matrix.shell == 'pwsh'
+        shell: pwsh
+        run: &windows |
+          Get-Content -Raw install.ps1 | iex
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($path -notlike '*Programs\kern*') { throw "not on the PATH: $path" }
+          & "$env:LOCALAPPDATA\Programs\kern\kern.exe" --version
+          if ($LASTEXITCODE) { throw 'it does not open' }
+          Get-Content -Raw install.ps1 | iex
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -like '*Programs\kern').Count -ne 1) { throw 'twice on the PATH' }
+      - if: runner.os == 'Windows' && matrix.shell == 'powershell'
+        shell: powershell
+        run: *windows
+
+  use:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, llama: ubuntu-x64.tar.gz, pty: ptyprocess, exe: '' }
+          - { os: windows-latest, llama: win-cpu-x64.zip, pty: pywinpty, exe: .exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - run: python3 -m pip install -q --break-system-packages pyte ${{ matrix.pty }} || python -m pip install -q pyte ${{ matrix.pty }}
+      - name: terminal
+        run: python .github/terminal.py target/release/kern${{ matrix.exe }}
+      - name: model
+        run: |
+          mkdir -p ../llama && cd ../llama
+          gh release download --repo ggml-org/llama.cpp --pattern '*bin-${{ matrix.llama }}'
+          case '${{ matrix.llama }}' in *.zip) 7z x *.zip > /dev/null ;; *) tar xzf *.tar.gz ;; esac
+          curl -fsSL "$MODEL" -o model.gguf
+          server=$(find . -name 'llama-server${{ matrix.exe }}' | head -1)
+          python "$GITHUB_WORKSPACE/.github/real_model.py" "$GITHUB_WORKSPACE/target/release/kern${{ matrix.exe }}" "$server" model.gguf
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # Uma versão mais velha do que qualquer outra tem que virar a publicada.
+      - name: update
+        run: |
+          sed -i 's/^version = ".*"$/version = "0.0.1"/' Cargo.toml
+          cargo build --release
+          mkdir ../old && cp target/release/kern${{ matrix.exe }} ../old/ && cd ../old
+          ./kern${{ matrix.exe }} --version | grep -F 0.0.1
+          ./kern${{ matrix.exe }} update
+          ./kern${{ matrix.exe }} --version | tee version
+          ! grep -F 0.0.1 version
+          ./kern${{ matrix.exe }} update

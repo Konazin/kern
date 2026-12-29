@@ -39,6 +39,8 @@ const SHORT_DIFF: usize = 14;
 const WHEEL: usize = 3;
 /// Keys typed just before a question appears were meant for the message box.
 pub const TYPING: Duration = Duration::from_millis(600);
+/// How long a letter that answers a question waits, because it may be the first one of a message.
+const DECIDED: Duration = Duration::from_millis(400);
 /// After Ctrl+C stops something, a second one this soon still means the same.
 const INSISTING: Duration = Duration::from_secs(1);
 /// Clicks this close in time count as a double click.
@@ -342,6 +344,8 @@ pub struct Question {
     pub scroll: usize,
     /// Lines that do not fit on the screen.
     pub hidden: usize,
+    /// The answer whose key was just pressed.
+    pub leaning: Option<(Choice, Instant)>,
 }
 
 impl Question {
@@ -557,7 +561,7 @@ impl App {
         (self.selection, self.press) = (None, None);
         // The next key may still be meant for the other tab.
         if let Some(question) = &mut self.question {
-            question.since = now;
+            (question.since, question.leaning) = (now, None);
         }
         // The language may have changed since the last visit.
         self.entries.iter_mut().for_each(|entry| entry.lines = None);
@@ -599,6 +603,7 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        self.decide();
         if self.notice.is_some() && self.notice().is_none() {
             self.notice = None;
         }
@@ -1046,6 +1051,7 @@ impl App {
 
     fn key_in_question(&mut self, key: KeyEvent, typed_before: Instant) {
         let Some(question) = &mut self.question else { return };
+        let leaning = question.leaning.take();
         match key.code {
             KeyCode::Up => question.scroll = question.scroll.saturating_sub(1),
             KeyCode::Down => question.scroll += 1,
@@ -1053,6 +1059,11 @@ impl App {
             KeyCode::PageDown => question.scroll += 10,
             KeyCode::Tab => self.choose(Choice::Explain),
             KeyCode::Esc => self.stop(),
+            KeyCode::Enter => {
+                if let Some((choice, _)) = leaning {
+                    self.choose(choice);
+                }
+            }
             // Ctrl+T runs the tests elsewhere, and must not allow everything here.
             KeyCode::Char(_) if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {}
             KeyCode::Char(letter) => {
@@ -1061,8 +1072,9 @@ impl App {
                     self.last_letter = Some(Instant::now());
                     return;
                 }
-                let was_writing = question.since.saturating_duration_since(typed_before) < TYPING;
+                let was_writing = typed_before <= question.since && question.since - typed_before < TYPING;
                 if was_writing && question.since.elapsed() < TYPING {
+                    self.last_letter = Some(Instant::now());
                     return;
                 }
                 if letter == '!' {
@@ -1074,17 +1086,32 @@ impl App {
                     return self.editor.insert("!");
                 }
                 let (letter, texts) = (letter.to_ascii_uppercase(), t());
-                if letter == texts.yes_key {
-                    self.choose(Choice::Yes);
+                let choice = if letter == texts.yes_key {
+                    Some(Choice::Yes)
                 } else if letter == texts.always_key {
-                    self.choose(Choice::Always);
+                    Some(Choice::Always)
                 } else if letter == texts.no_key {
-                    self.choose(Choice::No);
+                    Some(Choice::No)
                 } else {
-                    self.last_letter = Some(Instant::now());
+                    None
+                };
+                match (leaning, choice) {
+                    (None, Some(choice)) => question.leaning = Some((choice, Instant::now())),
+                    // No message starts with the same letter twice, so the person is insisting.
+                    (Some((before, _)), Some(choice)) if before == choice => self.choose(choice),
+                    _ => self.last_letter = Some(Instant::now()),
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The letter that answers a question was not the start of a word.
+    fn decide(&mut self) {
+        if let Some((choice, at)) = self.question.as_ref().and_then(|question| question.leaning)
+            && at.elapsed() >= DECIDED
+        {
+            self.choose(choice);
         }
     }
 
@@ -1886,6 +1913,7 @@ impl App {
                     explaining: false,
                     scroll: 0,
                     hidden: 0,
+                    leaning: None,
                 });
             }
             News::Judging => self.doing(Activity::Thinking, t().judging),
@@ -2362,6 +2390,12 @@ mod tests {
         }
     }
 
+    /// Lets the key that was pressed become an answer.
+    fn decide(app: &mut App) {
+        thread::sleep(DECIDED);
+        app.tick();
+    }
+
     #[test]
     fn a_letter_meant_for_the_message_never_approves_an_edit() {
         let (_folder, mut app, _jobs) = app();
@@ -2374,6 +2408,7 @@ mod tests {
         assert!(answer.try_recv().is_err());
         thread::sleep(TYPING);
         press(&mut app, "y");
+        decide(&mut app);
         assert_eq!(answer.try_recv(), Ok(Decision::Yes));
         assert_eq!(app.editor.text(), "mai");
     }
@@ -2394,7 +2429,45 @@ mod tests {
         assert!(answer.try_recv().is_err() && !app.rules.lock().unwrap().all_edits);
         thread::sleep(TYPING);
         press(&mut app, "n");
+        decide(&mut app);
         assert_eq!(answer.try_recv(), Ok(false.into()));
+    }
+
+    #[test]
+    fn a_message_that_starts_with_the_letter_of_an_answer_is_not_one() {
+        for (keys, expected) in [
+            ("yet another", None),
+            ("also", None),
+            ("n", Some(false.into())),
+            ("yy", Some(Decision::Yes)),
+            ("y\n", Some(Decision::Yes)),
+        ] {
+            let (_folder, mut app, _jobs) = app();
+            press(&mut app, "corrige\n");
+            thread::sleep(TYPING);
+            let (reply, answer) = mpsc::channel();
+            let request = Approval::Command { command: "make".into() };
+            app.receive(News::Approve { request, score: None, reply });
+            press(&mut app, keys);
+            decide(&mut app);
+            assert_eq!(answer.try_recv().ok(), expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn the_answers_fit_in_a_narrow_window() {
+        let (_folder, mut app, _jobs) = app();
+        press(&mut app, "corrige\n");
+        let request = Approval::Command { command: "make".into() };
+        app.receive(News::Approve { request, score: None, reply: mpsc::channel().0 });
+        for width in [40, 50, 60, 80, 120] {
+            let screen = draw_at(&mut app, width);
+            let line = screen.lines().find(|line| line.contains(" Y ")).unwrap();
+            let answers: Vec<_> = app.hits.iter().filter(|(_, hit)| matches!(hit, Hit::Answer(_))).collect();
+            assert!(line.contains(" A ") && line.contains(" N ") && line.ends_with('│'), "{width}: {line}");
+            assert!(line.contains("Refuse"), "{width}: {line}");
+            assert!(answers.len() >= 3 && answers.iter().all(|(place, _)| place.width > 4 && place.right() < width));
+        }
     }
 
     #[test]
@@ -2446,12 +2519,16 @@ mod tests {
 
     /// Draws the screen as it would be, and returns its text.
     fn draw(app: &mut App) -> String {
-        let backend = ratatui::backend::TestBackend::new(80, 30);
+        draw_at(app, 80)
+    }
+
+    fn draw_at(app: &mut App, width: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mark = Mark { name: "loja".into(), signal: Signal::Quiet, twinkle: None };
         terminal.draw(|frame| view::draw(frame, app, &[mark], 0, Clock::default())).unwrap();
         let buffer = terminal.backend().buffer();
-        let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        let row = |y| (0..width).map(|x| buffer[(x, y)].symbol()).collect::<String>();
         (0..30).map(|y| row(y).trim_end().to_string() + "\n").collect()
     }
 
@@ -2575,6 +2652,7 @@ mod tests {
         assert_eq!(app.ran, ["$ echo nao\nnao\n(exit code 0)"]);
         assert!(app.still_running()[0].starts_with("$ sleep 30; yes yes\n"));
         press(&mut app, &t().yes_key.to_string());
+        decide(&mut app);
         assert_eq!(answer.try_recv(), Ok(Decision::Yes));
         app.stop();
         while !app.shells.is_empty() {
