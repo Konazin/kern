@@ -380,6 +380,7 @@ pub struct Texts {
     pub no_version: With,
     pub wrong_version: &'static str,
     pub not_opened: With,
+    pub no_model: With,
     pub find_context: &'static str,
     pub automatic: &'static str,
     pub context_chosen: fn(usize) -> String,
@@ -765,6 +766,9 @@ pub static ENGLISH: Texts = Texts {
     updated: |version| format!("Done. Kern {version} is ready."),
     no_version: |error| format!("could not get the latest version: {error}"),
     wrong_version: "what came is not the expected file, so nothing changed",
+    no_model: |path| {
+        format!("the model is not at {path}: it was deleted, or its disk is not connected. `/model` picks another one")
+    },
     not_opened: |reason| {
         format!(
             "llama-server could not open this model: {reason}\nIt may need a newer or special llama.cpp, or more memory. `/model` picks another one"
@@ -1000,7 +1004,7 @@ pub static PORTUGUESE: Texts = Texts {
     context_was_full: "Contexto cheio: a parte antiga foi resumida",
     no_changes_yet: "Ainda não tem mudança nesta conversa",
     round_limit: "Parei depois de muitos passos sem terminar. Pede para continuar se faltar algo, ou desliga o limite com /limite.",
-    step_limit_set: ["Limite de passos desligado: ele vai até terminar, e o Esc para", "Limite de passos ligado"],
+    step_limit_set: ["Limite de passos desligado: ele só para no fim ou com Esc", "Limite de passos ligado"],
     internet_set: [
         "Os comandos do modelo pedem antes de usar a internet",
         "Os comandos do modelo têm internet sem perguntar",
@@ -1162,6 +1166,9 @@ pub static PORTUGUESE: Texts = Texts {
     updated: |version| format!("Pronto. O Kern {version} está instalado."),
     no_version: |error| format!("não deu para baixar a versão mais nova: {error}"),
     wrong_version: "o que veio não é o arquivo esperado, então nada mudou",
+    no_model: |path| {
+        format!("o modelo não está em {path}: foi apagado, ou o disco dele não está ligado. `/modelo` escolhe outro")
+    },
     not_opened: |reason| {
         format!(
             "o llama-server não conseguiu abrir este modelo: {reason}\nEle pode pedir um llama.cpp mais novo ou especial, ou mais memória. `/modelo` escolhe outro"
@@ -1414,7 +1421,7 @@ pub static SPANISH: Texts = Texts {
     context_was_full: "Contexto lleno: se resumió la parte antigua",
     no_changes_yet: "Todavía no hay cambios en esta conversación",
     round_limit: "Paré después de muchos pasos sin terminar. Pide que continúe si falta algo, o apaga el límite con /limite.",
-    step_limit_set: ["Límite de pasos apagado: sigue hasta terminar, y Esc lo para", "Límite de pasos encendido"],
+    step_limit_set: ["Límite de pasos apagado: solo para al terminar o con Esc", "Límite de pasos encendido"],
     internet_set: [
         "Los comandos del modelo piden antes de usar internet",
         "Los comandos del modelo tienen internet sin preguntar",
@@ -1576,6 +1583,9 @@ pub static SPANISH: Texts = Texts {
     updated: |version| format!("Listo. Kern {version} está instalado."),
     no_version: |error| format!("no se pudo obtener la versión más nueva: {error}"),
     wrong_version: "lo que llegó no es el archivo esperado, así que nada cambió",
+    no_model: |path| {
+        format!("el modelo no está en {path}: se borró, o su disco no está conectado. `/modelo` elige otro")
+    },
     not_opened: |reason| {
         format!(
             "llama-server no pudo abrir este modelo: {reason}\nPuede necesitar un llama.cpp más nuevo o especial, o más memoria. `/modelo` elige otro"

@@ -64,6 +64,22 @@ impl Editor {
         self.cursor += self.after();
     }
 
+    pub fn word_left(&mut self) {
+        self.cursor = self.word_start();
+    }
+
+    pub fn word_right(&mut self) {
+        let rest = &self.text[self.cursor..];
+        let word = rest.trim_start();
+        self.cursor += rest.len() - word.len() + word.find(char::is_whitespace).unwrap_or(word.len());
+    }
+
+    /// Where the word before the cursor starts.
+    fn word_start(&self) -> usize {
+        let head = self.text[..self.cursor].trim_end();
+        head.rfind(char::is_whitespace).map_or(0, |at| at + head[at..].chars().next().map_or(0, char::len_utf8))
+    }
+
     pub fn backspace(&mut self) {
         let end = self.cursor;
         self.left();
@@ -75,9 +91,7 @@ impl Editor {
     }
 
     pub fn delete_word(&mut self) {
-        let head = self.text[..self.cursor].trim_end();
-        let start =
-            head.rfind(char::is_whitespace).map_or(0, |at| at + head[at..].chars().next().map_or(0, char::len_utf8));
+        let start = self.word_start();
         self.text.drain(start..self.cursor);
         self.cursor = start;
     }
@@ -191,6 +205,22 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cursor_walks_by_words() {
+        let mut editor = Editor::default();
+        editor.insert("abre  ação\nfim");
+        let mut steps = Vec::new();
+        for walk in [Editor::word_left, Editor::word_left, Editor::word_left, Editor::word_left] {
+            walk(&mut editor);
+            steps.push(editor.cursor);
+        }
+        for walk in [Editor::word_right, Editor::word_right, Editor::word_right, Editor::word_right] {
+            walk(&mut editor);
+            steps.push(editor.cursor);
+        }
+        assert_eq!(steps, [13, 6, 0, 0, 4, 12, 16, 16]);
+    }
 
     fn with(text: &str) -> Editor {
         let mut editor = Editor::default();

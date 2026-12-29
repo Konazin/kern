@@ -116,7 +116,7 @@ impl LocalServer {
     fn open(options: &ServerOptions, cancel: &Cancel) -> Result<Self, Error> {
         let failed = |what: &str, error: io::Error| Error::Unreachable(format!("{what}: {error}"));
         if !options.model.is_file() {
-            return Err(Error::Unreachable(format!("model not found: {}", options.model.display())));
+            return Err(Error::NoModel(options.model.clone()));
         }
         let port = free_port().map_err(|e| failed("no free port", e))?;
         let log = File::create(&options.log).map_err(|e| failed("cannot write the server log", e))?;

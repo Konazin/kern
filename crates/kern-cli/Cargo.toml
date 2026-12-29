@@ -29,4 +29,7 @@ fs4 = { version = "1.1.1", default-features = false }
 sha2 = "0.11"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]

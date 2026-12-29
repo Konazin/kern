@@ -222,6 +222,8 @@ pub enum Error {
     Cancelled,
     /// Nothing is answering at the address.
     Unreachable(String),
+    /// The file of the model is not there: deleted, or on a disk that is not connected.
+    NoModel(PathBuf),
     /// `llama-server` started, but could not open the model.
     NotOpened {
         /// What it said, when the log tells.
@@ -242,6 +244,7 @@ impl fmt::Display for Error {
         match self {
             Self::Cancelled => write!(f, "cancelled"),
             Self::Unreachable(detail) => write!(f, "the model server is not answering ({detail})"),
+            Self::NoModel(path) => write!(f, "model not found: {}", path.display()),
             Self::NotOpened { reason: Some(reason), .. } => {
                 write!(f, "llama-server could not open the model: {reason}")
             }

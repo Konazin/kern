@@ -2757,6 +2757,7 @@ dependencies = [
  "kern-core",
  "kern-llm",
  "kern-tools",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

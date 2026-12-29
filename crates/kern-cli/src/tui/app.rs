@@ -39,6 +39,8 @@ const SHORT_DIFF: usize = 14;
 const WHEEL: usize = 3;
 /// Keys typed just before a question appears were meant for the message box.
 pub const TYPING: Duration = Duration::from_millis(600);
+/// After Ctrl+C stops something, a second one this soon still means the same.
+const INSISTING: Duration = Duration::from_secs(1);
 /// Clicks this close in time count as a double click.
 const DOUBLE: Duration = Duration::from_millis(400);
 /// How long each phrase stays while the model works.
@@ -430,6 +432,10 @@ pub struct App {
     /// The answer being streamed, as an index in `entries`.
     streaming: Option<usize>,
     last_key: Instant,
+    /// The latest letter that was part of a text, and not an answer to a question.
+    last_letter: Option<Instant>,
+    /// When Ctrl+C last stopped something.
+    interrupted: Option<Instant>,
     /// First line of each entry, as it was last drawn.
     pub starts: Vec<usize>,
     pub talk: Talk,
@@ -483,6 +489,8 @@ impl App {
             cancel: Cancel::default(),
             streaming: None,
             last_key: Instant::now(),
+            last_letter: None,
+            interrupted: None,
             starts: Vec::new(),
             talk: Talk::default(),
             selection: None,
@@ -856,7 +864,14 @@ impl App {
         }
     }
 
-    pub fn key(&mut self, key: KeyEvent) {
+    pub fn key(&mut self, mut key: KeyEvent) {
+        // Windows tells AltGr as Ctrl+Alt, and in many keyboards `/`, `@` or `{` need it.
+        if cfg!(windows)
+            && matches!(key.code, KeyCode::Char(_))
+            && key.modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            key.modifiers -= KeyModifiers::CONTROL | KeyModifiers::ALT;
+        }
         let typed_before = self.last_key;
         self.last_key = Instant::now();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -909,6 +924,9 @@ impl App {
             self.picker = None;
         } else if self.busy() || !self.shells.is_empty() {
             self.stop();
+            self.interrupted = Some(Instant::now());
+        } else if self.interrupted.is_some_and(|at| at.elapsed() < INSISTING) {
+            // The task ended between two presses. Neither Kern nor a message that waited for its turn should go.
         } else if !self.editor.is_empty() {
             self.editor.clear();
         } else {
@@ -937,7 +955,9 @@ impl App {
             KeyCode::Tab if matches!(picker.kind, Kind::Projects | Kind::ModelFolder) => picker.complete(),
             KeyCode::Tab | KeyCode::BackTab if picker.sides().is_some() => return self.next_side(),
             KeyCode::Enter | KeyCode::Tab => return self.pick(),
-            KeyCode::Char(letter) if !ctrl => picker.write(letter.encode_utf8(&mut [0; 4])),
+            KeyCode::Char(letter) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                picker.write(letter.encode_utf8(&mut [0; 4]))
+            }
             _ => return,
         }
         self.suggest();
@@ -1033,7 +1053,14 @@ impl App {
             KeyCode::PageDown => question.scroll += 10,
             KeyCode::Tab => self.choose(Choice::Explain),
             KeyCode::Esc => self.stop(),
+            // Ctrl+T runs the tests elsewhere, and must not allow everything here.
+            KeyCode::Char(_) if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {}
             KeyCode::Char(letter) => {
+                // The rest of a word that began with this question open is not an answer either.
+                if self.last_letter.is_some_and(|at| at.elapsed() < TYPING) {
+                    self.last_letter = Some(Instant::now());
+                    return;
+                }
                 let was_writing = question.since.saturating_duration_since(typed_before) < TYPING;
                 if was_writing && question.since.elapsed() < TYPING {
                     return;
@@ -1053,6 +1080,8 @@ impl App {
                     self.choose(Choice::Always);
                 } else if letter == texts.no_key {
                     self.choose(Choice::No);
+                } else {
+                    self.last_letter = Some(Instant::now());
                 }
             }
             _ => {}
@@ -1122,11 +1151,16 @@ impl App {
             },
             KeyCode::Char('/') if self.editor.is_empty() && !explaining => self.open_commands(),
             KeyCode::Char('@') if !explaining => self.act(Action::Files),
-            KeyCode::Char(letter) if !ctrl => self.editor.insert(letter.encode_utf8(&mut [0; 4])),
+            // What Option+arrow sends in many terminals of a Mac.
+            KeyCode::Char('b') if alt => self.editor.word_left(),
+            KeyCode::Char('f') if alt => self.editor.word_right(),
+            KeyCode::Char(letter) if !ctrl && !alt => self.editor.insert(letter.encode_utf8(&mut [0; 4])),
             KeyCode::BackTab if !explaining => self.act(Action::Plan),
             KeyCode::Backspace if alt || ctrl => self.editor.delete_word(),
             KeyCode::Backspace => self.editor.backspace(),
             KeyCode::Delete => self.editor.delete(),
+            KeyCode::Left if ctrl => self.editor.word_left(),
+            KeyCode::Right if ctrl => self.editor.word_right(),
             KeyCode::Left => self.editor.left(),
             KeyCode::Right => self.editor.right(),
             KeyCode::Home => self.editor.home(),
@@ -2342,6 +2376,46 @@ mod tests {
         press(&mut app, "y");
         assert_eq!(answer.try_recv(), Ok(Decision::Yes));
         assert_eq!(app.editor.text(), "mai");
+    }
+
+    #[test]
+    fn a_word_or_a_shortcut_never_answers_a_question() {
+        let (_folder, mut app, _jobs) = app();
+        press(&mut app, "corrige\n");
+        thread::sleep(TYPING);
+        let (reply, answer) = mpsc::channel();
+        let request = Approval::Write { path: "a.py".into(), diff: String::new(), new_file: false };
+        app.receive(News::Approve { request, score: None, reply });
+        for letter in ['a', 'y', 'n'] {
+            app.key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL));
+            app.key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::ALT));
+        }
+        press(&mut app, "many");
+        assert!(answer.try_recv().is_err() && !app.rules.lock().unwrap().all_edits);
+        thread::sleep(TYPING);
+        press(&mut app, "n");
+        assert_eq!(answer.try_recv(), Ok(false.into()));
+    }
+
+    #[test]
+    fn insisting_on_stopping_does_not_close_kern_nor_lose_a_message() {
+        let (_folder, mut app, _jobs) = app();
+        let stop = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        press(&mut app, "um\ndois\n");
+        app.key(stop);
+        app.receive(News::Answered {
+            result: Err(Error::Cancelled),
+            history: Vec::new(),
+            files: Vec::new(),
+            failed: None,
+        });
+        app.key(stop);
+        assert_eq!(app.editor.text(), "dois");
+        assert!(app.wish.is_none());
+        thread::sleep(INSISTING);
+        app.key(stop);
+        app.key(stop);
+        assert!(matches!(app.wish, Some(Wish::Close)));
     }
 
     #[test]

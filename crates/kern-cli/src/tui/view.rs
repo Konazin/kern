@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block as Box, BorderType, Clear, Padding, Paragraph};
+use ratatui::widgets::{Block as Box, BorderType, Clear, Padding, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use super::app::{App, Block, Choice, Entry, Hit, Question, SHORT_OUTPUT, StepState, Talk, Work, step_name};
@@ -36,7 +36,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, marks: &[Mark], current: usize, cl
     app.talk = Talk::default();
     frame.render_widget(Box::new().style(Style::new().bg(BG).fg(TEXT)), area);
     if area.width < 40 || area.height < 12 {
-        frame.render_widget(Paragraph::new(span(t().larger_window, MUTED)).centered(), area);
+        frame.render_widget(Paragraph::new(span(t().larger_window, MUTED)).wrap(Wrap { trim: true }).centered(), area);
         return;
     }
     let turn = |clock: Duration, turn: Duration| clock.as_secs_f32() / turn.as_secs_f32() % 1.0;

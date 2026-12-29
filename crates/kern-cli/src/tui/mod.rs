@@ -16,9 +16,10 @@ pub mod worker;
 use std::io::{IsTerminal, stdin, stdout};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use std::{fs, io, panic};
+use std::{fs, io, panic, thread};
 
 use kern_llm::{Abilities, Backend, Cancel, Error, HttpBackend, LocalServer, Piece, Request, ServerOptions, Turn};
 use ratatui::DefaultTerminal;
@@ -102,13 +103,27 @@ pub fn run(shared: Shared, project: &Path, mouse: bool) -> Result<ExitCode, Stri
 
     let mut terminal = ratatui::try_init().map_err(|error| error.to_string())?;
     let modes = Modes::enter(mouse);
+    // Without this, `kill` or closing the window would leave the model and the person's commands running.
+    let _ = ctrlc::set_handler(|| {
+        CLOSING.store(true, Ordering::Relaxed);
+        thread::sleep(LAST_RESORT);
+        std::process::exit(1);
+    });
     let result = watch(&mut terminal, &mut tabs);
     drop(modes);
-    ratatui::restore();
+    let closing = CLOSING.load(Ordering::Relaxed);
+    let _ = ratatui::try_restore(); // the window may be gone
     tabs.quit();
-    result.map_err(|error| error.to_string())?;
+    if !closing {
+        result.map_err(|error| error.to_string())?;
+    }
     Ok(ExitCode::SUCCESS)
 }
+
+/// The system asked Kern to end.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+/// How long an orderly end may take after that.
+const LAST_RESORT: Duration = Duration::from_secs(10);
 
 /// What the terminal does only while the interface is open. A terminal left in these modes is unusable,
 /// so they end even if Kern breaks.
@@ -145,7 +160,7 @@ fn watch(terminal: &mut DefaultTerminal, tabs: &mut Tabs) -> io::Result<()> {
     let mut drawn: Option<Instant> = None;
     let mut changed = true;
     let mut copier = Copier::default();
-    while !tabs.app().quit {
+    while !tabs.app().quit && !CLOSING.load(Ordering::Relaxed) {
         changed |= tabs.receive();
         let since = drawn.map_or(FRAME, |drawn| drawn.elapsed());
         let marks = tabs.marks();
@@ -174,7 +189,7 @@ fn watch(terminal: &mut DefaultTerminal, tabs: &mut Tabs) -> io::Result<()> {
         }
         // Everything already typed is handled before drawing again, or a paste would crawl.
         let mut wait = TICK;
-        while !tabs.app().quit && event::poll(wait)? {
+        while !tabs.app().quit && typed(wait)? {
             let app = tabs.app();
             match event::read()? {
                 event::Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
@@ -199,6 +214,39 @@ fn watch(terminal: &mut DefaultTerminal, tabs: &mut Tabs) -> io::Result<()> {
         tabs.obey();
     }
     Ok(())
+}
+
+/// Whether there is something to read from the terminal, waiting for it. Once the window is gone `crossterm` would look
+/// for the next key forever, so it is only asked while there is a window.
+fn typed(wait: Duration) -> io::Result<bool> {
+    if gone(Duration::ZERO) {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    if !cfg!(unix) || wait.is_zero() {
+        return event::poll(wait);
+    }
+    // It may have read more than it has told so far.
+    if event::poll(Duration::ZERO)? {
+        return Ok(true);
+    }
+    if gone(wait) { Err(io::ErrorKind::UnexpectedEof.into()) } else { event::poll(Duration::ZERO) }
+}
+
+/// Waits for a key and tells whether the window closed instead.
+#[cfg(unix)]
+fn gone(wait: Duration) -> bool {
+    let mut keys = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid entry, which outlives the call.
+    unsafe { libc::poll(&raw mut keys, 1, wait.as_millis() as libc::c_int) };
+    if keys.revents & libc::POLLNVAL != 0 {
+        thread::sleep(wait); // this system cannot wait for a terminal
+    }
+    keys.revents & libc::POLLHUP != 0
+}
+
+#[cfg(not(unix))]
+fn gone(_: Duration) -> bool {
+    false
 }
 
 /// Opens the model on the first request, so looking at an old conversation costs no memory.

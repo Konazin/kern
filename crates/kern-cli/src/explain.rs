@@ -19,6 +19,7 @@ pub fn explain_model(error: &kern_llm::Error) -> String {
     match error {
         kern_llm::Error::Cancelled => t().interrupted.into(),
         kern_llm::Error::Unreachable(detail) => (t().unreachable)(detail),
+        kern_llm::Error::NoModel(path) => (t().no_model)(&path.display().to_string()),
         kern_llm::Error::NotOpened { reason: Some(reason), .. } => (t().not_opened)(reason),
         kern_llm::Error::NotOpened { reason: None, log } => (t().not_opened)(&log.display().to_string()),
         kern_llm::Error::Server { status, message } => (t().refused)(*status, message),
