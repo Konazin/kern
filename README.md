@@ -7,11 +7,11 @@ A coding agent for small local models on weak computers, written in Rust. The ta
 - **Held to the project.** On Linux, approved commands run in a sandbox: they only change the project, do not see your passwords and have no internet until you allow it.
 - **Everything on your computer.** Kern talks to the `llama-server` on your machine, or to the model server that you choose. It only uses the internet when you ask it to download a model or to update, or if you turn on the web search.
 
-It works with real models on Linux. On Windows it passes the automatic tests, but nobody has used it day to day yet, and there is no sandbox there. On macOS it is new: it passes the same tests, also without a sandbox. The interface speaks English, Portuguese and Spanish.
+It works with real models on Linux. On Windows it passes the automatic tests, but nobody has used it day to day yet, and there is no sandbox there. The interface speaks English, Portuguese and Spanish.
 
 ## Install
 
-Linux and macOS:
+Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Konazin/kern/main/install.sh | sh
@@ -232,9 +232,9 @@ search = "http://127.0.0.1:8888"
 
 ## Settings
 
-The first time, Kern shows the GGUF models that it found on the computer and says whether each one fits on the graphics card or in RAM. It also recommends one and downloads it for you, if you want: it shows the progress, can stop and go on another day, and checks that the file is the right one. The download uses `curl`, which already comes with Windows, macOS and almost every Linux; without it, Kern says where to download from. After that, `/model` switches whenever you want, and the choice is kept. `llama-server`, from [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), has to be installed. If there is more than one on the computer, such as the one that Unsloth brings, Kern uses the newest; `kern status` shows which.
+The first time, Kern shows the GGUF models that it found on the computer and says whether each one fits on the graphics card or in RAM. It also recommends one and downloads it for you, if you want: it shows the progress, can stop and go on another day, and checks that the file is the right one. The download uses `curl`, which already comes with Windows and almost every Linux; without it, Kern says where to download from. After that, `/model` switches whenever you want, and the choice is kept. `llama-server`, from [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), has to be installed. If there is more than one on the computer, such as the one that Unsloth brings, Kern uses the newest; `kern status` shows which.
 
-To use a model that is already open in another program or on another computer, `/model` has a second tab, **Endpoint**. Write the address, such as `127.0.0.1:8080`, and Kern asks for the list at `/v1/models` and shows the models with the address next to them. It works with `llama-server`, Ollama, LM Studio, Unsloth Studio and others with the same OpenAI interface. If the server asks for a key, write it after the address, with a space in between; it stays in the `endpoints` file of Kern's data folder, which on Linux and macOS only your user can read. With `https://` in front, such as `https://my-server.com`, the key and the conversation go encrypted, and Kern accepts the certificates that your system accepts. Without it they go open, so use that only on your machine or on a network that you trust. For these models, the server is who picks the context.
+To use a model that is already open in another program or on another computer, `/model` has a second tab, **Endpoint**. Write the address, such as `127.0.0.1:8080`, and Kern asks for the list at `/v1/models` and shows the models with the address next to them. It works with `llama-server`, Ollama, LM Studio, Unsloth Studio and others with the same OpenAI interface. If the server asks for a key, write it after the address, with a space in between; it stays in the `endpoints` file of Kern's data folder, which on Linux only your user can read. With `https://` in front, such as `https://my-server.com`, the key and the conversation go encrypted, and Kern accepts the certificates that your system accepts. Without it they go open, so use that only on your machine or on a network that you trust. For these models, the server is who picks the context.
 
 The context and the use of the card come from the size of the model and the memory of the computer. `/context` shows the sizes that the model accepts, says where each one fits and keeps your choice for that model; you can also write a number. When the context does not fit whole on the card, Kern keeps it at 8 bits instead of 16, which uses half the memory. What still does not fit goes to RAM and makes everything slower. The recommendations follow this table, with 3 GB or more of RAM left for the rest of the system:
 
