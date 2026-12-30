@@ -126,22 +126,30 @@ fn write_private(file: &Path, text: &str) -> io::Result<()> {
 }
 
 /// The address and the key in what the person wrote: `127.0.0.1:8080`, or `http://pc:8888/v1 sk-123`.
-/// `None` when it is not an address, and also with `https`, which Kern does not speak.
+/// With `https` the port is optional. `None` when it is not an address.
 pub fn read(text: &str) -> Option<(String, Option<&str>)> {
     let mut words = text.split_whitespace();
     let (address, key) = (words.next()?, words.next());
-    let address = address.strip_prefix("http://").unwrap_or(address).trim_end_matches('/');
+    let (scheme, address) = match address.strip_prefix("https://") {
+        Some(address) => ("https", address),
+        None => ("http", address.strip_prefix("http://").unwrap_or(address)),
+    };
+    let address = address.trim_end_matches('/');
     let address = address.strip_suffix("/v1").unwrap_or(address);
     let address = match address.parse::<u16>() {
-        Ok(port) => format!("127.0.0.1:{port}"),
-        Err(_) => address.into(),
+        Ok(port) if scheme == "http" => format!("127.0.0.1:{port}"),
+        _ => address.into(),
     };
-    let (host, port) = address.split('/').next()?.rsplit_once(':')?;
+    let start = address.split('/').next()?;
+    let (host, port) = match start.rsplit_once(':') {
+        None if scheme == "https" => (start, "443"),
+        split => split?,
+    };
     let named = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._:[]".contains(c));
-    (named && port.parse::<u16>().is_ok() && words.next().is_none()).then(|| (format!("http://{address}"), key))
+    (named && port.parse::<u16>().is_ok() && words.next().is_none()).then(|| (format!("{scheme}://{address}"), key))
 }
 
-/// The address without what is always the same.
+/// The address without what is nearly always the same.
 pub fn shown(url: &str) -> &str {
     url.strip_prefix("http://").unwrap_or(url)
 }
@@ -157,8 +165,10 @@ mod tests {
             assert_eq!(url(text).as_deref(), Some("http://127.0.0.1:8080"), "{text}");
         }
         assert_eq!(url("pc-da-sala:1234/api").as_deref(), Some("http://pc-da-sala:1234/api"));
+        assert_eq!(url("https://x.com/v1/").as_deref(), Some("https://x.com"));
+        assert_eq!(read("https://x.com:8443/api/v1 k"), Some(("https://x.com:8443/api".into(), Some("k"))));
         assert_eq!(read("8888 sk-1"), Some(("http://127.0.0.1:8888".into(), Some("sk-1"))));
-        for text in ["", "qwen", "qwen3.5:4b", "https://x.com:443", "a b c", ":80", "x:99999"] {
+        for text in ["", "qwen", "qwen3.5:4b", "https://", "https://a b c", "a b c", ":80", "x:99999"] {
             assert_eq!(url(text), None, "{text}");
         }
     }

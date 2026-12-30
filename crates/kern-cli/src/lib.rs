@@ -17,3 +17,4 @@ pub mod run;
 pub mod sessions;
 pub mod tui;
 pub mod update;
+pub mod web;

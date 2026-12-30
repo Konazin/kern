@@ -747,6 +747,8 @@ fn copied_a_cut_text(call: &ToolCall) -> bool {
 
 /// Short description of what a call touches.
 fn target(call: &ToolCall) -> String {
-    let value = ["command", "pattern", "path", "action", "message", "name"].iter().find_map(|key| call.text(key));
+    let value = ["command", "pattern", "path", "action", "message", "name", "query", "url"]
+        .iter()
+        .find_map(|key| call.text(key));
     one_line(&value.unwrap_or_default(), 90)
 }

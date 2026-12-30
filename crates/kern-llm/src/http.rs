@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
-use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustls::crypto::CryptoProvider;
 use serde_json::{Value, json};
+use ureq::tls::{RootCerts, TlsConfig};
 use ureq::typestate::WithBody;
 use ureq::{Agent, RequestBuilder};
 
@@ -36,6 +38,17 @@ pub struct Endpoint {
     pub model: Option<String>,
 }
 
+/// Costs nothing until a server is at an `https` address.
+#[expect(deprecated, reason = "the replacement needs a C compiler and cmake on every system")]
+pub fn tls() -> TlsConfig {
+    static CIPHERS: LazyLock<Arc<CryptoProvider>> =
+        LazyLock::new(|| Arc::new(rustls::crypto::ring::default_provider()));
+    TlsConfig::builder()
+        .root_certs(RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(CIPHERS.clone())
+        .build()
+}
+
 /// Fields where servers say the size of the context, when they do.
 const WINDOW: [&str; 5] =
     ["/loaded_context_length", "/context_length", "/max_model_len", "/context_window", "/meta/n_ctx"];
@@ -60,7 +73,7 @@ impl HttpBackend {
         let url = endpoint.url.trim_end_matches('/');
         let agent = |config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>| -> Agent {
             // The server may close an idle connection just as it is reused, and the request would be lost.
-            config.http_status_as_error(false).max_idle_connections(0).build().into()
+            config.http_status_as_error(false).max_idle_connections(0).tls_config(tls()).build().into()
         };
         Self {
             root: url.strip_suffix("/v1").unwrap_or(url).to_string(),

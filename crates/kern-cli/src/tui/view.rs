@@ -19,7 +19,7 @@ use super::theme::{ACCENT, BG, GREEN, LINE, MUTED, PANEL, RAISED, RED, SELECTED,
 use super::worker::Level;
 use super::{Clock, clock_time, star, text};
 use crate::language::t;
-use crate::projects;
+use crate::{explain, projects};
 
 /// One full turn of the disk.
 const TURN: Duration = Duration::from_secs(2);
@@ -560,7 +560,7 @@ fn question_lines(question: &Question, width: usize) -> Vec<Line<'static>> {
         Approval::External { source, arguments, .. } => {
             let mut lines = pad(text::plain(arguments, inner, Style::new().fg(YELLOW)));
             lines.push(Line::default());
-            let warning = (t().from_outside)(source);
+            let warning = explain::outside(source);
             lines.extend(pad(text::plain(&warning, inner, Style::new().fg(MUTED))));
             lines
         }

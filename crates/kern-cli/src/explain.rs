@@ -4,6 +4,7 @@ use kern_core::Error;
 use kern_tools::Summary;
 
 use crate::language::t;
+use crate::web::WEB;
 
 pub fn explain(error: &Error) -> String {
     match error {
@@ -44,4 +45,9 @@ pub fn describe(summary: &Summary) -> String {
         Summary::CutOff => texts.call_cut.into(),
         Summary::Reason(reason) => reason.clone(),
     }
+}
+
+/// What to know before a tool that did not come from Kern runs.
+pub fn outside(source: &str) -> String {
+    if source == WEB { t().web_why.into() } else { (t().from_outside)(source) }
 }

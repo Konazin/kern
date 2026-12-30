@@ -14,6 +14,7 @@ path = "src/main.rs"
 kern-core.workspace = true
 kern-llm.workspace = true
 kern-tools.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

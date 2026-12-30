@@ -49,6 +49,8 @@ pub struct Config {
     pub sandbox: bool,
     /// Other folders that commands may read inside the sandbox.
     pub sandbox_folders: Vec<PathBuf>,
+    /// A SearXNG that answers the searches of the model, in place of DuckDuckGo.
+    pub search: Option<String>,
     pub server: Server,
     /// Servers of tools, by name.
     pub mcp: BTreeMap<String, ServerConfig>,
@@ -88,6 +90,7 @@ impl Default for Config {
             score: None,
             sandbox: true,
             sandbox_folders: Vec::new(),
+            search: None,
             server: Server::default(),
             mcp: BTreeMap::new(),
         }
