@@ -204,6 +204,11 @@ pub fn skills_folder() -> Result<PathBuf, String> {
     Ok(folders()?.config_dir().join("skills"))
 }
 
+/// Requests saved for every project.
+pub fn commands_folder() -> Result<PathBuf, String> {
+    Ok(folders()?.config_dir().join("commands"))
+}
+
 /// Undo history and logs. Local on purpose: on Windows the roaming folder may be synchronised.
 pub fn data_folder() -> Result<PathBuf, String> {
     Ok(folders()?.data_local_dir().to_path_buf())

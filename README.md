@@ -124,6 +124,10 @@ While the model works, you can read what it thinks and each line that it writes 
 
 The arrow up, with the message box empty, brings back what you already wrote in this project, also in other days. `/export` writes the conversation to a Markdown file in your documents folder.
 
+Requests that you repeat can become commands. Write one in a text file such as `review.md`, in the project's `.kern/commands` or in `~/.config/kern/commands`, and it becomes `/review`; `.claude/commands` also works. What you write after the name goes where the file says `$ARGUMENTS`, or word by word in `$1`, `$2` and so on. The first line, or a `description:` in a header, is what the list shows. They work in `kern run -m "/review a.py"` too, and cost the model nothing until used.
+
+`/init` asks the model to look at the project and write `KERN.md`, the notes that go along with every conversation there. If the project already has an `AGENTS.md` or `CLAUDE.md`, it corrects that one instead. From a script: `kern run --write -m /init`.
+
 Drag the mouse to select: the text goes to the clipboard when you let go, without the line breaks that the screen added. A double click takes the word. Over SSH, copying depends on the terminal accepting OSC 52.
 
 A message that starts with `!` runs the command in your terminal, without going through the model and outside the sandbox: `!git log`. The output appears in the conversation and goes along with the next request. Several run at the same time, so a server can stay open (`!npm run dev`); `Esc` stops the latest, and closing Kern stops them all. It also works while Kern has a question open.
@@ -173,6 +177,8 @@ The window is drawn by the processor alone and uses 32 to 44 MB of RAM, not coun
 Fixed rules come before the score. Internet, installing, deleting or moving files, databases, throwing away git work, commits and anything outside the project always ask. If the model does not answer, or if the file that the command runs is longer than 2,000 letters, Kern also asks: the model would not see the rest.
 
 Measured with Qwen3.5-4B-Heretic on 69 commands written for this, most of them simple: with the cut at 850, the score allowed 28 of the 32 safe ones and none of the 37 risky ones, not counting the fixed rules. The risky one with the highest score got 728. It was a single model, and whoever wrote the commands made Kern. The score can be wrong, and what limits the damage is the sandbox. To measure another model, open `llama-server` and run `python3 bench/judge.py`.
+
+Files that usually keep passwords, such as `.env`, private keys and `credentials.json`, stay with you: the model does not read, search, change or commit them, and a command that names one always asks. `.env.example` is open. Kern knows them by name, so a password in the middle of a common file is not protected, and the project's own code still reads them when it runs, or it would not work.
 
 ## Sandbox
 

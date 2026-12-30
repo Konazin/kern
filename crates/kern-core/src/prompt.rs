@@ -61,6 +61,12 @@ fn system_name() -> &'static str {
     }
 }
 
+/// The file where the instructions of this project are, or would be, and whether it is there. Another one would hide it.
+pub fn instruction_file(root: &std::path::Path) -> (&'static str, bool) {
+    let there = INSTRUCTION_FILES.into_iter().find(|name| root.join(name).is_file());
+    (there.unwrap_or(INSTRUCTION_FILES[0]), there.is_some())
+}
+
 /// The first instructions file found. It guides the model but cannot approve anything.
 fn instructions(workspace: &Workspace) -> Option<(&'static str, String)> {
     INSTRUCTION_FILES.iter().find_map(|name| {

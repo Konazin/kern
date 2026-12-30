@@ -100,6 +100,20 @@ fn a_run_goes_on_with_the_latest_conversation_only_when_asked() {
 }
 
 #[test]
+fn a_run_knows_the_saved_requests() {
+    let (home, project) = folders();
+    fs::create_dir_all(project.path().join(".kern/commands")).unwrap();
+    fs::write(project.path().join(".kern/commands/olhar.md"), "Look at $1 closely").unwrap();
+    for (task, sent) in
+        [("/olhar a.py", "Look at a.py closely"), ("/init", "KERN.md"), ("/tmp tem o quê?", "/tmp tem o")]
+    {
+        let (url, asked) = model(vec![json!({"content": "ok"}); 2]);
+        assert!(kern(home.path(), project.path(), &["--url", &url, "run", "-m", task]).status.success());
+        assert!(asked.lock().unwrap()[0].contains(sent), "{task}");
+    }
+}
+
+#[test]
 fn files_outside_the_allowed_list_stay_untouched() {
     let (home, project) = folders();
     let (url, _) = model(vec![write_call("b.txt", "x"), json!({"content": "Não pude."})]);

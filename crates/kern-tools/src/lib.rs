@@ -12,6 +12,7 @@ mod policy;
 mod process;
 mod sandbox;
 mod schema;
+mod secrets;
 mod skills;
 mod toolbox;
 mod verify;

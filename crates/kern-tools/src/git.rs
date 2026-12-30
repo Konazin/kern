@@ -6,6 +6,7 @@ use std::time::Duration;
 use kern_llm::Cancel;
 
 use crate::process::{self, Limits, Output, Place};
+use crate::secrets::names_secret;
 use crate::workspace::Workspace;
 
 /// Options placed before the action; they win over the repository's own config.
@@ -148,6 +149,9 @@ pub fn prepare(workspace: &Workspace, message: &str, paths: &[String]) -> Result
         let file = workspace.relative(&workspace.resolve(workspace.real_path(path))?);
         if file == "." {
             return Err("list the files to commit, not the whole project".into());
+        }
+        if names_secret(&file) {
+            return Err(format!("'{file}' may keep passwords, so it does not go in a commit; leave it out"));
         }
         if !files.contains(&file) {
             files.push(file);

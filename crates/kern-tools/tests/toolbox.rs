@@ -321,3 +321,37 @@ fn the_model_hears_which_part_of_a_change_was_refused() {
     assert!(result.text.contains("refused these parts") && result.text.contains("-z\n+y"), "{}", result.text);
     assert!(!result.text.contains("+b"));
 }
+
+#[test]
+fn passwords_stay_with_the_person() {
+    let mut run = Setup::new(Access::Full, true, |root| {
+        repository(root);
+        fs::write(root.join(".env"), "TOKEN=abc123\n").unwrap();
+        fs::write(root.join(".env.example"), "TOKEN=\n").unwrap();
+        fs::write(root.join("c.py"), "TOKEN = 1\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(".env", root.join("notes.txt")).unwrap();
+    });
+    let tries = [
+        ("read_file", json!({"path": ".env"})),
+        ("search_files", json!({"pattern": "TOKEN", "path": ".env"})),
+        ("write_file", json!({"path": ".env", "content": "TOKEN=x\n"})),
+        ("edit_file", json!({"path": ".env", "old_text": "TOKEN", "new_text": "KEY"})),
+        #[cfg(unix)]
+        ("read_file", json!({"path": "notes.txt"})),
+    ];
+    for (tool, arguments) in tries {
+        let result = run.call(tool, arguments);
+        assert!(result.text.contains("may keep passwords") && !result.text.contains("abc123"), "{}", result.text);
+    }
+    assert!(run.asked.lock().unwrap().is_empty() && run.file(".env") == "TOKEN=abc123\n");
+    let found = run.call("search_files", json!({"pattern": "TOKEN"})).text;
+    assert!(found.contains("c.py:1") && found.contains(".env.example:1") && !found.contains("abc123"), "{found}");
+    #[cfg(unix)]
+    {
+        let found = run.call("run_command", json!({"command": "grep -rn TOKEN ."})).text;
+        assert!(found.contains("c.py:1") && !found.contains("abc123"), "{found}");
+    }
+    // A new one is fine, with the person's yes.
+    assert_eq!(run.call("write_file", json!({"path": "app/.env", "content": "A=1\n"})).status, Status::Done);
+}

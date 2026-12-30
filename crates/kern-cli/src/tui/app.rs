@@ -32,6 +32,7 @@ use crate::language::{Activity, Language, t};
 use crate::models::{self, Models, Suggestion};
 use crate::persona::{Knows, LONGEST, Persona, Voice};
 use crate::projects;
+use crate::saved;
 use crate::sessions::{Session, Store, age, now};
 
 /// Longer changes start closed, so they do not push the conversation away.
@@ -87,6 +88,14 @@ pub enum Action {
     Extras,
     Toggle(Extra),
     HowToAddExtras,
+    /// A request that the person saved, with whether it takes something after its name.
+    Saved {
+        name: String,
+        wants_more: bool,
+    },
+    HowToSave,
+    /// Writes down what each new conversation has to know about the project.
+    Init,
     /// The list of models.
     Models,
     UseModel(PathBuf),
@@ -129,7 +138,7 @@ pub enum Action {
 }
 
 /// Action and shortcut. The names are in `Texts::commands`, in the same order.
-pub const COMMANDS: [(Action, &str); 24] = [
+pub const COMMANDS: [(Action, &str); 26] = [
     (Action::New, "Ctrl+N"),
     (Action::Sessions, "Ctrl+O"),
     (Action::Export, ""),
@@ -150,6 +159,8 @@ pub const COMMANDS: [(Action, &str); 24] = [
     (Action::Persona, ""),
     (Action::StepLimit, ""),
     (Action::Internet, ""),
+    (Action::Init, ""),
+    (Action::HowToSave, ""),
     (Action::Extras, ""),
     (Action::Status, ""),
     (Action::Languages, ""),
@@ -1232,8 +1243,15 @@ impl App {
             return self.run(command);
         }
         if self.question.as_ref().is_some_and(Question::explainable) {
-            self.answer(Decision::No { reason: Some(text) });
-        } else if self.busy() {
+            return self.answer(Decision::No { reason: Some(text) });
+        }
+        self.request(text);
+    }
+
+    /// Asks it now, or when the model is free.
+    fn request(&mut self, text: String) {
+        let text = saved::expand(&self.info.root, text);
+        if self.busy() {
             // Only one can wait, so a second one joins it.
             self.queued = Some(self.queued.take().map_or(text.clone(), |before| format!("{before}\n{text}")));
         } else if self.info.models.as_ref().is_some_and(|models| models.missing()) {
@@ -1307,7 +1325,12 @@ impl App {
             detail: format!("{shortcut:<11}{slash:>12}"),
             action: action.clone(),
         });
-        self.picker = Some(Picker::new(Kind::Commands, items.collect()));
+        let own = saved::find(&self.info.root).into_iter().map(|saved| Item {
+            detail: format!("/{}", saved.name),
+            action: Action::Saved { wants_more: saved.wants_more(), name: saved.name },
+            label: saved.about,
+        });
+        self.picker = Some(Picker::new(Kind::Commands, items.chain(own).collect()));
     }
 
     // ---------------------------------------------------------------- commands
@@ -1433,6 +1456,13 @@ impl App {
                 let picker = Picker { selected: place.unwrap_or(0), ..Picker::new(Kind::Extras, self.extras()) };
                 self.picker = Some(picker);
             }
+            Action::Saved { name, wants_more: false } => self.request(format!("/{name}")),
+            Action::Saved { name, .. } => self.editor.insert(&format!("/{name} ")),
+            Action::HowToSave => {
+                let path = config::commands_folder().map(|path| projects::shown(&path)).unwrap_or_default();
+                self.add(Block::Note((t().how_to_save)(&path)));
+            }
+            Action::Init => self.request((t().init)(kern_core::instruction_file(&self.info.root))),
             Action::HowToAddExtras => {
                 let path = |path: Result<PathBuf, String>| path.map(|path| projects::shown(&path)).unwrap_or_default();
                 self.add(Block::Note((t().how_to_add)(&path(config::skills_folder()), &path(config::file()))));
@@ -2560,6 +2590,30 @@ mod tests {
             press(&mut app, slash);
             assert_eq!(app.picker.take().unwrap().chosen().as_ref(), Some(action), "{slash}");
         }
+    }
+
+    #[test]
+    fn a_saved_request_is_a_command() {
+        let (folder, mut app, jobs) = app();
+        let place = folder.path().join(".kern/commands");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("zelar.md"), "Tira o que sobra").unwrap();
+        std::fs::write(place.join("olhar.md"), "Olha $ARGUMENTS com calma").unwrap();
+        press(&mut app, "/zelar\n");
+        assert!(matches!(jobs.try_recv(), Ok(Job::Ask { text, .. }) if text == "Tira o que sobra"));
+        // While the model works, it waits like any message.
+        press(&mut app, "/olhar\n");
+        assert_eq!(app.editor.text(), "/olhar ");
+        press(&mut app, "a.py\n");
+        assert_eq!(app.queued.as_deref(), Some("Olha a.py com calma"));
+    }
+
+    #[test]
+    fn the_notes_of_the_project_go_where_they_already_are() {
+        let (folder, mut app, jobs) = app();
+        std::fs::write(folder.path().join("AGENTS.md"), "x").unwrap();
+        press(&mut app, "/init\n");
+        assert!(matches!(jobs.try_recv(), Ok(Job::Ask { text, .. }) if text.contains("AGENTS.md")));
     }
 
     #[test]

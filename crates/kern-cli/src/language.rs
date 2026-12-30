@@ -104,7 +104,7 @@ pub struct PersonaTexts {
 
 pub struct Texts {
     // Commands, in the order of `COMMANDS` in `tui::app`: name and slash name.
-    pub commands: [(&'static str, &'static str); 24],
+    pub commands: [(&'static str, &'static str); 26],
     pub find_command: &'static str,
     pub find_session: &'static str,
     pub find_file: &'static str,
@@ -376,6 +376,9 @@ pub struct Texts {
     pub find_extra: &'static str,
     pub add_extra: &'static str,
     pub how_to_add: fn(&str, &str) -> String,
+    pub how_to_save: fn(&str) -> String,
+    /// What `/init` asks. It gets the file, and whether it is already there.
+    pub init: fn((&str, bool)) -> String,
     pub can_reopen: &'static str,
     pub nothing_to_reopen: &'static str,
     pub refused_a_lot: &'static str,
@@ -423,6 +426,8 @@ pub static ENGLISH: Texts = Texts {
         ("Personality and what you know", "/personality"),
         ("Turn the step limit on or off", "/limit"),
         ("Turn internet for the model on or off", "/internet"),
+        ("Write the project notes in KERN.md", "/init"),
+        ("Save a request of yours as a command", "/save"),
         ("Skills and MCP", "/extras"),
         ("Settings", "/settings"),
         ("Language", "/language"),
@@ -771,6 +776,17 @@ pub static ENGLISH: Texts = Texts {
             "Skill: put its folder, with the SKILL.md, in {skills} or in the project's .kern/skills.\nMCP: write this in {config} and open Kern again:\n\n[mcp.name]\ncommand = \"npx\"\nargs = [\"-y\", \"the-server\"]"
         )
     },
+    how_to_save: |folder| {
+        format!(
+            "Write the request in a file such as review.md, in .kern/commands of the project or in {folder}. It becomes /review.\nWhat you write after the name goes where the file says $ARGUMENTS."
+        )
+    },
+    init: |(file, there)| {
+        let start = if there { format!("Read {file} and correct it") } else { format!("Write the file {file}") };
+        format!(
+            "{start}, so that whoever starts on this project knows the essential. First read the README, the file with the dependencies and two or three of the main files. Then write at most 25 lines: what the project is, in one sentence; the main folders and files and what each is for; the commands to install, run and test; the style that the code already follows. Put only what you saw in the files, with no general advice."
+        )
+    },
     can_reopen: "/reopen brings back the tabs of last time",
     nothing_to_reopen: "There are no tabs to reopen",
     refused_a_lot: "Stopped after several refusals in a row. Say what you prefer and go on.",
@@ -819,6 +835,8 @@ pub static PORTUGUESE: Texts = Texts {
         ("Personalidade e quanto você sabe", "/personalidade"),
         ("Ligar ou desligar o limite de passos", "/limite"),
         ("Ligar ou desligar a internet do modelo", "/internet"),
+        ("Escrever as notas do projeto no KERN.md", "/init"),
+        ("Salvar um pedido seu como comando", "/salvar"),
         ("Skills e MCP", "/extras"),
         ("Configuração", "/config"),
         ("Idioma", "/idioma"),
@@ -1179,6 +1197,17 @@ pub static PORTUGUESE: Texts = Texts {
             "Skill: coloca a pasta dela, com o SKILL.md, em {skills} ou em .kern/skills do projeto.\nMCP: escreve isto em {config} e abre o Kern de novo:\n\n[mcp.nome]\ncommand = \"npx\"\nargs = [\"-y\", \"o-servidor\"]"
         )
     },
+    how_to_save: |folder| {
+        format!(
+            "Escreve o pedido num arquivo como revisar.md, em .kern/commands do projeto ou em {folder}. Ele vira /revisar.\nO que você escrever depois do nome entra onde o arquivo diz $ARGUMENTS."
+        )
+    },
+    init: |(file, there)| {
+        let start = if there { format!("Lê o {file} e corrige") } else { format!("Escreve o arquivo {file}") };
+        format!(
+            "{start}, para quem começar neste projeto saber o essencial. Antes, lê o README, o arquivo das dependências e dois ou três dos arquivos principais. Depois escreve no máximo 25 linhas: o que é o projeto, em uma frase; as pastas e os arquivos principais e para que serve cada um; os comandos para instalar, rodar e testar; o estilo que o código já segue. Põe só o que você viu nos arquivos, sem conselhos gerais."
+        )
+    },
     can_reopen: "/reabrir traz de volta as abas da última vez",
     nothing_to_reopen: "Não há abas para reabrir",
     refused_a_lot: "Parei depois de várias recusas seguidas. Diz o que você prefere e continua.",
@@ -1251,6 +1280,8 @@ pub static SPANISH: Texts = Texts {
         ("Personalidad y cuánto sabes", "/personalidad"),
         ("Encender o apagar el límite de pasos", "/limite"),
         ("Encender o apagar el internet del modelo", "/internet"),
+        ("Escribir las notas del proyecto en KERN.md", "/init"),
+        ("Guardar un pedido tuyo como comando", "/guardar"),
         ("Skills y MCP", "/extras"),
         ("Configuración", "/config"),
         ("Idioma", "/idioma"),
@@ -1603,6 +1634,17 @@ pub static SPANISH: Texts = Texts {
     how_to_add: |skills, config| {
         format!(
             "Skill: pon su carpeta, con el SKILL.md, en {skills} o en .kern/skills del proyecto.\nMCP: escribe esto en {config} y abre Kern de nuevo:\n\n[mcp.nombre]\ncommand = \"npx\"\nargs = [\"-y\", \"el-servidor\"]"
+        )
+    },
+    how_to_save: |folder| {
+        format!(
+            "Escribe el pedido en un archivo como revisar.md, en .kern/commands del proyecto o en {folder}. Se convierte en /revisar.\nLo que escribas después del nombre va donde el archivo dice $ARGUMENTS."
+        )
+    },
+    init: |(file, there)| {
+        let start = if there { format!("Lee {file} y corrígelo") } else { format!("Escribe el archivo {file}") };
+        format!(
+            "{start}, para que quien empiece en este proyecto sepa lo esencial. Antes, lee el README, el archivo de las dependencias y dos o tres de los archivos principales. Después escribe como máximo 25 líneas: qué es el proyecto, en una frase; las carpetas y los archivos principales y para qué sirve cada uno; los comandos para instalar, ejecutar y probar; el estilo que el código ya sigue. Pon solo lo que viste en los archivos, sin consejos generales."
         )
     },
     can_reopen: "/reabrir recupera las pestañas de la última vez",
