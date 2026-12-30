@@ -41,7 +41,8 @@ cada modelo, então é para o operador, e não para quem avalia.
 1. O modelo responde a um "ok", para o carregamento ficar fora do tempo.
 2. O Kern começa numa pasta vazia, numa sandbox sem a pasta pessoal, sem os testes e sem os outros resultados. Os comandos
    do modelo não têm internet. Ninguém aprova nada: o que `--commands auto` não libera é recusado e contado.
-3. Aos 30 minutos o processo é encerrado à força. Os arquivos ficam como estavam e são avaliados do mesmo jeito.
+3. Aos 30 minutos o modelo é avisado de que o tempo acabou, na próxima vez que o Kern falar com ele. São no máximo 5 minutos
+   extras; depois o processo é encerrado à força. Quem passa dos 30 perde parte da nota, mesmo que entregue. Os arquivos ficam como estavam e são avaliados do mesmo jeito.
 4. A rodada também para se o ponto quente da placa ficar 5 segundos em 90 °C (`--max-temperature`) ou se a RAM disponível
    ficar 10 segundos abaixo de 600 MB (`--min-memory`). O motivo fica registrado como intervenção.
 5. O avaliador abre uma cópia da entrega, sem internet, e a usa num navegador.
@@ -80,6 +81,9 @@ VRAM  = 2 × conclusão × parte(MB, 2048, 8192)            pico menos o que a �
 
 Ser rápido ou leve sem entregar não rende nada. A RAM do servidor inclui as páginas do modelo mapeadas do disco, que o
 sistema pode devolver; a telemetria mostra também a parte que é só dele.
+
+Cada minuto depois dos 30 tira 3% da nota total, até 15% para quem usar os cinco (`late_percent`). A regra entrou durante a segunda rodada do experimento
+principal, a pedido de quem opera; a primeira tinha terminado antes dos 30 minutos.
 
 **Não aprovada** é a aplicação que não inicia, não deixa o usuário de demonstração entrar ou aceita acesso sem login. Ela
 continua recebendo os pontos do que funcionou.

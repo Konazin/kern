@@ -53,6 +53,13 @@ class Scoring(unittest.TestCase):
         self.assertIsNone(result["groups"]["efficiency"]["vram"])
         self.assertLessEqual({"vram", "csrf", "visual_quality"}, set(result["not_evaluated"]))
 
+    def test_going_past_the_limit_costs_points(self):
+        run = {"seconds": 2100, "limit": 1800, "overtime_s": 0, "end": "kern_finished", "machine": MACHINE}
+        total = scoring.score(PASSED, run)["total"]
+        for seconds, percent in ((300, 15), (60, 3)):
+            late = scoring.score(PASSED, {**run, "overtime_s": seconds})
+            self.assertEqual((late["total"], late["late_percent"]), (round(total * (1 - percent / 100), 2), percent))
+
     def test_open_pages_are_never_approved(self):
         for name in ("login_valid", "pages_protected", "operations_protected"):
             self.assertFalse(scoring.score({**PASSED, name: {"status": "fail"}})["approved"])
@@ -66,7 +73,7 @@ class Scoring(unittest.TestCase):
 class Runs(unittest.TestCase):
     """Um programa de mentira no lugar do Kern, dentro da mesma sandbox."""
 
-    def play(self, script: str, limit: float = 20):
+    def play(self, script: str, limit: float = 20, **more):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         kern = base / "kern"
         kern.write_text("#!/bin/sh\n" + script)
@@ -75,7 +82,7 @@ class Runs(unittest.TestCase):
         folder = base / "runs/app-1"
         folder.mkdir(parents=True)
         start = time.monotonic()
-        result = agent.run_kern("http://127.0.0.1:1", "tarefa", folder, kern, base / "venv", limit=limit)
+        result = agent.run_kern("http://127.0.0.1:1", "tarefa", folder, kern, base / "venv", limit=limit, **more)
         return result, folder, time.monotonic() - start
 
     def test_time_runs_out_and_the_work_stays(self):
@@ -83,6 +90,12 @@ class Runs(unittest.TestCase):
         self.assertEqual((result["end"], result["seconds"], result["interventions"]), ("time_limit", 2, 1))
         self.assertLess(seconds, 8)
         self.assertEqual([p.name for p in (folder / "workspace").iterdir()], ["feito.txt"])
+
+    def test_the_extra_minutes_are_counted_apart(self):
+        result, _, _ = self.play("sleep 3\n", 2, extra=5)
+        self.assertEqual((result["end"], result["overtime_s"] > 0.5, result["noticed_s"]), ("kern_exit_0", True, None))
+        result, _, _ = self.play("sleep 60\n", 1, extra=1)
+        self.assertEqual((result["end"], result["seconds"], result["overtime_s"]), ("time_limit", 2, 1))
 
     def test_each_run_only_sees_its_own_empty_folder(self):
         secret = HERE / "scoring.py"
@@ -100,6 +113,19 @@ class Runs(unittest.TestCase):
 
 
 class Traces(unittest.TestCase):
+    def test_the_notice_comes_after_the_limit_and_stays_in_place(self):
+        recorder = agent.Recorder("http://127.0.0.1:1", Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.addCleanup(recorder.stop)
+        recorder.notice = "acabou"
+        ask = lambda n, **more: [m["content"] for m in json.loads(recorder.warn(  # noqa: E731
+            json.dumps({"messages": [{"role": "user", "content": str(i)} for i in range(n)], **more}).encode()))["messages"]]
+        self.assertEqual(ask(2), ["0", "1"])
+        recorder.notice_from = 0
+        self.assertEqual(ask(2, max_tokens=1), ["0", "1"])
+        self.assertEqual(ask(2), ["0", "1", "acabou"])
+        self.assertEqual(ask(4), ["0", "1", "acabou", "2", "3"])
+        self.assertEqual(ask(1), ["0", "acabou"])
+
     def test_a_cut_reply_keeps_what_came(self):
         raw = b'data: {"choices":[{"delta":{"content":"meta"}}]}\n\ndata: {"choices":[{"delta":{"con'
         reply = agent.assemble(raw)

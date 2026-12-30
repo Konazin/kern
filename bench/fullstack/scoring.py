@@ -17,6 +17,7 @@ REVIEWED = {
     "tests": {"test_quality": 5, "verification_recovery": 5},
 }
 TIME, RAM, VRAM = 5, 3, 2
+LATE = 0.03                    # parte da nota que sai por minuto extra: 15% para quem usar os cinco
 # Do melhor (nota cheia) ao pior (zero), em linha reta.
 TIME_RANGE = (300, 1800)       # segundos
 RAM_RANGE = (4096, 16384)      # MB: servidor e agente juntos, com as páginas do modelo mapeadas
@@ -80,5 +81,7 @@ def score(checks: dict, run: dict | None = None, review: dict | None = None) -> 
         groups["efficiency"] = {"points": 0, "of": 10}
         missing.append("efficiency")
     ok, reasons = approved(checks)
-    return {"total": round(sum(group["points"] for group in groups.values()), 2), "of": 100, "approved": ok,
+    late = LATE * (run or {}).get("overtime_s", 0) / 60
+    return {"total": round(sum(group["points"] for group in groups.values()) * (1 - late), 2), "of": 100,
+            "late_percent": round(100 * late, 1), "approved": ok,
             "reasons": reasons, "groups": groups, "not_evaluated": missing}

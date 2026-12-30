@@ -30,6 +30,7 @@ import scoring  # noqa: E402
 
 RESULTS = HERE.parent / "results/fullstack"
 LIMIT = 30 * 60
+EXTRA = 5 * 60  # depois do aviso de que o tempo acabou, com perda de pontos
 # O que os modelos encontram instalado, igual para todos, já que não há internet durante a tarefa.
 FOR_MODELS = ["Flask==3.1.*", "Flask-Login==0.6.*", "Flask-WTF==1.2.*", "Flask-SQLAlchemy==3.1.*", "Flask-Bcrypt==1.0.*",
               "pytest==8.*", "requests==2.*"]
@@ -136,7 +137,7 @@ def run(args) -> dict:
     folder = batch.folder / "runs" / identity
     folder.mkdir(parents=True)
     entry = {"id": identity, "model": args.model, "order": len(entries) + 1, "started": datetime.now().astimezone().isoformat(timespec="seconds"),
-             "note": args.note, "server": server, "kern_config": config, "limit": args.limit,
+             "note": args.note, "server": server, "kern_config": config, "limit": args.limit, "extra": args.extra,
              "kern": subprocess.run([str(kern), "--version"], capture_output=True, text=True).stdout.strip(),
              "kern_sha256": hashlib.sha256(kern.read_bytes()).hexdigest(), "prompt_sha256": hashlib.sha256(task.encode()).hexdigest(),
              "packages": (app / "instalado.txt").read_text().splitlines(), "aliases": args.alias or []}
@@ -145,7 +146,7 @@ def run(args) -> dict:
     before = {"vram_mb": args.desktop_vram, "swap_mb": agent.Machine(None).sample()["swap_mb"]}
     warm = agent.warm_up(args.url)
     print(f"{identity}: começou; limite de {args.limit / 60:g} min", flush=True)
-    result = agent.run_kern(args.url, task, folder, kern, app.resolve(), limit=args.limit, config=config, server_pid=server["pid"],
+    result = agent.run_kern(args.url, task, folder, kern, app.resolve(), limit=args.limit, extra=args.extra, config=config, server_pid=server["pid"],
                             max_temperature=args.max_temperature, min_memory=args.min_memory, before=before)
     result["warm_up_s"] = warm
     (folder / "telemetry.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
@@ -170,7 +171,8 @@ def describe(entry: dict, folder: Path) -> str:
     unknown = [name for name, check in judged["checks"].items() if check["status"] == "not_evaluated"]
     return "\n".join([
         f"== {entry['model']} ({entry['id']})",
-        f"tempo            {data['seconds'] / 60:.1f} min de {data['limit'] / 60:g}; fim: {data['end']}; intervenções: {data['interventions']}",
+        f"tempo            {data['seconds'] / 60:.1f} min de {data['limit'] / 60:g}; fim: {data['end']}; intervenções: {data['interventions']}"
+        + (f"; passou {data['overtime_s'] / 60:.1f} min, -{result['late_percent']}% da nota" if data.get("overtime_s") else ""),
         f"velocidade       escreve {show(tokens['write_tps'])} t/s, lê {show(tokens['read_tps'])} t/s; rascunhos aceitos: {show(tokens['draft_acceptance'])}",
         f"tokens           entrada {tokens['input']} (lidos de fato {tokens['input_read']}), saída {tokens['output']}; "
         f"respostas sem contagem: {tokens['calls_without_count']} (~{tokens['pieces_without_count']} pedaços)",
@@ -240,7 +242,7 @@ def validate(args) -> None:
     expected = {}
     for name, fixture, delay, limit in plays:
         with FakeModel(HERE / "fixtures" / fixture, delay) as model:
-            args.model, args.url, args.limit = f"Modelo-Simulado-7B-{name}", model.url, limit
+            args.model, args.url, args.limit, args.extra = f"Modelo-Simulado-7B-{name}", model.url, limit, 6.0
             expected[name] = run(args)["id"]
     batch = Batch(args.batch)
     results = {name: json.loads((batch.folder / "runs" / identity / "score.json").read_text()) for name, identity in expected.items()}
@@ -251,7 +253,8 @@ def validate(args) -> None:
     assert good["groups"]["security"]["points"] == 20, good
     assert not results["aberto"]["approved"], "a aplicação sem proteção foi aprovada"
     assert data["bom"]["tools"]["tool_calls"] > 3 and data["bom"]["tokens"]["output"] > 0
-    assert data["lento"]["end"] == "time_limit" and data["lento"]["seconds"] == 12.0, data["lento"]["end"]
+    assert data["lento"]["end"] == "time_limit" and data["lento"]["seconds"] == 18.0, data["lento"]["end"]
+    assert data["lento"]["noticed_s"] and results["lento"]["late_percent"] and not results["bom"]["late_percent"]
     assert any((batch.folder / "runs" / expected["lento"] / "workspace").iterdir()), "o trabalho parcial sumiu"
     package(args)
     print("\nensaio completo: tudo certo")
@@ -277,7 +280,7 @@ def main() -> None:
     one.add_argument("--alias", action="append", help="outro nome que pode aparecer nos textos (pode repetir)")
     one.add_argument("--note", default="", help="anotação para o manifesto")
     one.add_argument("--again", action="store_true")
-    one.set_defaults(limit=LIMIT)
+    one.set_defaults(limit=LIMIT, extra=EXTRA)
     last = commands.add_parser("score")
     last.add_argument("--review", type=Path, help="notas.json do pacote A, preenchido")
     last.add_argument("--reveal", action="store_true", help="mostra os nomes dos modelos")

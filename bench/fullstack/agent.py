@@ -27,6 +27,9 @@ PROJECT = "/tmp/projeto"
 VENV = "/opt/bench-venv"
 CHAT = "/v1/chat/completions"
 SAMPLE_EVERY = 1.0
+TIME_IS_UP = ("AVISO DE TEMPO: os {limit} minutos acabaram. Você tem no máximo {extra} minutos extras, com perda de pontos, e depois a "
+              "execução é encerrada. Não comece nada novo: deixe o app iniciando sem erro com python app.py e termine agora com "
+              "uma resposta curta.")
 
 
 # ------------------------------------------------------------------------------------------- trace
@@ -78,6 +81,7 @@ class Recorder:
     def __init__(self, url: str, folder: Path):
         self.folder, self.calls, self.lock = folder, [], threading.Lock()
         self.started = time.monotonic()
+        self.notice, self.notice_from, self.notice_at, self.noticed = "", float("inf"), None, None
         folder.mkdir(parents=True, exist_ok=True)
         target = urlsplit(url)
         recorder = self
@@ -96,6 +100,7 @@ class Recorder:
 
             def forward(self, body):
                 chat = self.path.endswith(CHAT) and body is not None
+                body = recorder.warn(body) if chat else body
                 call = recorder.open(body) if chat else None
                 raw = bytearray()
                 upstream = http.client.HTTPConnection(target.hostname, target.port, timeout=3600)
@@ -132,6 +137,26 @@ class Recorder:
 
     def now(self) -> float:
         return round(time.monotonic() - self.started, 3)
+
+    def warn(self, body: bytes) -> bytes:
+        """Depois do limite, o aviso entra na conversa como mensagem da pessoa, e fica no mesmo lugar dali em diante."""
+        if time.monotonic() < self.notice_from:
+            return body
+        try:
+            request = json.loads(body)
+        except ValueError:
+            return body
+        messages = request.get("messages")
+        if not messages or request.get("max_tokens") == 1:
+            return body
+        with self.lock:
+            if self.noticed is None:
+                self.noticed = time.monotonic()
+            # O Kern não guarda o aviso; se ele encurtar a conversa, o aviso volta para o fim.
+            if self.notice_at is None or self.notice_at > len(messages):
+                self.notice_at = len(messages)
+            messages.insert(self.notice_at, {"role": "user", "content": self.notice})
+        return json.dumps(request, ensure_ascii=False).encode()
 
     def open(self, body: bytes) -> dict:
         try:
@@ -371,10 +396,13 @@ def environment() -> dict:
             "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def run_kern(url: str, task: str, folder: Path, kern: Path, venv: Path, *, limit: float, config: str = "",
+def run_kern(url: str, task: str, folder: Path, kern: Path, venv: Path, *, limit: float, extra: float = 0, config: str = "",
              server_pid: int | None = None, max_temperature: float = 90, min_memory: float = 600,
              before: dict | None = None) -> dict:
-    """Uma execução. `folder` recebe o projeto, os traces e as medidas; nada é apagado quando o tempo acaba."""
+    """Uma execução. `folder` recebe o projeto, os traces e as medidas; nada é apagado quando o tempo acaba.
+
+    Aos `limit` segundos o modelo é avisado; `extra` segundos depois, a execução é encerrada.
+    """
     workspace, home = folder / "workspace", folder / "home"
     workspace.mkdir(parents=True)
     if any(workspace.iterdir()):
@@ -389,17 +417,20 @@ def run_kern(url: str, task: str, folder: Path, kern: Path, venv: Path, *, limit
     samples, reason, hot, low = [], None, 0, 0
     with (folder / "stdout.txt").open("wb") as output, (folder / "stderr.txt").open("wb") as errors:
         started = time.monotonic()
+        if extra:
+            recorder.notice = TIME_IS_UP.format(limit=f"{limit / 60:g}", extra=f"{extra / 60:g}")
+            recorder.notice_from = started + limit
         process = subprocess.Popen(command, env=environment(), stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
                                    start_new_session=True)
         try:
             while reason is None:
-                left = started + limit - time.monotonic()
+                left = started + limit + extra - time.monotonic()
                 try:
                     process.wait(max(0.0, min(left, SAMPLE_EVERY)))
                     reason = "finished"
                     break
                 except subprocess.TimeoutExpired:
-                    if time.monotonic() - started >= limit:
+                    if time.monotonic() - started >= limit + extra:
                         reason = "time_limit"
                         break
                 row = {"second": round(time.monotonic() - started, 1), **machine.sample(),
@@ -438,8 +469,10 @@ def run_kern(url: str, task: str, folder: Path, kern: Path, venv: Path, *, limit
     if reason == "finished":
         end = "kern_" + ((report or {}).get("stop") or (report or {}).get("outcome") or f"exit_{process.returncode}")
     return {
-        "seconds": round(min(seconds, limit), 1), "limit": limit, "end": end, "exit_code": process.returncode,
-        "interventions": 0 if reason == "finished" else 1,
+        "seconds": round(min(seconds, limit + extra), 1), "limit": limit, "end": end,
+        "overtime_s": round(max(0.0, min(seconds, limit + extra) - limit), 1),
+        "noticed_s": recorder.noticed and round(recorder.noticed - started, 1), "exit_code": process.returncode,
+        "interventions": (reason != "finished") + (recorder.noticed is not None),
         "llm_calls": sum(call["kind"] == "turn" for call in calls),
         "llm_questions": sum(call["kind"] == "question" for call in calls),
         "llm_calls_cut": sum(not call["complete"] for call in calls),
