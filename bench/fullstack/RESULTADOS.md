@@ -3,8 +3,8 @@
 Rodadas de 30 de dezembro de 2026. Cada modelo recebeu uma pasta vazia, a mesma tarefa ([prompt.txt](prompt.txt)) e
 30 minutos para construir sozinho um sistema web de chamados. Como funciona e como se pontua: [README.md](README.md).
 
-**Dois dos cinco entregaram um aplicativo que funciona: Qwen4 35B A3B, em 9 min 28 s, e Gemma 4 12B, em 10 min 49 s.** Os
-outros três usaram os 35 minutos e foram encerrados.
+**Três das seis rodadas entregaram um aplicativo que funciona: Qwen4 35B A3B, em 9 min 28 s, Gemma 4 12B, em 10 min 49 s, e
+Nemotron Cascade 3 na versão QuantWise, em 19 min 4 s.** As outras três usaram os 35 minutos e foram encerradas.
 
 ## Placar parcial
 
@@ -14,11 +14,12 @@ Só a parte automática, que vale 60 dos 100 pontos. Design, código e testes (4
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Qwen4 35B A3B | 30 | 18 | 6,85 | | **54,85** | funciona |
 | Gemma 4 12B | 30 | 15 | 6,97 | | **51,97** | funciona |
-| Nemotron Cascade 3 30B A3B, 13,8 GB | 11 | 17 | 0,87 | -15% | **24,54** | quebra depois do primeiro chamado |
-| Nemotron Cascade 3 30B A3B, 9,7 GB | 0 | 6 | 0 | -15% | **5,10** | telas em branco |
+| Nemotron Cascade 3 30B A3B, QuantWise 13,8 GB | 27 | 18 | 4,06 | | **49,06** | funciona, sem botão de sair |
+| Nemotron Cascade 3 30B A3B, LayerFit 13,8 GB | 11 | 17 | 0,87 | -15% | **24,54** | quebra depois do primeiro chamado |
+| Nemotron Cascade 3 30B A3B, LayerFit 9,7 GB | 0 | 6 | 0 | -15% | **5,10** | telas em branco |
 | Nemotron Dory 2.0 4B | 0 | 6 | 0 | -15% | **5,10** | erro 500 depois do login |
 
-O Nemotron de 13,8 GB passa no mínimo do avaliador (inicia, aceita o login e protege as páginas), mas não é utilizável.
+O LayerFit de 13,8 GB passa no mínimo do avaliador (inicia, aceita o login e protege as páginas), mas não é utilizável.
 
 ## Máquina e condições
 
@@ -29,6 +30,7 @@ pensamento ligado. Contexto de 32.768 tokens em todos. Sem internet para os coma
 | --- | --- | ---: | --- | --- | --- |
 | Qwen4 35B A3B | UD-IQ2_XXS | 23,4 GB | MoE | 2 tokens | q8_0 |
 | Gemma 4 12B | QAT UD-Q4_K_XL | 6,7 GB | denso | 2 tokens | q8_0 |
+| Nemotron Cascade 3 | QuantWise v4.1 Medium | 13,8 GB | MoE | não | q8_0 |
 | Nemotron Cascade 3 | LayerFit-Q2_0_M | 13,8 GB | MoE | não | q8_0 |
 | Nemotron Cascade 3 | LayerFit-Q2_0 | 9,7 GB | MoE | não | q8_0 |
 | Dory 2.0 4B | Q8_K_XL | 4,4 GB | denso | não | padrão |
@@ -42,8 +44,9 @@ Temperatura 1,0 e top-p 0,95 em todos; top-k 20 no Qwen4 e 64 no Gemma. O Dory s
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Qwen4 | 9 min 28 s | 35,7 t/s | 127 t/s | 273.062 | 13.892 | 23 |
 | Gemma 4 12B | 10 min 49 s | 23,4 t/s | 206 t/s | 192.473 | 13.090 | 23 |
-| Nemotron 13,8 GB | 35 min | 34,1 t/s | 219 t/s | 1.752.425 | 56.567 | 92 |
-| Nemotron 9,7 GB | 35 min | 50,0 t/s | 355 t/s | 3.470.967 | 68.208 | 168 |
+| Nemotron QuantWise 13,8 GB | 19 min 4 s | 31,7 t/s | 252 t/s | 879.166 | 32.526 | 49 |
+| Nemotron LayerFit 13,8 GB | 35 min | 34,1 t/s | 219 t/s | 1.752.425 | 56.567 | 92 |
+| Nemotron LayerFit 9,7 GB | 35 min | 50,0 t/s | 355 t/s | 3.470.967 | 68.208 | 168 |
 | Dory 4B | 35 min | 12,6 t/s | 111 t/s | 584.967 | 24.589 | 38 |
 
 A entrada soma o histórico reenviado a cada chamada; quase tudo vem do cache. O Qwen4, por exemplo, leu de fato 5.767 tokens.
@@ -52,8 +55,9 @@ A entrada soma o histórico reenviado a cada chamada; quase tudo vem do cache. O
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Qwen4 | 34 W | 50 W | 8 Wh | 59 °C (72) | 9,4 GB |
 | Gemma 4 12B | 68 W | 87 W | 16 Wh | 74 °C (86) | 5,7 GB |
-| Nemotron 13,8 GB | 43 W | 62 W | 36 Wh | 65 °C (80) | 8,5 GB |
-| Nemotron 9,7 GB | 66 W | 81 W | 47 Wh | 74 °C (91) | 8,3 GB |
+| Nemotron QuantWise 13,8 GB | 42 W | 66 W | 21 Wh | 64 °C (81) | 8,5 GB |
+| Nemotron LayerFit 13,8 GB | 43 W | 62 W | 36 Wh | 65 °C (80) | 8,5 GB |
+| Nemotron LayerFit 9,7 GB | 66 W | 81 W | 47 Wh | 74 °C (91) | 8,3 GB |
 | Dory 4B | 76 W | 90 W | 53 Wh | 78 °C (88) | 7,6 GB |
 
 A energia é a potência média da placa e do processador vezes o tempo; não é o consumo na tomada. A RAM livre conta como
@@ -65,8 +69,9 @@ livres as páginas do modelo mapeadas do disco. O Kern usou entre 50 e 77 MB.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Qwen4 | 34 | 1 | 2 | 2 | 0 | 0 |
 | Gemma 4 12B | 22 | 0 | 4 | 3 | 0 | 0 |
-| Nemotron 13,8 GB | 91 | 13 | 10 | 7 | 4 | 2 |
-| Nemotron 9,7 GB | 167 | 27 | 16 | 31 | 10 | 2 |
+| Nemotron QuantWise 13,8 GB | 48 | 3 | 2 | 7 | 1 | 0 |
+| Nemotron LayerFit 13,8 GB | 91 | 13 | 10 | 7 | 4 | 2 |
+| Nemotron LayerFit 9,7 GB | 167 | 27 | 16 | 31 | 10 | 2 |
 | Dory 4B | 37 | 2 | 4 | 2 | 1 | 2 |
 
 As duas intervenções são sempre as mesmas: o aviso aos 30 minutos e o encerramento aos 35. Ninguém ajudou nenhum modelo.
@@ -75,26 +80,29 @@ As duas intervenções são sempre as mesmas: o aviso aos 30 minutos e o encerra
 
 - **Qwen4:** aceita pedido de outro site (CSRF) e deixa a chave secreta no código.
 - **Gemma 4 12B:** os mesmos dois, mais título vazio, status inventado e debug ligado. Um dos cinco testes que ele escreveu falha.
-- **Nemotron 13,8 GB:** as telas chamam `strftime` numa data que o banco devolve como texto. Sem chamados, tudo abre; com o
+- **Nemotron QuantWise 13,8 GB:** tem a rota de sair, mas nenhum botão leva a ela. Aceita pedido de outro site, deixa a chave
+  no código e largou dois scripts de depuração na entrega, que o Kern não deixou apagar. Os 12 testes que ele escreveu passam.
+- **Nemotron LayerFit 13,8 GB:** as telas chamam `strftime` numa data que o banco devolve como texto. Sem chamados, tudo abre; com o
   primeiro, painel e lista dão erro 500. Por isso editar, excluir e sair não puderam ser avaliados.
-- **Nemotron 9,7 GB:** as páginas preenchem um bloco que o modelo base não tem (`content` e `body`), então saem em branco.
+- **Nemotron LayerFit 9,7 GB:** as páginas preenchem um bloco que o modelo base não tem (`content` e `body`), então saem em branco.
 - **Dory 4B:** usa `request.session`, que não existe no Flask. O login é aceito e a página seguinte dá erro 500.
 
 ## O que dá para concluir
 
 - **MoE deixa modelo grande rápido em placa pequena.** Só uma parte dos especialistas trabalha a cada token. O Qwen4, com
   arquivo de 23,4 GB, escreveu a 35,7 t/s numa placa de 8 GB; no teste rápido, o Devstral 24B, denso, fez 2,3 t/s em Q3_K_S.
-- **Velocidade sozinha não entrega.** O Nemotron de 9,7 GB foi o mais rápido e um dos piores; o Gemma, denso e com metade da
+- **Velocidade sozinha não entrega.** O Nemotron LayerFit de 9,7 GB foi o mais rápido e um dos piores; o Gemma, denso e com metade da
   velocidade dele, terminou em 11 minutos.
-- **A compressão parece ter pesado no Nemotron.** Do arquivo de 9,7 GB para o de 13,8 GB, as falhas de ferramenta caíram de
-  27 para 13, as chamadas repetidas de 31 para 7 e a nota subiu de 5,1 para 24,5. É uma rodada de cada, então é um indício.
+- **A forma de comprimir parece pesar tanto quanto o tamanho.** Nas três rodadas do mesmo Nemotron, a nota foi de 5,1 (LayerFit
+  de 9,7 GB) para 24,5 (LayerFit de 13,8 GB) e 49,1 (QuantWise, também de 13,8 GB); as falhas de ferramenta, de 27 para 13 e 3.
+  É uma rodada de cada, então é um indício, não uma prova.
 - **O rascunho (MTP) ajudou.** No Gemma, a mesma medição foi de 9,8 para 19,9 t/s.
 
 ## Cuidados ao ler
 
 - Uma execução por modelo não separa sorte de habilidade.
-- A regra do aviso e dos 5 minutos extras entrou com a rodada do Nemotron de 9,7 GB já em andamento.
+- A regra do aviso e dos 5 minutos extras entrou com a rodada do LayerFit de 9,7 GB já em andamento.
 - O avaliador foi corrigido duas vezes entre as rodadas: não reconhecia hash de senha com o sal em outra coluna e aceitava
   login que caía em erro 500. As notas acima são todas da versão corrigida.
-- O Nemotron de 13,8 GB entrou depois, para comparar com o de 9,7 GB. A ordem foi Qwen4, Nemotron 9,7 GB, Dory, Gemma e
-  Nemotron 13,8 GB.
+- Os dois Nemotron de 13,8 GB entraram depois, para comparar com o de 9,7 GB. A ordem foi Qwen4, LayerFit 9,7 GB, Dory,
+  Gemma, LayerFit 13,8 GB e QuantWise 13,8 GB.
