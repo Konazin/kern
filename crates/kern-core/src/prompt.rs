@@ -131,8 +131,7 @@ mod tests {
     #[test]
     fn v2_read_only_never_suggests_execution() {
         let directory = tempfile::tempdir().unwrap();
-        fs::create_dir(directory.path().join("tests")).unwrap();
-        fs::write(directory.path().join("tests/test_sample.py"), "import unittest").unwrap();
+        fs::write(directory.path().join("Cargo.toml"), "[package]\nname = \"fixture\"").unwrap();
         fs::write(directory.path().join("AGENTS.md"), "Use the project conventions.").unwrap();
         let workspace = Workspace::new(directory.path()).unwrap();
         let read = build_v2(&workspace, Access::Read, "");
