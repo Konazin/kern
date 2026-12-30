@@ -43,7 +43,9 @@ impl Backend for Script {
 
     /// Stands for the question of whether an answer says that work was done.
     fn yes_or_no(&self, messages: &[Message], _: &Cancel) -> Option<f64> {
-        Some(if messages.last()?.content.contains("Criei") { 1.0 } else { 0.0 })
+        let about_tests = messages[0].content.contains("tests were run");
+        let claim = if about_tests { "testes passam" } else { "Criei" };
+        Some(if messages.last()?.content.contains(claim) { 1.0 } else { 0.0 })
     }
 
     fn count_prompt(&self, _: &[Message], _: &[Value]) -> Option<usize> {
@@ -372,6 +374,21 @@ fn the_person_is_warned_when_the_model_insists() {
 }
 
 #[test]
+fn nobody_tells_the_result_of_tests_that_did_not_run() {
+    let run_it = |command: &str| call("run_command", json!({"command": command}));
+    let claim = || say("Está certo: os testes passam.");
+    let mut run = Run::new(vec![claim(), run_it("python -m unittest discover -s tests"), claim()], 8192);
+    assert_eq!(run.ask("está certo?").unwrap().stop, Stop::Finished);
+    assert!(run.script.seen.lock().unwrap()[1].last().unwrap().content.contains("Nothing ran"));
+
+    let mut run = Run::new(vec![run_it("ls tests"), claim(), claim()], 8192);
+    assert_eq!(run.ask("está certo?").unwrap().stop, Stop::NotTested);
+    // Kern itself ran them after the edit.
+    let mut run = Run::new(vec![edit("n * 3", "n * 2"), claim()], 8192);
+    assert_eq!(run.ask("conserta").unwrap().stop, Stop::Finished);
+}
+
+#[test]
 fn false_answers_of_an_old_conversation_are_not_copied() {
     let create = call("write_file", json!({"path": "novo.py", "content": "x = 1\n"}));
     let mut run = Run::new(vec![say("Criei outra vez."), create, say("Pronto.")], 8192);
@@ -509,6 +526,31 @@ fn reading_what_left_the_window_is_not_a_circle() {
         fs::write(run.root.join(name), format!("{name}\n").repeat(1000)).unwrap();
     }
     assert_eq!(run.ask("leia").unwrap().stop, Stop::Finished);
+}
+
+#[test]
+fn reading_the_same_forever_is_a_circle_even_with_a_full_window() {
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let mut replies: Vec<Reply> = (0..60).map(|n| call("read_file", json!({"path": names[n % 4]}))).collect();
+    replies.push(say("Li tudo."));
+    let mut run = Run::new(replies, 8192);
+    run.fix();
+    for name in names {
+        fs::write(run.root.join(name), format!("{name}\n").repeat(1000)).unwrap();
+    }
+    assert_eq!(run.ask("leia").unwrap().stop, Stop::Repeating);
+    assert!(run.calls_left() > 30, "{}", run.calls_left());
+}
+
+/// Different edits can still go around the same contents.
+#[test]
+fn coming_back_to_an_earlier_content_is_not_progress() {
+    let back_and_forth = [("n * 3", "n * 4"), ("* 4", "* 3"), ("return n * 3", "return n * 4"), ("n * 4", "n * 3")];
+    let mut replies: Vec<Reply> = (0..40).map(|n| edit(back_and_forth[n % 4].0, back_and_forth[n % 4].1)).collect();
+    replies.push(say("Não consegui."));
+    let mut run = Run::new(replies, 8192);
+    assert_eq!(run.ask("conserte").unwrap().stop, Stop::Repeating);
+    assert!(run.calls_left() > 25, "{}", run.calls_left());
 }
 
 /// Another order makes the server read the call again, and shows the model a call that it did not write.

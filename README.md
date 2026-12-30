@@ -135,6 +135,8 @@ When a reply hits the token limit in the middle of a new file, Kern keeps the pa
 
 After an edit, Kern runs the project's tests and gives the failures back to the model. If the project has no tests, it compiles. That also works for projects in subfolders, such as `backend/pom.xml`: it picks the one that was edited. It recognizes Cargo, Go, Maven, Gradle, npm and Python. If the model has just run the same tests and nothing changed, it uses that result instead of running them again. When an edit deletes or renames a function, it shows the model where the project still uses the old name.
 
+A small model sometimes says that the tests pass without having run them. When nothing ran in the request, Kern asks it to run them or to say that it did not, and if it insists, the interface says so below the answer. And when it goes around in circles, repeating the same calls or bringing a file back to what it already was, Kern warns it and then stops, even after the conversation was shortened to fit.
+
 Exit codes: 0 right, 1 error, 2 finished but the tests fail, 130 interrupted.
 
 ## Window
