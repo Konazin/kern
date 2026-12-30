@@ -72,7 +72,10 @@ pub struct Options {
 pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCode, String> {
     let task = task(options)?;
     let workspace = Workspace::new(project).map_err(|error| format!("{}: {error}", project.display()))?;
-    let task = saved::expand(workspace.root(), task);
+    let task = match task.as_str() {
+        "/init" => (t().init)(kern_core::instruction_file(workspace.root())),
+        _ => saved::expand(workspace.root(), task),
+    };
     let data = config::data_folder()?;
     fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
 

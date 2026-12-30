@@ -1172,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "kern-cli"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "arboard",
  "clap",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "kern-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "kern-llm",
  "kern-tools",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "kern-llm"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "regex",
  "rustls",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "kern-tools"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "dunce",
  "ignore",

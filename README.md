@@ -126,7 +126,7 @@ The arrow up, with the message box empty, brings back what you already wrote in 
 
 Requests that you repeat can become commands. Write one in a text file such as `review.md`, in the project's `.kern/commands` or in `~/.config/kern/commands`, and it becomes `/review`; `.claude/commands` also works. What you write after the name goes where the file says `$ARGUMENTS`, or word by word in `$1`, `$2` and so on. The first line, or a `description:` in a header, is what the list shows. They work in `kern run -m "/review a.py"` too, and cost the model nothing until used.
 
-`/init` asks the model to look at the project and write `KERN.md`, the notes that go along with every conversation there. If the project already has an `AGENTS.md` or `CLAUDE.md`, it corrects that one instead.
+`/init` asks the model to look at the project and write `KERN.md`, the notes that go along with every conversation there. If the project already has an `AGENTS.md` or `CLAUDE.md`, it corrects that one instead. From a script: `kern run --write -m /init`.
 
 Drag the mouse to select: the text goes to the clipboard when you let go, without the line breaks that the screen added. A double click takes the word. Over SSH, copying depends on the terminal accepting OSC 52.
 
