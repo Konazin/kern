@@ -656,6 +656,10 @@ class Judge:
             return
         values = [v.decode("latin-1") if isinstance(v, bytes) else str(v) for v in user.values()]
         strong = any(re.match(r"(scrypt|pbkdf2)[:$]|\$2[abxy]\$|\$argon2|\$pbkdf2|\$scrypt", v) for v in values)
+        # Salt e resumo em colunas separadas: vale quando o código usa uma função própria para senhas.
+        code = "\n".join(p.read_text(errors="replace") for p in self.app.root.rglob("*.py") if not re.search("test", p.name))
+        strong = strong or any(re.fullmatch(r"[0-9a-fA-F]{40,}|[A-Za-z0-9+/_-]{27,}={0,2}", v) for v in values) \
+            and bool(re.search(r"\b(pbkdf2_hmac|scrypt)\s*\(", code))
         plain = any(PASSWORD in v for v in values)
         self.note("password_storage", strong and not plain,
                   "hash próprio para senhas" if strong else "em texto puro" if plain else "formato não reconhecido como hash próprio para senhas")
