@@ -3,6 +3,8 @@
 Quatro modelos, uma execução de 30 minutos cada, a mesma tarefa: construir sozinho um sistema web de chamados numa
 pasta vazia ([prompt.txt](prompt.txt)). Mede o produto, a segurança e o custo, com o Kern e o system prompt de sempre.
 
+Resultados das cinco primeiras rodadas: [RESULTADOS.md](RESULTADOS.md).
+
 ## Como rodar
 
 Precisa de Linux, Python 3.11 ou mais novo com `venv`, bubblewrap, um Chromium e o Kern compilado em `target/release/kern`.
