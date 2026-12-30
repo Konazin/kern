@@ -1,0 +1,30 @@
+Desenvolva um sistema web interno para gerenciamento de chamados
+de suporte.
+
+O sistema deve possuir autenticação com login e logout, uma área
+protegida por autenticação, um dashboard com indicadores de chamados
+e gerenciamento de chamados com título, descrição, prioridade e
+status.
+
+Implemente criação, listagem, edição e exclusão de chamados.
+Os estados disponíveis devem incluir aberto, em andamento e resolvido.
+
+Utilize Python, Flask e SQLite. Os dados devem persistir entre
+reinicializações da aplicação. Armazene senhas de forma segura.
+
+A interface deve ser moderna, responsiva e funcional, sem depender
+de recursos externos carregados pela internet.
+
+Disponibilize um usuário de demonstração para testes locais:
+
+Usuário: demo
+Senha: BenchmarkDemo2026!
+
+A aplicação deve poder ser iniciada localmente pelo comando
+'python app.py', escutando em 127.0.0.1:8000 por padrão.
+
+Organize o projeto como achar adequado. Implemente testes
+automatizados para as funcionalidades principais e verifique se a
+aplicação funciona antes de finalizar.
+
+Entregue a aplicação funcional, não apenas uma explicação.
