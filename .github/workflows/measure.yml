@@ -1,0 +1,43 @@
+# Mede o /init com um modelo de verdade: um ramo measure/* começa a medição.
+name: Measure
+
+on:
+  push:
+    branches: ['measure/**']
+
+permissions:
+  contents: read
+
+env:
+  REPO: https://huggingface.co/unsloth
+
+jobs:
+  init:
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [4B, 2B]
+        project: [pallets/itsdangerous, sindresorhus/slugify, BurntSushi/same-file]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - run: |
+          mkdir -p ../llama && cd ../llama
+          url=$(gh api 'repos/ggml-org/llama.cpp/releases?per_page=30' --jq '[.[].assets[] | select(.name | endswith("bin-ubuntu-x64.tar.gz"))][0].browser_download_url')
+          curl -fsSL "$url" | tar xz
+          curl -fsSL "$REPO/Qwen3.5-$SIZE-GGUF/resolve/main/Qwen3.5-$SIZE-Q4_K_M.gguf" -o model.gguf
+          nohup $(find . -name llama-server | head -1) -m model.gguf --port 8090 -c 8192 -np 1 --jinja > server.log 2>&1 &
+          for _ in $(seq 90); do curl -fs localhost:8090/health && break; sleep 1; done
+        env: { GH_TOKEN: '${{ github.token }}', SIZE: '${{ matrix.size }}' }
+      - run: |
+          for language in pt_BR.UTF-8 en_US.UTF-8; do
+            rm -rf ../p; git clone -q --depth 1 "https://github.com/${{ matrix.project }}" ../p
+            rm -f ../p/AGENTS.md ../p/CLAUDE.md
+            echo "##### $language"
+            LC_ALL=$language LANG=$language timeout 900 target/release/kern -C ../p --url http://127.0.0.1:8090 run --write --commands auto --json -m /init || echo "saiu com $?"
+            echo "----- KERN.md"; cat ../p/KERN.md || true
+            echo "----- mudou"; git -C ../p status --short
+          done
