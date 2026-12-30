@@ -246,6 +246,12 @@ impl Toolbox {
         self.sandbox = sandbox;
     }
 
+    /// How long a command may take, and how long the tests and builds of the project may.
+    pub fn set_timeouts(&mut self, commands: Option<Duration>, checks: Option<Duration>) {
+        self.command_limits.timeout = commands.unwrap_or(self.command_limits.timeout);
+        self.check_limits.timeout = checks.unwrap_or(self.check_limits.timeout);
+    }
+
     /// Shares the switch that gives internet to commands without asking each time.
     pub fn set_internet(&mut self, internet: Arc<AtomicBool>) {
         self.internet = internet;

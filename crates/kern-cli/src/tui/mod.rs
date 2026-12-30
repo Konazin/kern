@@ -4,6 +4,7 @@ pub mod app;
 pub mod art;
 mod clipboard;
 mod editor;
+mod highlight;
 pub mod picker;
 pub mod star;
 pub mod tabs;
@@ -70,6 +71,7 @@ pub fn shared(config: &Config) -> Result<Shared, String> {
         model: lazy.clone(),
         settings,
         internet: config.internet(&data),
+        timeouts: config.timeouts(),
         cut: config.cut(),
         sandbox: sandbox(config, &data),
         extras: Arc::new(Catalog::new(config, &data, Vec::new())),

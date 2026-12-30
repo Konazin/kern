@@ -104,7 +104,7 @@ pub struct PersonaTexts {
 
 pub struct Texts {
     // Commands, in the order of `COMMANDS` in `tui::app`: name and slash name.
-    pub commands: [(&'static str, &'static str); 23],
+    pub commands: [(&'static str, &'static str); 24],
     pub find_command: &'static str,
     pub find_session: &'static str,
     pub find_file: &'static str,
@@ -236,6 +236,7 @@ pub struct Texts {
     pub stopped: &'static str,
     pub stopped_with_changes: &'static str,
     pub not_saved: With,
+    pub exported: With,
 
     // Questions
     pub run_this: &'static str,
@@ -398,6 +399,7 @@ pub static ENGLISH: Texts = Texts {
     commands: [
         ("New conversation", "/new"),
         ("Open conversation", "/open"),
+        ("Export as Markdown", "/export"),
         ("Plan without editing", "/plan"),
         ("How much to ask", "/permission"),
         ("Undo last task", "/undo"),
@@ -615,6 +617,7 @@ pub static ENGLISH: Texts = Texts {
     stopped: "Stopped.",
     stopped_with_changes: "Stopped. /undo restores the files that changed.",
     not_saved: |error| format!("Could not save the conversation: {error}"),
+    exported: |path| format!("The conversation is in {path}"),
 
     run_this: "Run this command?",
     run_tests: "Run the tests?",
@@ -786,6 +789,7 @@ pub static PORTUGUESE: Texts = Texts {
     commands: [
         ("Nova conversa", "/nova"),
         ("Abrir conversa", "/abrir"),
+        ("Exportar em Markdown", "/exportar"),
         ("Planejar sem editar", "/planejar"),
         ("Quanto perguntar", "/permissao"),
         ("Desfazer última tarefa", "/desfazer"),
@@ -1015,6 +1019,7 @@ pub static PORTUGUESE: Texts = Texts {
     stopped: "Parado.",
     stopped_with_changes: "Parado. /desfazer volta os arquivos alterados.",
     not_saved: |error| format!("Não consegui salvar a conversa: {error}"),
+    exported: |path| format!("A conversa está em {path}"),
 
     run_this: "Rodar este comando?",
     run_tests: "Rodar os testes?",
@@ -1209,6 +1214,7 @@ pub static SPANISH: Texts = Texts {
     commands: [
         ("Nueva conversación", "/nueva"),
         ("Abrir conversación", "/abrir"),
+        ("Exportar en Markdown", "/exportar"),
         ("Planificar sin editar", "/planificar"),
         ("Cuánto preguntar", "/permiso"),
         ("Deshacer la última tarea", "/deshacer"),
@@ -1432,6 +1438,7 @@ pub static SPANISH: Texts = Texts {
     stopped: "Parado.",
     stopped_with_changes: "Parado. /deshacer restaura los archivos cambiados.",
     not_saved: |error| format!("No se pudo guardar la conversación: {error}"),
+    exported: |path| format!("La conversación está en {path}"),
 
     run_this: "¿Ejecutar este comando?",
     run_tests: "¿Ejecutar las pruebas?",
