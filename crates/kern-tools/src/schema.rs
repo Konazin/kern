@@ -85,12 +85,24 @@ pub fn guidance_v2(tools: &mut [Value]) {
     for tool in tools {
         let description = match tool["function"]["name"].as_str() {
             Some("list_files") => "List files to discover project structure. Narrow the path when known.",
-            Some("search_files") => "Search project files with a regular expression to locate relevant definitions, uses or errors.",
-            Some("read_file") => "Read a file with line numbers; use start_line and end_line for relevant sections of long files.",
-            Some("git") => "Inspect git status, diff or log. Use status or diff to understand existing changes before modifying them.",
-            Some("edit_file") => "Make a targeted change to an existing file. Prefer this for edits; old_text must match exactly once, new_text replaces it.",
-            Some("write_file") => "Create a new file or intentionally replace its whole contents. Prefer edit_file for targeted changes to existing files.",
-            Some("run_command") => "Run one program in the project folder for execution or verification. No shell, pipes or command chaining; output is captured.",
+            Some("search_files") => {
+                "Search project files with a regular expression to locate relevant definitions, uses or errors."
+            }
+            Some("read_file") => {
+                "Read a file with line numbers; use start_line and end_line for relevant sections of long files."
+            }
+            Some("git") => {
+                "Inspect git status, diff or log. Use status or diff to understand existing changes before modifying them."
+            }
+            Some("edit_file") => {
+                "Make a targeted change to an existing file. Prefer this for edits; old_text must match exactly once, new_text replaces it."
+            }
+            Some("write_file") => {
+                "Create a new file or intentionally replace its whole contents. Prefer edit_file for targeted changes to existing files."
+            }
+            Some("run_command") => {
+                "Run one program in the project folder for execution or verification. No shell, pipes or command chaining; output is captured."
+            }
             Some("git_commit") => "Commit only the listed files when requested. Inspect changes before committing.",
             _ => continue,
         };
