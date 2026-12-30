@@ -14,6 +14,7 @@ pub mod models;
 pub mod persona;
 pub mod projects;
 pub mod run;
+pub mod saved;
 pub mod sessions;
 pub mod tui;
 pub mod update;

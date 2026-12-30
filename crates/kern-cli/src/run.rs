@@ -21,6 +21,7 @@ use crate::explain::{describe, explain, explain_model};
 use crate::extras::Catalog;
 use crate::language::{ENGLISH, t};
 use crate::models::Models;
+use crate::saved;
 use crate::sessions::{Session, Store, now};
 
 /// The work was done, but the project's tests fail.
@@ -71,6 +72,7 @@ pub struct Options {
 pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCode, String> {
     let task = task(options)?;
     let workspace = Workspace::new(project).map_err(|error| format!("{}: {error}", project.display()))?;
+    let task = saved::expand(workspace.root(), task);
     let data = config::data_folder()?;
     fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
 
