@@ -4,7 +4,6 @@
 use std::path::Path;
 
 use crate::Workspace;
-use crate::workspace::real_path;
 
 const OPERATORS: [&str; 10] = ["&&", "||", "|", ";", ">", ">>", "<", "&", "2>", "2>/dev/null"];
 
@@ -46,13 +45,36 @@ pub fn without_cd<'a>(command: &'a str, workspace: &Workspace) -> Result<&'a str
     }
 }
 
-/// The same command with the paths that files have here. See [`real_path`]. What names no file may be anything else that
-/// starts with `/`, such as the text of a search.
+/// The first word that is not an option is a text for these, and it may look like a path.
+const LOOK_FOR: [&str; 5] = ["grep", "egrep", "rg", "sed", "awk"];
+
+/// The same command with the paths that files have here. See [`Workspace::real_path`]. Only whole words change, and only
+/// when the file is there: what names no file may be anything else that starts with `/`, such as the text of a search.
 pub fn with_real_paths(command: &str, workspace: &Workspace) -> String {
     let words = split(command).unwrap_or_default();
-    let paths = words.iter().skip(1).map(|word| (word.as_str(), real_path(word)));
+    let Some((program, words)) = words.split_first() else { return command.into() };
+    if ["echo", "printf"].contains(&program.as_str()) {
+        return command.into();
+    }
+    let text = words.iter().find(|word| !word.starts_with('-')).filter(|_| LOOK_FOR.contains(&program.as_str()));
+    let paths = words.iter().filter(|word| Some(*word) != text).map(String::as_str);
+    let paths = paths.map(|word| (word, workspace.real_path(word)));
     let paths = paths.filter(|(old, new)| old != new && workspace.existing(new).is_ok());
-    paths.fold(command.to_string(), |text, (old, new)| text.replace(old, new))
+    paths.fold(command.to_string(), |text, (old, new)| replace_word(&text, old, new))
+}
+
+fn replace_word(text: &str, old: &str, new: &str) -> String {
+    let edge = |letter: Option<char>| letter.is_none_or(|c| c.is_whitespace() || c == '"' || c == '\'');
+    let (mut done, mut from) = (String::new(), 0);
+    for (at, _) in text.match_indices(old) {
+        let end = at + old.len();
+        if edge(text[..at].chars().next_back()) && edge(text[end..].chars().next()) {
+            done += &text[from..at];
+            done += new;
+            from = end;
+        }
+    }
+    done + &text[from..]
 }
 
 /// Takes away a `PYTHONPATH=.` before `python -m`, which already looks in the project. There is no shell to read it, and
@@ -144,7 +166,11 @@ mod tests {
         let fixed = |command: &str| with_real_paths(command, &workspace);
         assert_eq!(fixed("cat /testbed/a.py '/testbed/b c.py'"), "cat a.py 'b c.py'");
         assert_eq!(fixed("ls /testbed"), "ls .");
-        for same in ["cat /etc/passwd", "ls /tmp", "python -m unittest", "echo 'x", "grep -rn /api/users ."] {
+        assert_eq!(fixed("python /a.py --name x/a.py /a.py.bak"), "python a.py --name x/a.py /a.py.bak");
+        assert_eq!(fixed("grep -n import /a.py"), "grep -n import a.py");
+        let same =
+            ["cat /etc/passwd", "ls /tmp", "python -m unittest", "echo 'x", "grep -rn /api/users .", "echo /a.py"];
+        for same in same.into_iter().chain(["cat /missing.py", "grep -rn /a.py ."]) {
             assert_eq!(fixed(same), same);
         }
     }

@@ -112,7 +112,7 @@ pub fn is_repository(workspace: &Workspace) -> bool {
 }
 
 pub fn read(workspace: &Workspace, action: &str, path: &str, staged: bool, limit: usize) -> Result<String, String> {
-    let path = workspace.relative(&workspace.resolve(path)?);
+    let path = workspace.relative(&workspace.resolve(workspace.real_path(path))?);
     let count = limit.to_string();
     let mut args = match action {
         "status" => vec!["status", "--short", "--branch"],
@@ -145,7 +145,7 @@ pub fn prepare(workspace: &Workspace, message: &str, paths: &[String]) -> Result
     }
     let mut files = Vec::new();
     for path in paths {
-        let file = workspace.relative(&workspace.resolve(path)?);
+        let file = workspace.relative(&workspace.resolve(workspace.real_path(path))?);
         if file == "." {
             return Err("list the files to commit, not the whole project".into());
         }
