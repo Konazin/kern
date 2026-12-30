@@ -9,9 +9,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use kern_core::{Agent, Answer, Error, Event, Report, Stop};
-use kern_llm::{Cancel, HttpBackend, LocalServer};
+use kern_llm::{Backend, Cancel, HttpBackend, LocalServer};
 use kern_tools::{Access, Approval, Moment, Status, Summary, Toolbox, Workspace};
 use serde_json::{Value, json};
 
@@ -22,10 +22,31 @@ use crate::extras::Catalog;
 use crate::language::{ENGLISH, t};
 use crate::models::Models;
 use crate::sessions::{Session, Store, now};
+use crate::trace::{Trace, TraceBackend};
 
 /// The work was done, but the project's tests fail.
 const UNVERIFIED: u8 = 2;
 const CANCELLED: u8 = 130;
+
+/// Independent prompt and tool-description treatments, with A as the unchanged control.
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum PromptProfile {
+    #[default]
+    A,
+    B,
+    C,
+    D,
+}
+
+impl PromptProfile {
+    fn prompt_v2(self) -> bool {
+        matches!(self, Self::B | Self::D)
+    }
+
+    fn guidance_v2(self) -> bool {
+        matches!(self, Self::C | Self::D)
+    }
+}
 
 #[derive(Args)]
 pub struct Options {
@@ -60,6 +81,12 @@ pub struct Options {
     /// Uses another system prompt
     #[arg(long, value_name = "FILE")]
     prompt: Option<PathBuf>,
+    /// Experimental A/B/C/D prompt profile (default: A, unchanged)
+    #[arg(long, value_enum, conflicts_with = "prompt")]
+    prompt_profile: Option<PromptProfile>,
+    /// New local JSONL trace file; contains prompts, file contents and model output
+    #[arg(long, value_name = "FILE")]
+    trace: Option<PathBuf>,
     /// Prints a JSON object with the answer and the numbers
     #[arg(long)]
     json: bool,
@@ -74,6 +101,8 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     let data = config::data_folder()?;
     fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
 
+    let profile = options.prompt_profile.unwrap_or_default();
+    let trace = options.trace.as_deref().map(Trace::open).transpose().map_err(|error| error.to_string())?;
     let mut settings = config.agent(&data);
     if let Some(path) = &options.prompt {
         settings.prompt = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -95,6 +124,9 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     });
     let access = if options.write { Access::Full } else { Access::Read };
     let mut tools = Toolbox::new(project, &data, access, rules.clone()).map_err(|error| error.to_string())?;
+    if profile.guidance_v2() {
+        tools.use_guidance_v2();
+    }
     tools.set_extras(Catalog::new(config, &data, Vec::new()).open(tools.workspace().root()));
     tools.set_sandbox(sandbox);
     tools.set_internet(internet);
@@ -130,7 +162,18 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
         None => HttpBackend::at(models.endpoint()),
     };
 
-    let mut agent = Agent::new(Arc::new(backend), tools, settings);
+    let backend: Arc<dyn Backend> = match &trace {
+        Some(log) => Arc::new(TraceBackend::new(backend, log.clone())),
+        None => Arc::new(backend),
+    };
+    let mut agent = Agent::new(backend, tools, settings);
+    if profile.prompt_v2() {
+        agent.use_prompt_v2();
+    }
+    if let Some(log) = &trace {
+        let name = if options.prompt.is_some() { "custom".into() } else { format!("{profile:?}") };
+        log.record(json!({"kind": "run_start", "profile": name}));
+    }
     let asked = now();
     let mut session =
         store.as_ref().map(|store| store.list().into_iter().next().unwrap_or_else(|| Session::new(&task)));
@@ -141,6 +184,9 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     }
     let started = Instant::now();
     let result = agent.ask(&task, &cancel, &mut |event| {
+        if let Some(log) = &trace {
+            log.event(&event);
+        }
         if !options.quiet {
             show(&event);
         }
@@ -157,6 +203,9 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     }
     let report = agent.report();
     let denied = rules.denied.lock().unwrap().clone();
+    if let Some(log) = &trace {
+        log.record(json!({"kind": "run_end", "result": as_json(&result, report, &denied, seconds)}));
+    }
     if options.json {
         println!("{}", as_json(&result, report, &denied, seconds));
     } else {
@@ -291,4 +340,22 @@ fn as_json(result: &Result<Answer, Error>, report: &Report, denied: &[Approval],
             "verify_failures": stats.verify_failures,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_four_profiles_are_independent() {
+        for (profile, prompt, guidance) in [
+            (PromptProfile::A, false, false),
+            (PromptProfile::B, true, false),
+            (PromptProfile::C, false, true),
+            (PromptProfile::D, true, true),
+        ] {
+            assert_eq!(profile.prompt_v2(), prompt);
+            assert_eq!(profile.guidance_v2(), guidance);
+        }
+    }
 }
