@@ -132,11 +132,8 @@ mod tests {
         log.record(json!({"kind": "run_start", "profile": "A"}));
         log.record(json!({"kind": "run_end"}));
         assert!(Trace::open(&path).is_err());
-        let records: Vec<Value> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let records: Vec<Value> =
+            std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0]["kind"], "run_start");
         assert_eq!(records[1]["kind"], "run_end");
