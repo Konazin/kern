@@ -72,3 +72,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 bench/bench.py --check
+      - run: python3 bench/prompt_v2.py --check
