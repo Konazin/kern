@@ -13,6 +13,7 @@ use crate::extras::{self, Extras};
 use crate::policy::Reach;
 use crate::process::{self, Limits, Output, Place};
 use crate::sandbox::{Sandbox, wanted_internet};
+use crate::secrets;
 use crate::verify::{Check, Verification, checks, checks_for, essential};
 use crate::{
     Approval, Approver, Decision, Journal, Moment, UndoReport, Workspace, command, files, git, leftovers, policy,
@@ -460,6 +461,10 @@ impl Toolbox {
     ) -> Result<ToolResult, String> {
         let file = self.workspace.writable(path)?;
         let name = self.workspace.relative(&file);
+        // A new one is fine: whoever writes it knows what is in it.
+        if files::keeps_secrets(&file) && file.exists() {
+            return Err(secrets::refusal(path));
+        }
         let before = files::snapshot(&file)?;
         let original = before
             .as_deref()
@@ -569,6 +574,9 @@ impl Toolbox {
         if policy::program_name(&argv) == "git" && policy::is_safe(&argv, &self.workspace) {
             // Reading may have been approved without a person, so the repository cannot choose programs to run.
             git::harden(&mut argv);
+        }
+        if policy::program_name(&argv) == "grep" && policy::is_safe(&argv, &self.workspace) {
+            secrets::keep_out(&mut argv);
         }
         let reach = match policy::reach(&argv) {
             Reach::Project if self.internet.load(Ordering::Relaxed) => Reach::Internet,

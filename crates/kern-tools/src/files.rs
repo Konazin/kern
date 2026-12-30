@@ -7,6 +7,7 @@ use std::path::Path;
 use regex::RegexBuilder;
 use similar::{DiffOp, TextDiff};
 
+use crate::secrets::{is_secret, refusal};
 use crate::workspace::Workspace;
 
 const FILE_LIMIT: u64 = 1_000_000;
@@ -40,7 +41,10 @@ pub fn search(workspace: &Workspace, pattern: &str, path: &str, limit: usize) ->
         .or_else(|_| RegexBuilder::new(&regex::escape(pattern)).build())
         .map_err(|error| error.to_string())?;
     let (mut found, mut scanned) = (Vec::new(), 0);
-    for file in workspace.files(&start) {
+    if keeps_secrets(&start) {
+        return Err(refusal(path));
+    }
+    for file in workspace.files(&start).filter(|file| !keeps_secrets(file)) {
         let size = file.metadata().map_or(0, |m| m.len());
         if size > FILE_LIMIT {
             continue;
@@ -73,6 +77,9 @@ pub fn read(workspace: &Workspace, path: &str, start: usize, end: Option<usize>)
     if !file.is_file() {
         return Err(format!("'{path}' is not a file"));
     }
+    if keeps_secrets(&file) {
+        return Err(refusal(path));
+    }
     if file.metadata().map_err(|e| e.to_string())?.len() > FILE_LIMIT {
         return Err(format!("'{path}' is larger than 1 MB; use search_files"));
     }
@@ -103,6 +110,11 @@ pub fn read(workspace: &Workspace, path: &str, start: usize, end: Option<usize>)
         output.push_str(&format!("[lines {start}-{last} of {}; continue with start_line {}]", lines.len(), last + 1));
     }
     Ok(output.trim_end().to_string())
+}
+
+/// The path is the real one, so a link with another name does not hide it.
+pub fn keeps_secrets(file: &Path) -> bool {
+    file.file_name().is_some_and(|name| is_secret(&name.to_string_lossy()))
 }
 
 fn clip(line: &str, limit: usize) -> String {

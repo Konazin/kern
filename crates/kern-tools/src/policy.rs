@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::secrets::names_secret;
 use crate::workspace::Workspace;
 
 /// Programs with no place in a coding session. Approval cannot unlock them.
@@ -178,7 +179,7 @@ pub fn blocked(argv: &[String], workspace: &Workspace) -> Option<String> {
 /// anything not recognised goes to the person.
 pub fn is_safe(argv: &[String], workspace: &Workspace) -> bool {
     let Some((program, args)) = argv.split_first() else { return false };
-    if program.contains(['/', '\\']) {
+    if program.contains(['/', '\\']) || args.iter().any(|arg| names_secret(arg)) {
         return false; // `./ls` is not the system's `ls`
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -280,6 +281,7 @@ pub fn needs_person(argv: &[String], workspace: &Workspace) -> bool {
         || (MANAGERS.contains(&name) && word(MANAGER_ACTIONS))
         || (name == "git" && word(GIT_ASK))
         || (name.starts_with("py") && word(&["pip", "ensurepip", "venv"]))
+        || args.iter().any(|arg| names_secret(arg))
     {
         return true;
     }
@@ -294,12 +296,11 @@ pub fn needs_person(argv: &[String], workspace: &Workspace) -> bool {
 pub fn can_be_judged(argv: &[String], workspace: &Workspace) -> bool {
     let name = program_name(argv);
     let args = argv.get(1..).unwrap_or_default();
-    let secret = |arg: &String| arg.rsplit(['/', '\\', '=']).next().is_some_and(|name| name.starts_with(".env"));
     !needs_person(argv, workspace)
         && !DESTROYERS.contains(&name.as_str())
         // What git throws away is work, and no undo of Kern brings it back.
         && (name != "git" || is_safe(argv, workspace))
-        && !args.iter().any(|arg| secret(arg) || arg == "-delete" || arg == "-exec")
+        && !args.iter().any(|arg| arg == "-delete" || arg == "-exec")
 }
 
 #[cfg(test)]
@@ -397,8 +398,16 @@ mod tests {
         ] {
             assert!(needs_person(&argv(ask), &workspace), "{ask}");
         }
-        for person in ["rm a.py", "git checkout -- .", "git push", "cat .env", "find . -delete", "docker ps", "curl x"]
-        {
+        for person in [
+            "cat config/.env",
+            "rm a.py",
+            "git checkout -- .",
+            "git push",
+            "cat .env",
+            "find . -delete",
+            "docker ps",
+            "curl x",
+        ] {
             assert!(!can_be_judged(&argv(person), &workspace), "{person}");
         }
         for judged in ["python main.py", "cargo fmt", "make test", "npm run build"] {
