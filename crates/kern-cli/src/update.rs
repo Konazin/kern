@@ -17,8 +17,6 @@ fn asset() -> Option<&'static str> {
     match (env::consts::OS, env::consts::ARCH) {
         ("linux", "x86_64") => Some("kern-linux-x86_64"),
         ("linux", "aarch64") => Some("kern-linux-aarch64"),
-        ("macos", "aarch64") => Some("kern-macos-aarch64"),
-        ("macos", "x86_64") => Some("kern-macos-x86_64"),
         ("windows", "x86_64") => Some("kern-windows-x86_64.exe"),
         _ => None,
     }
