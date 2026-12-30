@@ -2747,7 +2747,7 @@ dependencies = [
 
 [[package]]
 name = "kern-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "arboard",
  "clap",
@@ -2771,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "kern-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "kern-llm",
  "kern-tools",
@@ -2782,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "kern-gui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "alacritty_terminal",
  "fontdue",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "kern-llm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "regex",
  "serde",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "kern-tools"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "dunce",
  "ignore",

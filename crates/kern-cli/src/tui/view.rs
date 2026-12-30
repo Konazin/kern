@@ -632,22 +632,25 @@ fn keys(question: &Question, width: usize) -> (Line<'static>, Vec<(u16, u16, Cho
         Approval::External { .. } => (texts.use_it, Some(texts.always_tool)),
         Approval::Commit { .. } => (texts.commit, None),
     };
-    let build = |always: Option<&'static str>, gap: &'static str, explain: bool| {
-        let mut spans = vec![Span::raw("  ")];
+    // While a key waits to be sure it is an answer, it is the one lit.
+    let lit = question.leaning.map_or(Choice::Yes, |(choice, _)| choice);
+    let explain = question.explainable();
+    let build = |long: bool, indent: usize, gap: usize, explain: bool, longest: usize| {
+        let mut spans = vec![Span::raw(" ".repeat(indent))];
         let mut places = Vec::new();
-        let mut at = 2;
+        let mut at = indent as u16;
         let mut key = |name: String, label: &str, choice: Choice| {
-            let (front, back) = if choice == Choice::Yes { (BG, ACCENT) } else { (TEXT, RAISED) };
+            let (front, back) = if choice == lit { (BG, ACCENT) } else { (TEXT, RAISED) };
             let key = Span::styled(format!(" {name} "), Style::new().fg(front).bg(back).add_modifier(Modifier::BOLD));
-            let label = span(format!(" {label}"), TEXT);
+            let label = span(format!(" {}", clip(label, longest)), TEXT);
             let size = (key.width() + label.width()) as u16;
             places.push((at, size, choice));
-            at += size + gap.len() as u16;
-            spans.extend([key, label, Span::raw(gap)]);
+            at += size + gap as u16;
+            spans.extend([key, label, Span::raw(" ".repeat(gap))]);
         };
         key(texts.yes_key.into(), yes, Choice::Yes);
-        if let Some(always) = always {
-            key(texts.always_key.into(), always, Choice::Always);
+        if let Some((full, short)) = always {
+            key(texts.always_key.into(), if long { full } else { short }, Choice::Always);
         }
         key(texts.no_key.into(), texts.refuse, Choice::No);
         if explain {
@@ -655,18 +658,24 @@ fn keys(question: &Question, width: usize) -> (Line<'static>, Vec<(u16, u16, Cho
         }
         (Line::from(spans), places)
     };
-    let explain = question.explainable();
-    let full = build(always.map(|(long, _)| long), "    ", explain);
-    let short = build(always.map(|(_, short)| short), " ", explain);
-    // The spaces after the last answer may be cut.
-    if full.0.width() <= width + 4 {
-        full
-    } else if short.0.width() <= width + 1 {
-        short
-    } else {
-        // The message box still says what Tab does.
-        build(always.map(|(_, short)| short), " ", false)
-    }
+    // The spaces after the last answer may be cut. Without the last one, the message box still says what Tab does.
+    let whole = usize::MAX;
+    let fits = [
+        (true, 2, 4, explain, whole),
+        (false, 2, 1, explain, whole),
+        (false, 2, 1, false, whole),
+        (false, 0, 1, false, whole),
+        (false, 0, 1, false, 5),
+        (false, 0, 1, false, 3),
+    ];
+    let lines = fits.map(|(long, indent, gap, explain, longest)| (build(long, indent, gap, explain, longest), gap));
+    let last = lines.len() - 1;
+    let mut lines = lines.into_iter().enumerate();
+    lines.find(|(i, ((line, _), gap))| *i == last || line.width() <= width + gap).map(|(_, (line, _))| line).unwrap()
+}
+
+fn clip(text: &str, longest: usize) -> String {
+    if text.chars().count() <= longest { text.into() } else { text.chars().take(longest - 1).chain(['…']).collect() }
 }
 
 // -------------------------------------------------------------------- message box
