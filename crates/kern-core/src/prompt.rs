@@ -75,7 +75,8 @@ pub fn build(base: &str, workspace: &Workspace, access: Access, check: &str, abo
 pub fn build_v2(workspace: &Workspace, access: Access, about: &str) -> String {
     let mut prompt = format!("{V2_PROMPT}\n\n# Environment\nOperating system: {}.", system_name());
     if access == Access::Read {
-        prompt += "\nThis session is read-only. Inspect and explain or propose a plan; do not modify files or run commands.";
+        prompt +=
+            "\nThis session is read-only. Inspect and explain or propose a plan; do not modify files or run commands.";
     } else {
         for check in checks(workspace) {
             let kind = if check.builds { "Detected build command" } else { "Detected test command" };
