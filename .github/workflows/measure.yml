@@ -1,0 +1,40 @@
+# Mede o /init com um modelo de verdade: um ramo measure/* começa a medição.
+name: Measure
+
+on:
+  push:
+    branches: ['measure/**']
+
+permissions:
+  contents: read
+
+env:
+  REPO: https://huggingface.co/unsloth
+
+jobs:
+  tasks:
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [4B, 2B]
+        list: [false, true]
+        group: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - run: |
+          mkdir -p ../llama && cd ../llama
+          url=$(gh api 'repos/ggml-org/llama.cpp/releases?per_page=30' --jq '[.[].assets[] | select(.name | endswith("bin-ubuntu-x64.tar.gz"))][0].browser_download_url')
+          curl -fsSL "$url" | tar xz
+          curl -fsSL "$REPO/Qwen3.5-$SIZE-GGUF/resolve/main/Qwen3.5-$SIZE-Q4_K_M.gguf" -o model.gguf
+          nohup $(find . -name llama-server | head -1) -m model.gguf --port 8090 -c 8192 -np 1 --jinja > server.log 2>&1 &
+          for _ in $(seq 90); do curl -fs localhost:8090/health && break; sleep 1; done
+        env: { GH_TOKEN: '${{ github.token }}', SIZE: '${{ matrix.size }}' }
+      - run: |
+          mkdir -p ~/.config/kern
+          echo 'task_list = ${{ matrix.list }}' > ~/.config/kern/config.toml
+          target/release/kern status | tail -5
+          python3 .github/tasks.py target/release/kern 3
