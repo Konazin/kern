@@ -39,6 +39,7 @@ pub struct Shared {
     pub internet: Arc<AtomicBool>,
     /// Of commands, and of tests and builds, when the person chose them.
     pub timeouts: [Option<Duration>; 2],
+    pub task_list: bool,
     /// Makes the place where the commands of one tab run.
     pub sandbox: MakeSandbox,
     pub extras: Arc<Catalog>,
@@ -148,6 +149,7 @@ impl Tabs {
         tools.set_internet(shared.internet.clone());
         let [commands, checks] = shared.timeouts;
         tools.set_timeouts(commands, checks);
+        tools.set_task_list(shared.task_list);
         tools.set_extras(shared.extras.open(workspace.root()));
         let model = SharedModel { model: shared.model.clone(), place };
         let agent = Agent::new(Arc::new(model), tools, shared.settings.clone());

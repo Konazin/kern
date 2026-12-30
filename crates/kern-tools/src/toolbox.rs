@@ -184,6 +184,23 @@ pub struct Toolbox {
     tests_approved: RefCell<Vec<String>>,
     /// A new file that only has its first part, because the reply with it was cut.
     unfinished: Option<String>,
+    /// The steps of this request as the model wrote them, when it has the tool for that.
+    tasks: Option<Vec<Task>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub text: String,
+    pub done: bool,
+}
+
+impl Task {
+    fn read(line: &str) -> Self {
+        let line = line.trim().trim_start_matches(['-', '*', ' ']);
+        let marked = ["[x]", "[X]", "✓"].iter().find_map(|mark| line.strip_prefix(mark));
+        let open = ["[ ]", "[]"].iter().find_map(|mark| line.strip_prefix(mark));
+        Self { done: marked.is_some(), text: marked.or(open).unwrap_or(line).trim().into() }
+    }
 }
 
 impl Toolbox {
@@ -204,6 +221,7 @@ impl Toolbox {
             fresh: RefCell::default(),
             tests_approved: RefCell::default(),
             unfinished: None,
+            tasks: None,
         })
     }
 
@@ -258,6 +276,15 @@ impl Toolbox {
         self.internet = internet;
     }
 
+    /// Gives the model a tool to write down the steps of a request.
+    pub fn set_task_list(&mut self, on: bool) {
+        self.tasks = on.then(Vec::new);
+    }
+
+    pub fn tasks(&self) -> &[Task] {
+        self.tasks.as_deref().unwrap_or_default()
+    }
+
     /// Plugs in skills and tools from outside, in place of those from before.
     pub fn set_extras(&mut self, extras: Extras) {
         self.extras = extras;
@@ -272,6 +299,7 @@ impl Toolbox {
         let mut tools = schema::readers(self.git);
         if self.access == Access::Full {
             tools.extend(schema::writers(self.git));
+            tools.extend(self.tasks.is_some().then(schema::tasks));
         }
         tools
     }
@@ -286,6 +314,7 @@ impl Toolbox {
         self.forget_tests();
         self.tests_approved.borrow_mut().clear();
         self.unfinished = None;
+        self.tasks.iter_mut().for_each(Vec::clear);
         self.journal.begin(request);
     }
 
@@ -397,6 +426,16 @@ impl Toolbox {
                     self.unfinished = None; // it is going on in its own way
                 }
                 Ok(result)
+            }
+            "update_tasks" if self.tasks.is_some() => {
+                let tasks: Vec<Task> =
+                    args.list("tasks")?.iter().flat_map(|text| text.lines()).map(Task::read).collect();
+                let done = tasks.iter().filter(|task| task.done).count();
+                let next = tasks.iter().find(|task| !task.done);
+                let next = next.map_or("Everything is done.".into(), |task| format!("Next: {}", task.text));
+                let text = format!("{done} of {} done. {next}", tasks.len());
+                self.tasks = Some(tasks);
+                Ok(ToolResult::done(text.clone(), Summary::Reason(text)))
             }
             "run_command" => self.command(args.text("command")?, cancel),
             "git_commit" if self.git => {

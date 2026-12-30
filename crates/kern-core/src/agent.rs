@@ -31,7 +31,7 @@ const WARNINGS: usize = 2;
 const WARNING: &str = "\n\n[You already made this exact call and got this same result. Do not make it again. \
      Use what you have, or try something different: read another file, or make a different edit.]";
 /// Tools that only look. A request that used nothing else did not do anything.
-const LOOKING: [&str; 5] = ["list_files", "search_files", "read_file", "git", "load_extra"];
+const LOOKING: [&str; 6] = ["list_files", "search_files", "read_file", "git", "load_extra", "update_tasks"];
 const CLAIM_PROMPT: &str = include_str!("claim.txt");
 /// How sure the model must be that an answer says it did something. Measured with Qwen3-VL 8B: claims gave 1.0, and
 /// answers that only sound like one gave up to 0.98.
@@ -312,7 +312,7 @@ impl Agent {
         let schemas = self.schemas();
         let mut thinking = self.config.thinking.get();
         let (mut empty, mut unchecked, mut refusals, mut circles) = (0, false, 0, Circles::default());
-        let mut told_unfinished = false;
+        let (mut told_unfinished, mut told_tasks) = (false, false);
         // Every content that the files already had: going back to one of them is not progress.
         let (mut idle, mut contents) = (0, HashSet::new());
         let (mut acted, mut told_same, mut told_claim, mut must_act) = (false, false, false, false);
@@ -349,6 +349,17 @@ impl Agent {
                     let more = format!(
                         "[{file} still misses its end. Call write_file with the same path and only the lines that \
                          come after what is already there. If it is already complete, just answer.]"
+                    );
+                    self.answer_again(turn, &more, current, listen);
+                    continue;
+                }
+                let open = self.tools.tasks().iter().filter(|task| !task.done).map(|task| task.text.as_str());
+                let open = open.collect::<Vec<_>>().join("; ");
+                if !told_tasks && !open.is_empty() && !turn.cut_off() {
+                    told_tasks = true;
+                    let more = format!(
+                        "[Your task list still has: {open}. Go on with that now. If it is done or cannot be done, \
+                         answer again and say so.]"
                     );
                     self.answer_again(turn, &more, current, listen);
                     continue;
@@ -595,8 +606,10 @@ impl Agent {
         let count = |messages: &[Message]| {
             backend.count_prompt(messages, schemas).unwrap_or_else(|| estimate_tokens(messages, schemas) * 11 / 10)
         };
-        let fitted =
-            budget::fit(system, &self.history, current, &mut self.removed, budget, &count).ok_or(Error::TooLarge)?;
+        let tasks: Vec<String> =
+            self.tools.tasks().iter().map(|t| format!("[{}] {}", if t.done { "x" } else { " " }, t.text)).collect();
+        let fitted = budget::fit(system, &self.history, current, &mut self.removed, &tasks.join("\n"), budget, &count)
+            .ok_or(Error::TooLarge)?;
         if let Some(before) = fitted.before {
             self.shortened = true;
             listen(Event::Compacted { before, after: fitted.tokens });

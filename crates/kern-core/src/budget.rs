@@ -15,6 +15,8 @@ pub const CUT_TEXT: &str = " characters in total]";
 const COMPACT_TO: f64 = 0.6;
 /// The tool that brings the instructions of a skill.
 const LOAD: &str = "load_extra";
+/// The tool that writes the task list, which has a note of its own.
+const TASKS: &str = "update_tasks";
 /// Steps that stay even above `COMPACT_TO`, because the model is still working with them.
 const RECENT_STEPS: usize = 3;
 
@@ -32,12 +34,15 @@ pub struct Removed {
     turns: usize,
     /// Steps of the current request.
     steps: Vec<String>,
+    /// The task list of the model, as it was in the latest shortening.
+    tasks: String,
 }
 
 impl Removed {
     /// A new request starts without steps, but the old questions stay out.
     pub fn next_request(&mut self) {
         self.steps.clear();
+        self.tasks.clear();
     }
 }
 
@@ -49,6 +54,7 @@ pub fn fit(
     history: &[Exchange],
     current: &mut Vec<Message>,
     removed: &mut Removed,
+    tasks: &str,
     budget: usize,
     count: &dyn Fn(&[Message]) -> usize,
 ) -> Option<Fitted> {
@@ -57,6 +63,7 @@ pub fn fit(
     let first = count(&messages);
     let mut tokens = first;
     if tokens > budget {
+        removed.tasks = tasks.into();
         let enough = (budget as f64 * COMPACT_TO) as usize;
         let latest = last_steps(current, 1);
         forget_thoughts(&mut current[..latest]);
@@ -110,6 +117,9 @@ fn build(system: &str, history: &[Exchange], current: &[Message], removed: &Remo
     messages[request].content.insert_str(0, &undone);
     if !removed.steps.is_empty() {
         messages[request].content += &format!("\n\n[Steps you already took for this: {}]", removed.steps.join("; "));
+    }
+    if !removed.tasks.is_empty() {
+        messages[request].content += &format!("\n\n[Your task list:\n{}]", removed.tasks);
     }
     if removed.turns > 0 {
         let mut note = String::from("[Earlier in this conversation, shortened:");
@@ -210,7 +220,7 @@ fn remove_oldest_step(current: &mut Vec<Message>, removed: &mut Vec<String>) -> 
     let next = steps[steps.iter().position(|&step| step == oldest).unwrap_or(0) + 1];
     let end = (oldest + 1..next).find(|&i| current[i].role != Role::Tool).unwrap_or(next);
     let step: Vec<Message> = current.drain(oldest..end).collect();
-    for call in step.iter().flat_map(|message| &message.tool_calls) {
+    for call in step.iter().flat_map(|m| &m.tool_calls).filter(|call| call.function.name != TASKS) {
         let result = step.iter().find(|m| m.tool_call_id.as_deref() == Some(&call.id));
         let result = result.map_or("", |m| m.content.as_str());
         let code = |text: &str| {
@@ -331,7 +341,7 @@ mod tests {
     fn a_small_prompt_is_left_alone() {
         let mut current = vec![Message::user("oi")];
         let fitted =
-            fit("sys", &[Exchange::new("a", "b")], &mut current, &mut Removed::default(), 100, &count).unwrap();
+            fit("sys", &[Exchange::new("a", "b")], &mut current, &mut Removed::default(), "", 100, &count).unwrap();
         assert_eq!((fitted.messages.len(), fitted.before), (4, None));
     }
 
@@ -339,7 +349,7 @@ mod tests {
     fn old_turns_go_first_and_leave_a_note() {
         let history: Vec<_> = (0..8).map(|n| Exchange::new(format!("pergunta {n}"), "x".repeat(300))).collect();
         let mut current = vec![Message::user("pedido atual")];
-        let fitted = fit("sys", &history, &mut current, &mut Removed::default(), 1500, &count).unwrap();
+        let fitted = fit("sys", &history, &mut current, &mut Removed::default(), "", 1500, &count).unwrap();
         assert!(fitted.tokens <= 1500 && fitted.before.is_some());
         assert!(fitted.messages[1].content.contains("asked: pergunta"));
         assert!(fitted.messages.last().unwrap().content.ends_with("pedido atual"));
@@ -356,7 +366,7 @@ mod tests {
             current.push(Message::assistant("pronto", &[]));
             current.push(Message::user("os testes falharam"));
             current.extend(step(9, 200, 3000));
-            let fitted = fit("sys", &[], &mut current, &mut Removed::default(), budget, &count).unwrap();
+            let fitted = fit("sys", &[], &mut current, &mut Removed::default(), "", budget, &count).unwrap();
             assert!(fitted.tokens <= budget, "{budget}");
             assert!(fitted.messages.iter().any(|m| m.content.starts_with("pedido atual")));
             assert_paired(&fitted.messages);
@@ -372,7 +382,7 @@ mod tests {
         let (mut rereads, mut steps) = (0, 0);
         for id in 0..60 {
             current.extend(step(id, 200, 200));
-            let fitted = fit("sys", &history, &mut current, &mut removed, 9000, &count).unwrap();
+            let fitted = fit("sys", &history, &mut current, &mut removed, "", 9000, &count).unwrap();
             assert!(fitted.tokens <= 9000);
             assert_eq!(fitted.messages[0].content, "sys");
             assert_paired(&fitted.messages);
@@ -392,7 +402,7 @@ mod tests {
         let mut shortened = 0;
         for id in 0..30 {
             current.extend(step(id, id, 1000));
-            let fitted = fit("sys", &[], &mut current, &mut removed, 9000, &count).unwrap();
+            let fitted = fit("sys", &[], &mut current, &mut removed, "", 9000, &count).unwrap();
             shortened += usize::from(fitted.before.is_some());
             let whole = current.iter().filter(|m| m.content.len() == 1000).count();
             assert!(whole >= 3.min(id + 1), "{whole} at {id}");
@@ -406,7 +416,7 @@ mod tests {
         for (id, argument, result) in [(0, 1, 250), (1, 2, 4000), (2, 3, 250), (3, 2, 4000), (4, 4, 250), (5, 5, 250)] {
             current.extend(step(id, argument, result));
         }
-        fit("sys", &[], &mut current, &mut Removed::default(), 8800, &count).unwrap();
+        fit("sys", &[], &mut current, &mut Removed::default(), "", 8800, &count).unwrap();
         let whole: Vec<bool> = current.iter().skip(2).step_by(2).map(|m| !m.content.starts_with('[')).collect();
         assert_eq!(whole, [true, false, true, true, true, true]);
     }
@@ -421,7 +431,7 @@ mod tests {
         let mut removed = Removed::default();
         for id in 0..30 {
             current.extend(step(id, 100, 1000));
-            assert_paired(&fit("sys", &[], &mut current, &mut removed, 6000, &count).unwrap().messages);
+            assert_paired(&fit("sys", &[], &mut current, &mut removed, "", 6000, &count).unwrap().messages);
         }
         assert!(current.iter().any(|m| m.content == "s".repeat(900)));
         let mut current = vec![Message::user("x"), Message::assistant("", std::slice::from_ref(&edit))];
@@ -442,16 +452,17 @@ mod tests {
             let [call, result] = step(id, 10, 200);
             current.extend([call.thought("t".repeat(600)), result]);
         }
-        let fitted = fit("sys", &[], &mut current, &mut Removed::default(), 1500, &count).unwrap();
+        let fitted = fit("sys", &[], &mut current, &mut Removed::default(), "", 1500, &count).unwrap();
         let thoughts: Vec<usize> = fitted.messages.iter().map(|m| m.reasoning_content.len()).collect();
         assert_eq!(thoughts, [0, 0, 0, 0, 600, 0]);
-        assert!(fit("sys", &[], &mut current, &mut Removed::default(), 700, &count).is_some());
+        assert!(fit("sys", &[], &mut current, &mut Removed::default(), "", 700, &count).is_some());
     }
 
     #[test]
     fn a_request_larger_than_the_window_is_refused() {
         assert!(
-            fit("sys", &[], &mut vec![Message::user("x".repeat(500))], &mut Removed::default(), 100, &count).is_none()
+            fit("sys", &[], &mut vec![Message::user("x".repeat(500))], &mut Removed::default(), "", 100, &count)
+                .is_none()
         );
     }
 }

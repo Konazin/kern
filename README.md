@@ -273,6 +273,9 @@ internet = false
 command_timeout = 120
 test_timeout = 300
 
+# Lets the model write down the parts of a long request and mark them. Kern reminds it of what is left.
+task_list = false
+
 # When off, the terminal takes care of the mouse and of selecting.
 mouse = true
 

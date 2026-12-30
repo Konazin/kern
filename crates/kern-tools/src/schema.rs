@@ -47,6 +47,16 @@ pub fn readers(git: bool) -> Vec<Value> {
     tools
 }
 
+/// The steps of a long request, which the model writes down and marks.
+pub fn tasks() -> Value {
+    own(
+        "update_tasks",
+        "For a request with several parts: list each part, then mark it with [x] when done. Send the whole list every time",
+        json!({"tasks": {"type": "array", "items": {"type": "string"}}}),
+        &["tasks"],
+    )
+}
+
 /// Tools that change something.
 pub fn writers(git: bool) -> Vec<Value> {
     let mut tools = vec![

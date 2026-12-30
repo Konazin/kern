@@ -105,6 +105,7 @@ pub fn run(project: &Path, config: &Config, options: &Options) -> Result<ExitCod
     tools.set_internet(internet);
     let [commands, checks] = config.timeouts();
     tools.set_timeouts(commands, checks);
+    tools.set_task_list(config.task_list);
     if options.no_verify {
         tools.stop_checking();
     }

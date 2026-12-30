@@ -57,6 +57,7 @@ pub fn shared(config: &Config) -> Result<(Shared, PathBuf), String> {
         settings: config.agent(&data),
         internet: config.internet(&data),
         timeouts: config.timeouts(),
+        task_list: config.task_list,
         cut: config.cut(),
         about: Arc::new(move || (d().name.into(), (d().details)(&shown))),
         prepare: Arc::new(|_| Ok(())),

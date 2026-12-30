@@ -41,6 +41,8 @@ pub struct Config {
     pub command_timeout: Option<NonZeroU32>,
     /// Seconds that the tests and the build of the project may take.
     pub test_timeout: Option<NonZeroU32>,
+    /// Gives the model a tool to write down the steps of a request.
+    pub task_list: bool,
     /// Off leaves the mouse to the terminal, with its own way to select text.
     pub mouse: bool,
     /// Score from which a command runs without asking, up to 1000.
@@ -86,6 +88,7 @@ impl Default for Config {
             internet: None,
             command_timeout: None,
             test_timeout: None,
+            task_list: false,
             mouse: true,
             score: None,
             sandbox: true,

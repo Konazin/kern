@@ -72,6 +72,7 @@ pub fn shared(config: &Config) -> Result<Shared, String> {
         settings,
         internet: config.internet(&data),
         timeouts: config.timeouts(),
+        task_list: config.task_list,
         cut: config.cut(),
         sandbox: sandbox(config, &data),
         extras: Arc::new(Catalog::new(config, &data, Vec::new())),

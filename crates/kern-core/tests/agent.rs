@@ -304,6 +304,48 @@ fn a_call_written_as_text_runs_and_leaves_the_screen_clean() {
 }
 
 #[test]
+fn the_task_list_is_optional_and_what_is_left_is_remembered() {
+    let list = |tasks: &[&str]| call("update_tasks", json!({"tasks": tasks}));
+    let mut run = Run::new(vec![say("ok")], 8192);
+    run.ask("oi").unwrap();
+    assert!(!run.script.tools.lock().unwrap().contains(&"update_tasks".into()));
+
+    let mut run = Run::new(
+        vec![
+            list(&["fix double", "write notes"]),
+            edit("n * 3", "n * 2"),
+            list(&["[x] fix double", "[ ] write notes"]),
+            say("pronto"),
+            call("write_file", json!({"path": "notes.txt", "content": "ok"})),
+            list(&["[x] fix double", "[x] write notes"]),
+            say("tudo pronto"),
+        ],
+        8192,
+    );
+    run.agent.tools().set_task_list(true);
+    assert_eq!(run.ask("conserta e anota").unwrap().text, "tudo pronto");
+    assert!(run.script.tools.lock().unwrap().contains(&"update_tasks".into()));
+    let seen = run.script.seen.lock().unwrap();
+    assert!(seen[4].last().unwrap().content.starts_with("[Your task list still has: write notes."));
+    assert_eq!(seen[3].last().unwrap().content, "1 of 2 done. Next: write notes");
+}
+
+#[test]
+fn the_task_list_outlives_a_full_window() {
+    let mut replies = vec![call("update_tasks", json!({"tasks": ["[x] first", "second"]}))];
+    for n in 0..12 {
+        replies.push(call("write_file", json!({"path": format!("f{n}.txt"), "content": "palavra ".repeat(1500)})));
+    }
+    replies.extend((0..5).map(|_| say("fim")));
+    let mut run = Run::new(replies, 4096);
+    run.agent.tools().set_task_list(true);
+    run.ask("faz as duas").unwrap();
+    let seen = run.script.seen.lock().unwrap();
+    let request = |messages: &[Message]| messages.iter().find(|m| m.role == Role::User).unwrap().content.clone();
+    assert!(request(&seen[12]).contains("[Your task list:\n[x] first\n[ ] second]"));
+}
+
+#[test]
 fn a_long_session_never_passes_the_window() {
     let mut replies = Vec::new();
     for n in 0..12 {
