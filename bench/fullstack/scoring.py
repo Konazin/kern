@@ -30,7 +30,7 @@ def share(value: float | None, good: float, bad: float) -> float | None:
 
 def approved(checks: dict) -> tuple[bool, list[str]]:
     state = lambda name: checks.get(name, {}).get("status", "not_evaluated")  # noqa: E731
-    reasons = [text for name, text in (("starts", "não inicia como pedido"), ("login_valid", "não autentica o usuário de demonstração"),
+    reasons = [text for name, text in (("starts", "não inicia como pedido"), ("login_valid", "o usuário de demonstração não consegue entrar e usar"),
                                        ("pages_protected", "páginas internas sem proteção confirmada")) if state(name) != "pass"]
     if state("operations_protected") == "fail":
         reasons.append("aceita operações sem login")

@@ -418,7 +418,14 @@ class Judge:
         self.context_in, self.page = self.context()
         page = self.page
         entered = self.login(page)
-        self.note("login_valid", entered, "" if entered else "a tela de senha continuou depois do login de demonstração")
+        # Entrar para cair numa página de erro não deixa ninguém usar a aplicação.
+        status = page.evaluate("performance.getEntriesByType('navigation')[0]?.responseStatus || 0") if entered else 0
+        self.note("login_valid", entered and status < 500, "" if entered and status < 500 else
+                  f"o login é aceito, mas a página seguinte dá erro {status}" if entered else
+                  "a tela de senha continuou depois do login de demonstração")
+        if status >= 500:
+            self.shot(page, "depois-do-login")
+            entered = False
         self.note("login_invalid", not wrong and not injected if entered else None,
                   f"senha errada entrou: {wrong}; injeção de SQL entrou: {injected}" if entered else "sem login válido para comparar")
         if not entered:
