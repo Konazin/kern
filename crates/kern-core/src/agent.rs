@@ -232,6 +232,8 @@ pub struct Agent {
     /// How to check the project, as the conversation began. If it changed when a project appears, the model would have
     /// to read everything again.
     check: Option<String>,
+    /// Experimental prompt treatment; independent of the tool schema treatment.
+    prompt_v2: bool,
 }
 
 impl Agent {
@@ -245,7 +247,13 @@ impl Agent {
             shortened: false,
             report: Report::default(),
             check: None,
+            prompt_v2: false,
         }
+    }
+
+    /// Opt in to the V2 prompt without changing the default agent or its policies.
+    pub fn use_prompt_v2(&mut self) {
+        self.prompt_v2 = true;
     }
 
     /// Details of the latest request, whether it worked or not.
@@ -303,9 +311,13 @@ impl Agent {
 
     fn work(&mut self, current: &mut Vec<Message>, cancel: &Cancel, listen: Listener) -> Result<Answer, Error> {
         let workspace = self.tools.workspace();
-        let check = self.check.get_or_insert_with(|| prompt::how_to_check(workspace));
         let about = self.config.about.lock().unwrap().clone();
-        let system = prompt::build(&self.config.prompt, workspace, self.tools.access(), check, &about);
+        let system = if self.prompt_v2 {
+            prompt::build_v2(workspace, self.tools.access(), &about)
+        } else {
+            let check = self.check.get_or_insert_with(|| prompt::how_to_check(workspace));
+            prompt::build(&self.config.prompt, workspace, self.tools.access(), check, &about)
+        };
         for (name, error) in self.tools.extras().learn(cancel) {
             listen(Event::ExtraFailed { name, error });
         }
