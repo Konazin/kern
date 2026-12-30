@@ -58,14 +58,33 @@ impl Workspace {
         if path.starts_with(&self.root) { Ok(path) } else { Err(outside()) }
     }
 
+    /// What a path that starts with `/` means, when this computer has nothing there. Small models write `/main.py` for
+    /// the `main.py` of the project, or put files in the folder of the exercises they learned from, such as
+    /// `/testbed/a.py`, and keep doing it after being told. It allows nothing: the answer still goes through
+    /// [`resolve`](Self::resolve).
+    pub fn real_path<'a>(&self, value: &'a str) -> &'a str {
+        let Some(path) = value.strip_prefix('/') else { return value };
+        let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+        let known = |folder: &Path| folder.join(first).symlink_metadata().is_ok();
+        match first {
+            "" | "." | ".." => value,
+            _ if known(Path::new("/")) => value,
+            _ if known(&self.root) => path,
+            // A new file at the top of the project.
+            _ if rest.is_empty() && first.contains('.') => path,
+            _ if rest.is_empty() => ".",
+            _ => rest.trim_start_matches('/'),
+        }
+    }
+
     pub fn existing(&self, value: &str) -> Result<PathBuf, String> {
-        let path = self.resolve(real_path(value))?;
+        let path = self.resolve(self.real_path(value))?;
         if path.exists() { Ok(path) } else { Err(format!("'{value}' does not exist")) }
     }
 
     /// Like [`resolve`](Self::resolve), but refuses git's own files: a changed hook or config runs code later.
     pub fn writable(&self, value: &str) -> Result<PathBuf, String> {
-        let path = self.resolve(real_path(value))?;
+        let path = self.resolve(self.real_path(value))?;
         if path == self.root || path.is_dir() {
             return Err(format!("'{value}' is a folder"));
         }
@@ -96,20 +115,6 @@ impl Workspace {
             .flatten()
             .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
             .map(ignore::DirEntry::into_path)
-    }
-}
-
-/// Small models put files in the folder of the exercises they learned from, such as `/testbed/a.py`, and keep doing it
-/// after being told. When this computer has no such folder, it can only mean the project.
-pub fn real_path(value: &str) -> &str {
-    let Some((folder, rest)) = value.strip_prefix('/').map(|path| path.split_once('/').unwrap_or((path, ""))) else {
-        return value;
-    };
-    match folder {
-        "" | "." | ".." => value,
-        _ if Path::new("/").join(folder).symlink_metadata().is_ok() => value,
-        _ if rest.is_empty() => ".",
-        _ => rest.trim_start_matches('/'),
     }
 }
 
@@ -149,6 +154,38 @@ mod tests {
             assert!(workspace.writable(bad).is_err(), "{bad}");
         }
         assert!(workspace.existing("/testbed//etc/passwd").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slash_in_front_means_the_top_of_the_project() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("app");
+        std::fs::create_dir_all(root.join("lib-of-it")).unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        for file in ["main.py", "lib-of-it/a.py", "etc/passwd", "../secret.py"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        std::os::unix::fs::symlink(base.path(), root.join("out")).unwrap();
+        let workspace = Workspace::new(&root).unwrap();
+        for (asked, file) in [
+            ("main.py", "main.py"),
+            ("./main.py", "main.py"),
+            ("/main.py", "main.py"),
+            ("/testbed/main.py", "main.py"),
+            ("/lib-of-it/a.py", "lib-of-it/a.py"),
+        ] {
+            assert_eq!(workspace.existing(asked).unwrap(), workspace.root().join(file), "{asked}");
+        }
+        assert_eq!(workspace.writable("/new.py").unwrap(), workspace.root().join("new.py"));
+        assert_eq!(workspace.writable("/lib-of-it/b.py").unwrap(), workspace.root().join("lib-of-it/b.py"));
+        assert_eq!(workspace.existing("/new.py").unwrap_err(), "'/new.py' does not exist");
+        // The computer's own files win over the ones of the project with the same name, and stay out of reach.
+        let outside = ["/etc/passwd", "../secret.py", "/../secret.py", "/lib-of-it/../../secret.py", "/out/secret.py"];
+        for bad in outside.into_iter().chain(["/testbed/../../secret.py", "//main.py", "/lib-of-it/../.git/config"]) {
+            assert!(workspace.writable(bad).is_err(), "{bad}");
+            assert!(workspace.existing(bad).is_err(), "{bad}");
+        }
     }
 
     #[cfg(unix)]
