@@ -783,8 +783,9 @@ pub static ENGLISH: Texts = Texts {
     },
     init: |(file, there)| {
         let start = if there { format!("Read {file} and correct it") } else { format!("Write the file {file}") };
+        let tool = if there { "edit_file" } else { "write_file" };
         format!(
-            "{start}, so that whoever starts on this project knows the essential. First read the README, the file with the dependencies and two or three of the main files. Then write at most 25 lines: what the project is, in one sentence; the main folders and files and what each is for; the commands to install, run and test; the style that the code already follows. Put only what you saw in the files, with no general advice."
+            "{start}, so that whoever starts on this project knows the essential. First list the files, then read the README, the one that declares the dependencies (such as package.json, Cargo.toml or pyproject.toml) and at most three of the main files. The file has at most 25 lines: what the project is, in one sentence; the main folders and files and what each is for; the commands to install, run and test, only the ones that appear in the project; the style that the code already follows. No general advice. Save it with {tool}: the text goes in the file, not in the answer."
         )
     },
     can_reopen: "/reopen brings back the tabs of last time",
@@ -1204,8 +1205,9 @@ pub static PORTUGUESE: Texts = Texts {
     },
     init: |(file, there)| {
         let start = if there { format!("Lê o {file} e corrige") } else { format!("Escreve o arquivo {file}") };
+        let tool = if there { "edit_file" } else { "write_file" };
         format!(
-            "{start}, para quem começar neste projeto saber o essencial. Antes, lê o README, o arquivo das dependências e dois ou três dos arquivos principais. Depois escreve no máximo 25 linhas: o que é o projeto, em uma frase; as pastas e os arquivos principais e para que serve cada um; os comandos para instalar, rodar e testar; o estilo que o código já segue. Põe só o que você viu nos arquivos, sem conselhos gerais."
+            "{start}, para quem começar neste projeto saber o essencial. Antes, lista os arquivos e lê o README, o que declara as dependências (como package.json, Cargo.toml ou pyproject.toml) e no máximo três dos principais. O arquivo tem no máximo 25 linhas: o que é o projeto, em uma frase; as pastas e os arquivos principais e para que serve cada um; os comandos para instalar, rodar e testar, só os que aparecem no projeto; o estilo que o código já segue. Sem conselhos gerais. Grava com {tool}: o texto vai no arquivo, não na resposta."
         )
     },
     can_reopen: "/reabrir traz de volta as abas da última vez",
@@ -1643,8 +1645,9 @@ pub static SPANISH: Texts = Texts {
     },
     init: |(file, there)| {
         let start = if there { format!("Lee {file} y corrígelo") } else { format!("Escribe el archivo {file}") };
+        let tool = if there { "edit_file" } else { "write_file" };
         format!(
-            "{start}, para que quien empiece en este proyecto sepa lo esencial. Antes, lee el README, el archivo de las dependencias y dos o tres de los archivos principales. Después escribe como máximo 25 líneas: qué es el proyecto, en una frase; las carpetas y los archivos principales y para qué sirve cada uno; los comandos para instalar, ejecutar y probar; el estilo que el código ya sigue. Pon solo lo que viste en los archivos, sin consejos generales."
+            "{start}, para que quien empiece en este proyecto sepa lo esencial. Antes, lista los archivos y lee el README, el que declara las dependencias (como package.json, Cargo.toml o pyproject.toml) y como máximo tres de los principales. El archivo tiene como máximo 25 líneas: qué es el proyecto, en una frase; las carpetas y los archivos principales y para qué sirve cada uno; los comandos para instalar, ejecutar y probar, solo los que aparecen en el proyecto; el estilo que el código ya sigue. Sin consejos generales. Guárdalo con {tool}: el texto va en el archivo, no en la respuesta."
         )
     },
     can_reopen: "/reabrir recupera las pestañas de la última vez",
