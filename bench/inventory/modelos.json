@@ -9,5 +9,6 @@
  {"name": "Nemotron Cascade 3 30B QuantWise v4.1 Medium", "file": "Kataguru-Cascade-3-30B-A3B-QuantWise-v4.1-Medium", "aliases": ["Nemotron", "Cascade", "QuantWise", "Kataguru"],
   "server": ["-c", "32768", "-np", "1", "--jinja", "--fit", "on", "--fit-target", "600", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--cache-ram", "0", "--metrics"]},
  {"name": "Nemotron Dory 2.0 4B Q8_K_XL", "file": "NVIDIA-Nemotron-Labs-Dory2.0-4B-Q8_K_XL", "aliases": ["Nemotron", "Dory", "NVIDIA"], "modified_llama_cpp": true,
-  "server": ["-c", "32768", "-np", "1", "--jinja", "--fit", "on", "--fit-target", "600", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--cache-ram", "0", "--metrics"]}
+  "server": ["-c", "32768", "-np", "1", "--jinja", "-ngl", "99", "--chat-template-file", "modelo.jinja", "--cache-ram", "0", "--metrics",
+             "--temp", "1.0", "--top-p", "0.95", "--top-k", "0", "--min-p", "0"]}
 ]
