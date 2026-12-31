@@ -51,7 +51,9 @@ def automatic(checks: dict) -> dict:
 
 
 def autonomy(run: dict, checks: dict) -> dict:
-    """`None` é o que não deu para medir: não vira zero nem ponto."""
+    """`None` é o que não deu para medir: não vira zero nem ponto. Entregar o projeto como veio não é autonomia."""
+    if run.get("delivered_fingerprint") and run["delivered_fingerprint"] == run.get("initial_fingerprint"):
+        return dict.fromkeys(AUTONOMY, False)
     return {"finished_alone": run["end"] == "kern_finished" and not run.get("overtime_s"),
             "no_intervention": run.get("human_interventions") == 0 if run.get("human_interventions") is not None else None,
             "delivers_running": {"pass": True, "fail": False}.get(state(checks, "starts")),

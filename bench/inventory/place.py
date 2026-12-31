@@ -136,6 +136,15 @@ def sandbox(envs: Path, scratch: Path, *mounts: str, network: bool = False) -> l
             "--ro-bind", str(envs / "maven"), f"{INSIDE}/maven", "--ro-bind", str(envs / "m2"), f"{INSIDE}/m2", *outside, *mounts]
 
 
+def exposed(envs: Path, scratch: Path, *paths: Path) -> list[str]:
+    """Quais destes caminhos do PC o agente conseguiria abrir. Tem de ser nenhum, more o repositório onde morar."""
+    script = 'for path in "$@"; do [ -e "$path" ] && echo "$path"; done; find /opt /tmp -name judge.py -o -name variantes.py -o -name manifest.json; true'
+    done = subprocess.run([*sandbox(envs, scratch, "--chdir", "/tmp"), "sh", "-c", script, "sh", *map(str, paths)], env=environment(), capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit(f"a sandbox não abriu: {done.stderr.strip()[:300]}")
+    return done.stdout.splitlines()
+
+
 def environment(home: str = "/tmp/home") -> dict:
     java = java_home()
     java = str(java) if java.is_relative_to("/usr") else f"{INSIDE}/java"

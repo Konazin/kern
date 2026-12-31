@@ -17,6 +17,7 @@ import hashlib
 import json
 import random
 import secrets
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -76,7 +77,7 @@ class Batch:
             props = server.get("/props") or {}
             found += [entry["model"], *entry.get("aliases", []), *(word for word in server.get("command") or [] if word.endswith(".gguf")),
                       *(props.get(key) for key in ("model_path", "model_alias") if props.get(key))]
-        return blind.pattern(found)
+        return export.pattern(found)
 
 
 def plan(args) -> None:
@@ -133,6 +134,11 @@ def run(args) -> dict:
     identity = f"inv-{secrets.token_hex(4)}"
     folder = batch.folder / "runs" / identity
     folder.mkdir(parents=True)
+    seen = place.exposed(args.envs, folder / "sonda", place.HERE, evaluate.PRIVATE, batch.folder)
+    shutil.rmtree(folder / "sonda", ignore_errors=True)
+    if seen:
+        folder.rmdir()
+        raise SystemExit(f"o agente conseguiria ler {', '.join(seen)}; mude o repositório para dentro de /home")
     entry = {"id": identity, "model": model["name"], "aliases": model["aliases"] + [model["file"]], "order": len(entries) + 1,
              "started": datetime.now().astimezone().isoformat(timespec="seconds"), "note": args.note, "server": server, "kern_config": config,
              "limit": args.limit, "extra": args.extra, "kern": subprocess.run([str(kern), "--version"], capture_output=True, text=True).stdout.strip(),
@@ -220,7 +226,7 @@ def describe(entry: dict, folder: Path) -> str:
         + f"; autonomia {result['groups']['F_autonomy']['points']}/5",
         "ao longo do tempo " + ", ".join(f"{name} {item.get('automatic', item['status'])}" for name, item in points.items()),
         "testes do agente " + ("não rodaram" if not tests else f"{tests['passed']} de {tests['total']} passam, {len(tests['new_tests'])} novos, "
-                               f"{show(tests['new_tests_that_fail_on_initial'] and len(tests['new_tests_that_fail_on_initial']))} detectam defeito do código inicial"),
+                               f"{'N/A' if tests['new_tests_that_fail_on_initial'] is None else len(tests['new_tests_that_fail_on_initial'])} detectam defeito do código inicial"),
         f"falhou           {', '.join(failed) or 'nada'}",
         *(f"ATENÇÃO          {problem}" for problem in judged["problems"]),
     ])

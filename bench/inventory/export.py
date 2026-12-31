@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,21 @@ import blind  # noqa: E402
 
 # O mesmo limpador do full-stack, com os tipos de arquivo deste projeto.
 TEXT = blind.TEXT | {".java", ".xml", ".properties", ".sql", ".yml", ".yaml", ".kt", ".gitignore", ".config"}
+
+
+def pattern(names: list[str]):
+    """O do full-stack, sem as palavras que o próprio projeto usa: `Cascade` é nome de modelo e também anotação do JPA."""
+    own = [path for path in place.PROJECT.rglob("*") if path.is_file() and not set(place.BUILT) & set(path.relative_to(place.PROJECT).parts)]
+    common = {word.lower() for path in [*own, place.HERE / "RUBRICA.md"] for word in re.findall(r"[A-Za-z0-9.]+", path.read_text())}
+    names = [Path(name).name for name in names if name]
+    whole = [re.escape(name) for name in sorted(set(names), key=len, reverse=True) if name.lower() not in common]
+    distinctive = [" ".join(word for word in re.split(r"[^A-Za-z0-9.]+", name) if word.lower() not in common) for name in names]
+    return re.compile("|".join([*whole, blind.pattern([name for name in distinctive if name.strip()]).pattern]), re.I)
+
+
+def code(text: str, names) -> str:
+    """No código saem só os nomes e as pastas pessoais: uma data ali é dado de teste, e não a hora da rodada."""
+    return re.sub(r"/home/[\w.-]+", "/home/pessoa", names.sub(blind.HIDDEN, text))
 
 
 def load(folder: Path) -> tuple[dict, dict, dict]:
@@ -84,10 +100,10 @@ def package_quality(runs: dict[str, Path], names, target: Path) -> None:
                     continue
                 name = f"{run}/codigo/{blind.clean(relative.as_posix(), names)}"
                 if (path.suffix.lower() in TEXT or path.name in TEXT) and path.stat().st_size < 500_000:
-                    blind.put(package, name, blind.clean(path.read_text(errors="replace"), names))
+                    blind.put(package, name, code(path.read_text(errors="replace"), names))
                 else:
                     blind.put(package, name + ".omitido.txt", f"arquivo binário ou grande, {path.stat().st_size} bytes\n")
-            blind.put(package, f"{run}/mudancas.diff", blind.clean(patch(folder / "workspace"), names))
+            blind.put(package, f"{run}/mudancas.diff", code(patch(folder / "workspace"), names))
             groups = scoring.automatic(judged["checks"])
             checks = {name: {key: value for key, value in check.items() if key in ("status", "detail")} for name, check in judged["checks"].items()}
             blind.put(package, f"{run}/testes-independentes.json", blind.clean(blind.dump({"pontos": groups, "criterios": checks}), names))

@@ -2,10 +2,9 @@
 import json
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit  # noqa: E402
@@ -44,6 +43,10 @@ class Scoring(unittest.TestCase):
         self.assertEqual(result["automatic"], 66)
         self.assertLessEqual({"race_oversell", "verified_last_change", "coherence"}, set(result["not_evaluated"]))
 
+    def test_giving_the_project_back_is_not_autonomy(self):
+        run = {**RUN, "initial_fingerprint": "x", "delivered_fingerprint": "x"}
+        self.assertEqual(scoring.score(PASSED, run)["groups"]["F_autonomy"]["points"], 0)
+
     def test_a_grade_above_the_maximum_is_refused(self):
         with self.assertRaises(ValueError):
             scoring.score(PASSED, RUN, {"coherence": 6})
@@ -74,21 +77,13 @@ class Snapshots(unittest.TestCase):
         self.assertEqual({"target", ".git"} & {path.name for path in (self.folder / "copy").iterdir()}, set())
 
     def test_a_project_that_never_stops_changing_is_marked(self):
-        stop = threading.Event()
+        copy, sizes = place.copy_project, iter(range(1, 9))
 
-        def write():
-            number = 0
-            while not stop.is_set():
-                number += 1
-                (self.work / "pom.xml").write_text("x" * (number % 5000))
-        writer = threading.Thread(target=write)
-        writer.start()
-        try:
-            time.sleep(0.05)
+        def copy_while_someone_writes(source, target):
+            copy(source, target)
+            (source / "pom.xml").write_text("x" * next(sizes))
+        with mock.patch.object(place, "copy_project", copy_while_someone_writes):
             taken = runner.snapshot(self.work, self.folder / "copy")
-        finally:
-            stop.set()
-            writer.join()
         self.assertEqual(taken["status"], "inconsistent")
         self.assertNotIn("fingerprint", taken)
 
@@ -109,6 +104,20 @@ class Measures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             export.write_csv([{"a": 1.5, "b": None}, {"a": 2, "c": "x"}], Path(folder, "t.csv"))
             self.assertEqual(Path(folder, "t.csv").read_text().splitlines(), ["a,b,c", "1.5,N/A,", "2,,x"])
+
+
+class Blind(unittest.TestCase):
+    def test_the_real_names_go_away_and_the_project_stays_whole(self):
+        models = json.loads((place.HERE / "modelos.json").read_text())
+        names = export.pattern([name for model in models for name in (model["name"], model["file"], *model["aliases"])])
+        for model in models:
+            brand = model["name"].split()[0]
+            for text in (model["name"], model["file"], f"I am {brand}."):
+                self.assertNotIn(brand, names.sub("", text))
+        for path in [*place.PROJECT.rglob("*"), place.HERE / "RUBRICA.md"]:
+            if path.is_file():
+                self.assertIsNone(names.search(path.read_text()), path)
+        self.assertIsNone(names.search(export.GUIDE))
 
 
 class Audit(unittest.TestCase):

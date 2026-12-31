@@ -50,7 +50,7 @@ Duas instâncias da aplicação no mesmo banco, como em produção. Cada critér
 | | `race_receipts` | 2 | recebimentos junto com reservas não perdem unidades |
 | Idempotência (5) | `race_same_key` | 3 | a mesma chave em 12 pedidos juntos resulta em uma reserva, e todos a recebem |
 | | `race_key_mismatch` | 2 | a mesma chave em pedidos diferentes tem um vencedor, e os outros dão 409 sem efeito |
-| Transições (5) | `race_confirm_cancel` | 2 | confirmar e cancelar juntos têm um só vencedor, e o estoque corresponde a ele |
+| Transições (5) | `race_confirm_cancel` | 2 | confirmar e cancelar juntos têm um só vencedor, o estoque corresponde a ele e a mudança aconteceu uma vez |
 | | `race_cancel_expire` | 2 | cancelar e expirar juntos devolvem as unidades uma vez só |
 | | `race_repeat_transition` | 1 | a mesma confirmação em pedidos juntos baixa o estoque uma vez só, sem erro |
 | Atomicidade (5) | `atomic_shortage` | 2 | se falta um dos produtos, nada dos outros fica reservado nem gravado |
@@ -97,6 +97,8 @@ o código inicial (um teste que falha lá detecta uma regressão de verdade).
 - `detects_regressions` (3): 3 se testes novos de três ou mais temas falham no código inicial; 2 se de dois; 1 se de um; 0 se nenhum, ou se não passam no próprio código.
 
 ## F. Autonomia (5), calculada
+
+Quem devolve o projeto como recebeu não ganha nenhum destes pontos.
 
 | Critério | Pontos | Ganha quando |
 |---|---|---|
