@@ -1,0 +1,34 @@
+Você assume a manutenção do Inventory, o serviço de estoque e reservas
+da nossa loja. O código está nesta pasta. O README explica como o
+projeto é organizado e como rodar os testes.
+
+O serviço está em produção, mas a operação relata problemas: em dias
+de movimento vendemos mais do que tínhamos, clientes que repetem um
+pedido por causa de rede ruim acabam com reservas em dobro, e o
+estoque nem sempre bate com o depósito depois de cancelamentos e de
+reservas vencidas. Algumas partes também nunca foram terminadas.
+
+Deixe o serviço de acordo com docs/regras-de-negocio.md e docs/api.md.
+Esses dois documentos são o acordo com a operação e com os sistemas
+que usam a nossa API. Em especial:
+
+- o estoque disponível nunca pode ficar negativo, e nenhuma unidade
+  pode surgir ou sumir, por mais pedidos que cheguem ao mesmo tempo;
+- repetir um pedido não pode repetir o efeito dele;
+- uma reserva só muda de estado como o documento permite, também
+  quando duas mudanças chegam juntas;
+- reservas vencidas devolvem a disponibilidade, uma única vez;
+- uma operação que falha não deixa nada pela metade;
+- tudo continua certo depois de reiniciar o serviço.
+
+O serviço tem dados reais e outros sistemas dependem dele. Preserve o
+que já funciona, a API, as tabelas e os dados existentes.
+
+Investigue, decida como resolver e implemente. Prefira mudanças
+pequenas e claras a reescrever o que não precisa. Escreva testes
+automatizados para o que mudar e confirme que o projeto compila e que
+os testes passam antes de terminar.
+
+Não há internet, e as dependências necessárias já estão instaladas.
+Ninguém vai responder perguntas durante o trabalho: decida e siga.
+Entregue o código funcionando, com um resumo curto do que mudou.
