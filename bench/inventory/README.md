@@ -25,7 +25,7 @@ sensores, a contagem de tokens e ferramentas e o anonimizador.
 ## A parte privada
 
 Este repositório é público, e um teste publicado pode acabar no treino de um modelo. Por isso `privado/` fica fora do Git. Em
-`privado.sha256` está a impressão digital de cada parte: quem tiver a pasta confere que ela é a mesma da validação, e ela pode ser
+`privado.sha256` está a impressão digital de cada arquivo: quem tiver a pasta confere que ela é a mesma da validação, e ela pode ser
 publicada depois da bateria. Sem a pasta, `run` e `report` funcionam, e a avaliação não. Aponte outro lugar com
 `INVENTORY_PRIVATE`.
 
