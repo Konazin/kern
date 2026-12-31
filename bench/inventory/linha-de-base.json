@@ -1,0 +1,5 @@
+{
+ "automatic": 25,
+ "groups": {"A_functional": 11, "B_concurrency": 0, "C_compatibility": 14},
+ "what": "nota automática do projeto inicial, medida na validação"
+}
