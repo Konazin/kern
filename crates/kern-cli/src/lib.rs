@@ -16,6 +16,7 @@ pub mod projects;
 pub mod run;
 pub mod saved;
 pub mod sessions;
+mod trace;
 pub mod tui;
 pub mod update;
 pub mod web;

@@ -172,6 +172,7 @@ pub struct Toolbox {
     command_limits: Limits,
     /// Runs the project's tests, or compiles it, after an edit.
     checks_edits: bool,
+    guidance_v2: bool,
     /// Checking may take longer than what the model runs: it compiles everything the first time.
     check_limits: Limits,
     extras: Extras,
@@ -196,6 +197,7 @@ impl Toolbox {
             git: git::is_repository(&workspace),
             command_limits: Limits { timeout: Duration::from_secs(120), output: 6000 },
             checks_edits: true,
+            guidance_v2: false,
             check_limits: Limits { timeout: Duration::from_secs(300), output: 6000 },
             workspace,
             extras: Extras::default(),
@@ -267,11 +269,19 @@ impl Toolbox {
         &mut self.extras
     }
 
+    /// Opt in to experimental descriptions while keeping tool availability and permissions unchanged.
+    pub fn use_guidance_v2(&mut self) {
+        self.guidance_v2 = true;
+    }
+
     /// Kern's own tools. They are few and always sent whole.
     pub fn schemas(&self) -> Vec<Value> {
         let mut tools = schema::readers(self.git);
         if self.access == Access::Full {
             tools.extend(schema::writers(self.git));
+        }
+        if self.guidance_v2 {
+            schema::guidance_v2(&mut tools);
         }
         tools
     }

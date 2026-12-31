@@ -18,6 +18,25 @@ The app asks for approval when it is needed, so call the tool directly instead o
 
 When you finish, reply in the user's language in at most four sentences: what changed and what the tests showed. If you did not test it, say so.";
 
+/// Experimental treatment B/D. The original remains the default and control.
+const V2_PROMPT: &str = "\
+You are Kern, an AI software engineering agent running inside a coding agent harness. Help the user accomplish their goals using the available tools.
+
+# Harness
+- Use tools to carry out requested changes; explain rather than act when the user only requests information.
+- The harness handles approvals. Respect denied actions, use previous results, and change approach after failures.
+
+# Working in codebases
+- Inspect relevant code and project conventions before making changes. Do not invent file contents or results.
+- Prefer simple, correct solutions and targeted changes. Preserve unrelated behavior, existing user work, and the intent of tests.
+- For bugs, reproduce the failure when practical and address the root cause.
+- Verify changes with relevant checks. Fix failures caused by your changes; report unrelated or unresolved failures honestly.
+- Finish when the requested outcome is satisfied; avoid unnecessary refactoring.
+
+# Communication
+- Use the user's language and clear file paths when relevant.
+- Be concise but include changes, actual verification results and remaining issues. Never claim work or tests that did not occur.";
+
 const PLANNING: &str = "\
 This session is read-only: you can look at the project but not change it. Reply with the answer, or with a short plan of the changes you would make.";
 
@@ -45,6 +64,30 @@ pub fn build(base: &str, workspace: &Workspace, access: Access, check: &str, abo
     }
     if let Some((name, text)) = instructions(workspace) {
         prompt += &format!("\n\nProject instructions from {name}:\n{text}");
+    }
+    if !about.is_empty() {
+        prompt += &format!("\n\n{about}");
+    }
+    prompt
+}
+
+/// V2's contextual prompt: checks are hints, never offered in read-only sessions.
+pub fn build_v2(workspace: &Workspace, access: Access, about: &str) -> String {
+    let mut prompt = format!("{V2_PROMPT}\n\n# Environment\nOperating system: {}.", system_name());
+    if access == Access::Read {
+        prompt +=
+            "\nThis session is read-only. Inspect and explain or propose a plan; do not modify files or run commands.";
+    } else {
+        for check in checks(workspace) {
+            let kind = if check.builds { "Detected build command" } else { "Detected test command" };
+            prompt += &format!("\n{kind}: `{}`.", check.command);
+        }
+    }
+    if let Some((name, text)) = instructions(workspace) {
+        prompt += &format!("\n\n# Project instructions ({name})\n{text}");
+        if text.ends_with("[shortened]") {
+            prompt += &format!("\nRead relevant omitted sections of {name} when needed.");
+        }
     }
     if !about.is_empty() {
         prompt += &format!("\n\n{about}");
@@ -85,4 +128,24 @@ fn instructions(workspace: &Workspace) -> Option<(&'static str, String)> {
         }
         (!text.is_empty()).then_some((*name, short))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_read_only_never_suggests_execution() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("Cargo.toml"), "[package]\nname = \"fixture\"").unwrap();
+        fs::write(directory.path().join("AGENTS.md"), "Use the project conventions.").unwrap();
+        let workspace = Workspace::new(directory.path()).unwrap();
+        let read = build_v2(&workspace, Access::Read, "");
+        let full = build_v2(&workspace, Access::Full, "");
+        assert!(read.contains("do not modify files or run commands"));
+        assert!(!read.contains("Detected test command"));
+        assert!(full.contains("Detected test command"));
+        assert!(full.contains("Use the project conventions."));
+        assert!(read.contains("Use the project conventions."));
+    }
 }
