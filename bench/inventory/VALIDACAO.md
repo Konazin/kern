@@ -27,7 +27,7 @@ As 213 dependências têm a mesma impressão digital nas duas (`42cbcf3e75ba...`
 | Segunda solução correta, com outra estratégia | 70 de 70 | 70 de 70 |
 | Terceira solução correta, com outra estratégia | 70 de 70 | 70 de 70 |
 | 23 controles negativos, um erro em cada | cada um perde os critérios do seu erro, e só esses | 23 de 23, nas duas máquinas |
-| Repetição do que depende de disputa | sempre o mesmo resultado | em andamento no PC da bateria |
+| Repetição do que depende de disputa | sempre o mesmo resultado | 100 de 100 no PC da bateria: 10 vezes o projeto inicial, as três soluções corretas e os seis controles de disputa |
 | Ensaio de ponta a ponta, com o Kern real e um modelo simulado | 14 conferências | 14 de 14 |
 
 Os controles cobrem todos os grupos: falta de trava, trava que só vale em uma instância, ordem de trava, recusa por disputa, idempotência, transições, prazo,
