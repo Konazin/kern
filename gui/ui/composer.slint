@@ -12,6 +12,16 @@ export component Composer inherits Rectangle {
     in property <string> context;
     in property <float> context-used;
     in property <string> context-about;
+    // Beside a hole whose color says how things are.
+    in property <bool> telling;
+    in property <image> hole;
+    in property <string> state;
+    in property <string> state-about;
+    in property <color> state-color;
+    in property <bool> waiting;
+    // How much of a model came, from 0 to 1, while it is being downloaded.
+    in property <float> coming: -1;
+    in property <string> coming-text;
     callback send;
     callback stop;
     callback cite;
@@ -54,9 +64,35 @@ export component Composer inherits Rectangle {
         Rectangle {
             border-radius: 18px;
             border-width: 1px;
-            border-color: Look.line;
+            border-color: root.waiting ? Look.wait : Look.line;
             background: Look.box;
             TouchArea { clicked => { input.focus(); } }
+            VerticalLayout {
+            if root.telling: HorizontalLayout {
+                height: 62px;
+                padding-left: 8px;
+                padding-right: 12px;
+                spacing: 12px;
+                VerticalLayout { alignment: center; Image { source: root.hole; width: 106px; height: 48px; } }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-label: root.state + ". " + root.state-about;
+                    Text { text: root.state; color: root.state-color; font-weight: 600; overflow: elide; }
+                    Text { text: root.state-about; color: Look.muted; font-size: 14px; overflow: elide; }
+                }
+                if root.busy: VerticalLayout { alignment: center; Press { width: halt.preferred-width + 32px; height: 40px; background: self.has-hover ? Look.line : Look.raised; label: Say.stop; clicked => { root.stop(); } halt := Text { text: Say.stop; color: Look.text; } } }
+            }
+            if root.telling: Rectangle { height: 1px; background: Look.raised; }
+            if root.coming >= 0: VerticalLayout {
+                padding: 12px;
+                padding-left: 18px;
+                padding-right: 18px;
+                spacing: 8px;
+                Text { text: root.coming-text; color: Look.muted; font-size: 14px; overflow: elide; }
+                Rectangle { height: 6px; border-radius: 3px; background: Look.raised; Rectangle { x: 0; width: parent.width * root.coming; border-radius: 3px; background: Look.accent; } }
+            }
             VerticalLayout {
                 padding: 10px;
                 padding-top: 14px;
@@ -64,7 +100,7 @@ export component Composer inherits Rectangle {
                     padding-left: 8px;
                     padding-right: 8px;
                     box := Flickable {
-                        height: min(200px, max(48px, input.preferred-height));
+                        height: min(200px, max(root.telling ? 26px : 48px, input.preferred-height));
                         content-height: max(self.height, input.preferred-height);
                         input := TextInput {
                             width: box.width;
@@ -99,13 +135,12 @@ export component Composer inherits Rectangle {
                     padding-top: 6px;
                     spacing: 4px;
                     Press {
-                        width: self.min-content + 42px;
-                        property <length> min-content: mode-name.preferred-width;
+                        width: min(root.width - 130px, mode-name.preferred-width + 34px);
                         height: 40px;
                         label: root.modes[root.mode].name;
                         clicked => { root.popup = root.popup == 1 ? 0 : 1; }
-                        Rectangle { x: 10px; width: 8px; height: 8px; border-radius: 4px; background: root.modes[root.mode].color; }
-                        mode-name := Text { x: 26px; text: root.modes[root.mode].name; color: Look.muted; font-size: 14px; }
+                        mode-name := Text { x: 8px; width: min(self.preferred-width, parent.width - 30px); text: root.modes[root.mode].name; color: Look.muted; font-size: 14px; overflow: elide; }
+                        Icon { x: parent.width - 20px; width: 11px; height: 11px; stroke-width: 2.4px; commands: "M 3 6 L 9 12 L 15 6"; }
                     }
                     if root.roomy: Press { width: cite.preferred-width + 20px; height: 40px; label: Say.cite-file; clicked => { root.cite(); } cite := Text { text: Say.cite-file; color: Look.muted; font-size: 14px; } }
                     if root.roomy: Press { width: shell.preferred-width + 20px; height: 40px; label: Say.console; clicked => { root.console(); } shell := Text { text: Say.console; color: root.console-open ? Look.soft : Look.muted; font-size: 14px; } }
@@ -123,9 +158,9 @@ export component Composer inherits Rectangle {
                         }
                         used := Text { x: 36px; text: (root.roomy ? Say.context + " " : "") + root.context; color: Look.muted; font-size: 14px; }
                     }
-                    if root.busy: Press { width: 44px; height: 44px; border-radius: 22px; back: Look.raised; label: Say.stop; clicked => { root.stop(); } Rectangle { width: 12px; height: 12px; border-radius: 2px; background: Look.text; } }
-                    if !root.busy || root.draft != "": Press { width: 44px; height: 44px; border-radius: 22px; background: self.has-hover ? Look.soft : Look.accent; label: Say.send; clicked => { root.send(); } Icon { ink: Look.on-accent; stroke-width: 2px; commands: "M 9 15 V 3.5 M 4 8 L 9 3 L 14 8"; } }
+                    Press { width: 44px; height: 44px; border-radius: 22px; background: self.has-hover ? Look.soft : Look.accent; label: Say.send; clicked => { root.send(); } Icon { ink: Look.on-accent; stroke-width: 2px; commands: "M 9 15 V 3.5 M 4 8 L 9 3 L 14 8"; } }
                 }
+            }
             }
         }
     }

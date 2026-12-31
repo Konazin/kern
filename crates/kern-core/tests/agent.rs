@@ -264,7 +264,7 @@ fn work_goes_on_while_it_changes_files() {
     assert_eq!(run.agent.report().stats.tool_rounds, 101);
 
     // Undoing and doing the same again is not work.
-    let undo = |n: usize| if n % 2 == 0 { edit("n * 3", "n * 2") } else { edit("n * 2", "n * 3") };
+    let undo = |n: usize| if n.is_multiple_of(2) { edit("n * 3", "n * 2") } else { edit("n * 2", "n * 3") };
     let round = |n: usize| if n % 10 < 2 { undo(n) } else { look(n) };
     let mut replies: Vec<Reply> = (0..42).map(round).collect();
     replies.extend([look(42), say("Parei.")]);

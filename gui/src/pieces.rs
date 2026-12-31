@@ -6,20 +6,24 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use kern_cli::language::t;
 use kern_cli::tui::app::{Block, Entry, SHORT_OUTPUT, StepState, step_name};
-use kern_cli::tui::clock_time;
+use kern_cli::tui::{clock_time, highlight::Highlighter, theme};
 use slint::{Color, StyledText};
 
 use crate::{DiffLine, Piece, PieceKind};
 
-/// The two colors that follow the theme: what still runs, and code inside a sentence.
+/// The colors that follow the theme: what still runs, and code inside a sentence.
 static FAINT: AtomicU32 = AtomicU32::new(0x8d7680);
 static CODE: AtomicU32 = AtomicU32::new(0xffd9a0);
 const GREEN: Color = Color::from_rgb_u8(0x7b, 0xe0, 0xa4);
 const RED: Color = Color::from_rgb_u8(0xff, 0x9a, 0x7a);
 const YELLOW: Color = Color::from_rgb_u8(0xff, 0xd9, 0xa0);
 
+/// Words of a language, in the code of a change.
+static SOFT: AtomicU32 = AtomicU32::new(0xff8fbd);
+
 /// The pieces made from now on have these colors.
-pub fn paint(faint: u32, code: u32) {
+pub fn paint(faint: u32, code: u32, soft: u32) {
+    SOFT.store(soft, Ordering::Relaxed);
     FAINT.store(faint, Ordering::Relaxed);
     CODE.store(code, Ordering::Relaxed);
 }
@@ -149,6 +153,17 @@ fn tail(text: &str, most: usize) -> String {
     lines[lines.len().saturating_sub(most)..].join("\n")
 }
 
+/// How an entry shows as part of the work around it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Fold {
+    /// Said above the first entry of the work.
+    pub title: Option<String>,
+    pub inside: bool,
+    pub open: bool,
+    /// The work is only this, so the title already says it.
+    pub alone: bool,
+}
+
 /// Changes when the pieces of the entry would. `rest` is what else they depend on.
 pub fn mark(entry: &Entry, rest: impl Hash) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -167,8 +182,26 @@ pub fn mark(entry: &Entry, rest: impl Hash) -> u64 {
     hash.finish()
 }
 
-/// The pieces of one entry.
-pub fn of(entry: &Entry) -> Vec<Piece> {
+/// The sign beside a step.
+fn sign(state: StepState) -> &'static str {
+    match state {
+        StepState::Drafting | StepState::Running => "…",
+        StepState::Done => "✓",
+        StepState::Denied => "–",
+        StepState::Failed => "!",
+    }
+}
+
+/// The pieces of one entry. `details` also brings what only interests who programs.
+pub fn of(entry: &Entry, fold: &Fold, details: bool) -> Vec<Piece> {
+    let title = fold.title.as_ref().map(|title| Piece { open: fold.open, ..piece(PieceKind::Work, title) });
+    let hidden = fold.inside && !fold.open;
+    let mut pieces = if hidden { Vec::new() } else { inner(entry, fold.alone, details) };
+    pieces.iter_mut().for_each(|piece| piece.inside = fold.inside);
+    title.into_iter().chain(pieces).collect()
+}
+
+fn inner(entry: &Entry, alone: bool, details: bool) -> Vec<Piece> {
     match &entry.block {
         Block::User(text) => vec![piece(PieceKind::User, text)],
         Block::Answer(text) => {
@@ -187,8 +220,13 @@ pub fn of(entry: &Entry) -> Vec<Piece> {
             let text: String = text.chars().skip(skipped).collect();
             vec![piece(PieceKind::Note, text.trim())]
         }
+        Block::Thought { text, .. } if alone => vec![piece(PieceKind::Note, text.trim())],
         Block::Thought { text, took: Some(took), .. } => {
-            let title = Piece { changes: true, ..piece(PieceKind::Step, &(t().thought_for)(&clock_time(*took))) };
+            let title = Piece {
+                changes: true,
+                mark: "·".into(),
+                ..piece(PieceKind::Step, &(t().thought_for)(&clock_time(*took)))
+            };
             let text = entry.open.then(|| piece(PieceKind::Note, text.trim()));
             [title].into_iter().chain(text).collect()
         }
@@ -206,10 +244,14 @@ pub fn of(entry: &Entry) -> Vec<Piece> {
             [title].into_iter().chain(output).collect()
         }
         Block::Step { name, target, state, summary, diff, draft } => {
+            let went_well = matches!(state, StepState::Drafting | StepState::Running | StepState::Done);
+            let file = target.rsplit(['/', '\\']).next().unwrap_or(target);
+            let is_file = matches!(name.as_str(), "read_file" | "write_file" | "edit_file");
             let step = Piece {
-                target: target.into(),
-                result: summary.into(),
+                target: if is_file && !details { file } else { target }.into(),
+                result: if went_well && !details { "" } else { summary }.into(),
                 color: color(*state),
+                mark: sign(*state).into(),
                 changes: diff.is_some(),
                 ..piece(PieceKind::Step, &step_name(name, *state))
             };
@@ -249,6 +291,33 @@ pub fn diff(text: &str) -> Vec<DiffLine> {
         new += usize::from(sign != "-");
     }
     lines
+}
+
+/// Gives each line of code its colors.
+pub fn color_code(lines: &mut [DiffLine], path: &str) {
+    let mut highlighter = Highlighter::new(path.rsplit('.').next().unwrap_or_default());
+    for line in lines.iter_mut().filter(|line| matches!(line.sign.as_str(), "+" | "-" | " ")) {
+        let mut text = String::new();
+        for (part, color) in highlighter.line(&line.code) {
+            // Two spaces together would become one.
+            let part = plain(part).replace("  ", "\u{a0}\u{a0}");
+            let color = match color {
+                theme::ACCENT => SOFT.load(Ordering::Relaxed),
+                theme::YELLOW => CODE.load(Ordering::Relaxed),
+                theme::GREEN => 0xcbb5ff,
+                theme::MUTED => FAINT.load(Ordering::Relaxed),
+                _ => {
+                    text += &part;
+                    continue;
+                }
+            };
+            text += &format!("<font color=\"#{color:06x}\">{part}</font>");
+        }
+        if text.starts_with(' ') {
+            text.replace_range(..1, "\u{a0}");
+        }
+        line.rich = StyledText::from_markdown(&text).unwrap_or_else(|_| StyledText::from_plain_text(&line.code));
+    }
 }
 
 /// The parts of a change that waits for an answer, each with a title where it can be refused.
@@ -318,6 +387,25 @@ mod tests {
         assert_eq!(rich(&format!("**um**\n\n{odd}\n\ndois")), {
             StyledText::from_markdown(&format!("**um**\n\n{}\n\ndois", plain(odd))).unwrap()
         });
+    }
+
+    #[test]
+    fn work_that_is_closed_only_has_a_title() {
+        let block = Block::Step {
+            name: "read_file".into(),
+            target: "src/a.rs".into(),
+            state: StepState::Done,
+            summary: "5 linhas".into(),
+            diff: None,
+            draft: None,
+        };
+        let entry = Entry { block, lines: None, open: false };
+        let closed = Fold { title: Some("Olhou".into()), inside: true, ..Fold::default() };
+        assert_eq!(of(&entry, &closed, false).len(), 1);
+        let open = of(&entry, &Fold { open: true, ..closed }, false);
+        assert_eq!((open.len(), open[1].target.as_str(), open[1].result.as_str()), (2, "a.rs", ""));
+        let all = of(&entry, &Fold::default(), true);
+        assert_eq!((all[0].target.as_str(), all[0].result.as_str()), ("src/a.rs", "5 linhas"));
     }
 
     #[test]

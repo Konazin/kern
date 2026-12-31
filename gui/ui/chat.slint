@@ -1,6 +1,6 @@
-import { Look, Say, Icon, Press, Button, Mark, Prose, Small } from "base.slint";
+import { Look, Say, Icon, Press, Button, Prose, Small } from "base.slint";
 
-export enum PieceKind { user, answer, code, step, note, error }
+export enum PieceKind { user, answer, code, step, note, error, work }
 
 export struct Piece {
     kind: PieceKind,
@@ -12,27 +12,68 @@ export struct Piece {
     changes: bool,
     // The last of an answer, where it can be copied whole.
     end: bool,
+    // Part of the work that a title above opens and closes.
+    inside: bool,
+    open: bool,
+    mark: string,
+}
+
+/// What Kern asks before it does something.
+export struct Ask {
+    title: string,
+    about: string,
+    command: string,
+    note: string,
+    risky: bool,
+    yes: string,
+    always: string,
+    no: string,
+    can-change: bool,
+    has-code: bool,
+}
+
+/// What a task left, below its last answer.
+export struct Ending {
+    title: string,
+    proof: string,
+    // 0 when it was not tested, 1 when it passed, 2 when it failed.
+    how: int,
+    page: bool,
+    test: bool,
 }
 
 /// A file that the task changed.
 export struct Changed { path: string, added: string, removed: string, shown: bool }
 /// With `@` as its sign, it is the title of a part that can be refused.
-export struct DiffLine { number: string, sign: string, code: string, part: int, refused: bool }
+export struct DiffLine { number: string, sign: string, code: string, part: int, refused: bool, rich: styled-text }
+
+component Answer inherits Press {
+    in property <string> text;
+    in property <bool> main;
+    label: text;
+    width: said.preferred-width + 36px;
+    height: 44px;
+    background: main ? (self.has-hover ? Look.soft : Look.accent) : (self.has-hover ? Look.line : Look.raised);
+    said := Text { text: root.text; color: root.main ? Look.on-accent : Look.text; font-weight: root.main ? 700 : 400; }
+}
 
 export component Chat inherits Rectangle {
     in property <[Piece]> pieces;
-    in property <string> doing;
-    in property <string> ask;
-    in property <string> ask-about;
-    in property <bool> seeing;
+    in property <Ask> ask;
+    in property <Ending> ending;
     callback changes(int);
     callback copy(string);
     callback copy-whole(int);
     callback go-back(int);
-    callback see-question;
+    callback see-code;
+    callback answer(int);
+    callback see-page;
+    callback take-back;
+    callback test;
     in property <bool> busy;
     property <string> copy-icon: "M 6 6 H 15 V 15 H 6 Z M 12 6 V 3 H 3 V 12 H 6";
     property <bool> follow: true;
+    property <bool> tight: root.width < 620px;
     clip: true;
 
     function to-end() {
@@ -48,34 +89,36 @@ export component Chat inherits Rectangle {
         changed content-height => { root.to-end(); }
         changed height => { root.to-end(); }
         all := VerticalLayout {
-            x: max(24px, (flick.width - 700px) / 2);
-            width: min(700px, flick.width - 48px);
+            x: max(24px, (flick.width - 720px) / 2);
+            width: min(720px, flick.width - 48px);
             alignment: start;
-            padding-top: 28px;
-            padding-bottom: 20px;
-            spacing: 14px;
+            padding-top: 6px;
+            padding-bottom: 24px;
             for piece[i] in root.pieces: Rectangle {
                 // Kept, so that only the text that grows is measured again.
                 height: parts.preferred-height;
                 // What is far from the screen is not even looked at.
                 visible: self.y + self.height + flick.content-y > -100px && self.y + flick.content-y < flick.height + 100px;
+                if piece.inside && piece.kind != PieceKind.work: Rectangle { x: 5px; width: 1px; background: Look.raised; }
                 parts := VerticalLayout {
                     width: 100%;
+                    padding-top: piece.inside ? 0px : piece.kind == PieceKind.work ? 10px : 16px;
+                    padding-left: piece.inside && piece.kind != PieceKind.work ? 22px : 0px;
                     if piece.kind == PieceKind.user: HorizontalLayout {
                         alignment: end;
-                        padding-top: 6px;
+                        padding-top: 4px;
                         padding-bottom: 6px;
                         spacing: 2px;
                         if !root.busy: VerticalLayout { alignment: center; Small { label: Say.go-back; icon: "M 3 7 H 11 A 4 4 0 0 1 11 15 H 7 M 6.5 3 L 2.5 7 L 6.5 11"; clicked => { root.go-back(i); } } }
                         VerticalLayout { alignment: center; Small { label: Say.copy; icon: root.copy-icon; clicked => { root.copy-whole(i); } } }
                         Rectangle { width: 6px; }
                         Rectangle {
-                            max-width: all.width * 0.84;
+                            max-width: all.width * 0.82;
                             horizontal-stretch: 0;
                             background: Look.raised;
-                            border-radius: 16px;
+                            border-radius: 18px;
                             border-bottom-right-radius: 4px;
-                            VerticalLayout { padding: 10px; padding-left: 16px; padding-right: 16px; Prose { text: piece.rich; } }
+                            VerticalLayout { padding: 12px; padding-left: 18px; padding-right: 18px; Prose { text: piece.rich; default-font-size: 16px; } }
                         }
                     }
                     if piece.kind == PieceKind.answer: Prose { text: piece.rich; default-font-size: 16px; }
@@ -87,16 +130,41 @@ export component Chat inherits Rectangle {
                         VerticalLayout { padding: 14px; padding-right: 48px; Prose { text: piece.rich; default-color: Look.code; default-font-family: Look.mono; default-font-size: 13px; } }
                         Press { x: parent.width - 40px; y: 6px; width: 34px; height: 34px; label: Say.copy; clicked => { root.copy(piece.text); } Icon { width: 15px; height: 15px; commands: root.copy-icon; } }
                     }
+                    if piece.kind == PieceKind.work: HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            width: min(all.width, told.preferred-width + 34px);
+                            height: 36px;
+                            Press {
+                                x: -8px;
+                                width: parent.width + 8px;
+                                border-radius: 8px;
+                                label: piece.text;
+                                accessible-expandable: true;
+                                accessible-expanded: piece.open;
+                                clicked => { root.changes(i); }
+                                Icon { x: 8px; width: 11px; height: 11px; ink: Look.muted; stroke-width: 2.4px; commands: piece.open ? "M 3 6 L 9 12 L 15 6" : "M 6 3 L 12 9 L 6 15"; }
+                                told := Text { x: 28px; width: min(self.preferred-width, parent.width - 36px); text: piece.text; color: Look.muted; font-size: 14px; overflow: elide; }
+                            }
+                        }
+                    }
                     if piece.kind == PieceKind.step: Press {
                         on: piece.changes;
-                        height: 28px;
+                        height: 30px;
+                        border-radius: 8px;
                         label: piece.text;
                         clicked => { root.changes(i); }
                         HorizontalLayout {
                             spacing: 10px;
-                            VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: piece.color; } }
-                            Text { text: piece.text; color: Look.muted; font-size: 14px; vertical-alignment: center; }
-                            Text { text: piece.target; color: Look.text; font-family: Look.mono; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 40px; }
+                            padding-right: 8px;
+                            Rectangle {
+                                width: 14px;
+                                if piece.mark == "✓": Icon { width: 13px; height: 13px; stroke-width: 2.2px; ink: piece.color; commands: "M 3 9.5 L 7.5 14 L 15.5 5"; }
+                                if piece.mark == "…": Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Look.soft; }
+                                if piece.mark != "✓" && piece.mark != "…": Text { text: piece.mark; color: piece.color; font-weight: 700; }
+                            }
+                            Text { text: piece.text; color: Look.body; font-size: 14px; vertical-alignment: center; }
+                            Text { text: piece.target; color: Look.muted; font-family: Look.mono; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 40px; }
                             Text { text: piece.result; color: piece.color; font-size: 14px; vertical-alignment: center; }
                         }
                     }
@@ -104,33 +172,64 @@ export component Chat inherits Rectangle {
                     if piece.end: HorizontalLayout { alignment: start; padding-top: 4px; padding-left: -7px; Small { label: Say.copy; icon: root.copy-icon; clicked => { root.copy-whole(i); } } }
                 }
             }
-            if root.ask != "": Press {
-                height: 64px;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: Look.accent;
-                back: Look.panel;
-                label: root.ask;
-                clicked => { root.see-question(); }
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    spacing: 14px;
+            if root.ask.title != "": VerticalLayout {
+                padding-top: 18px;
+                Rectangle {
+                    background: Look.panel;
+                    border-radius: 14px;
+                    border-width: 1px;
+                    border-color: Look.wait;
+                    accessible-role: groupbox;
+                    accessible-label: root.ask.title;
                     VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 1;
-                        Text { text: root.ask; color: Look.text; font-weight: 600; overflow: elide; }
-                        if root.ask-about != "": Text { text: root.ask-about; color: Look.muted; font-size: 14px; overflow: elide; }
+                        padding: 18px;
+                        spacing: 6px;
+                        Text { text: root.ask.title; color: Look.text; font-size: 17px; font-weight: 700; wrap: word-wrap; }
+                        if root.ask.about != "": Text { text: root.ask.about; color: Look.body; wrap: word-wrap; }
+                        if root.ask.command != "": Rectangle {
+                            background: Look.night;
+                            border-radius: 8px;
+                            VerticalLayout { padding: 9px; padding-left: 12px; padding-right: 12px; Text { text: root.ask.command; color: Look.code; font-family: Look.mono; font-size: 13px; wrap: char-wrap; } }
+                        }
+                        if root.ask.note != "": Text { text: root.ask.note; color: root.ask.risky ? Look.red : Look.muted; font-size: 14px; wrap: word-wrap; }
+                        Rectangle { height: 4px; }
+                        FlexboxLayout {
+                            spacing: 8px;
+                            Answer { main: true; text: root.ask.yes; clicked => { root.answer(0); } }
+                            if root.ask.has-code: Answer { text: Say.see-code; clicked => { root.see-code(); } }
+                            if root.ask.can-change: Answer { text: Say.different; clicked => { root.answer(3); } }
+                            Answer { text: root.ask.no; clicked => { root.answer(2); } }
+                            if root.ask.always != "": Answer { text: root.ask.always; clicked => { root.answer(1); } }
+                        }
                     }
-                    if !root.seeing: Text { text: Say.see; color: Look.soft; font-size: 14px; vertical-alignment: center; }
                 }
             }
-            if root.doing != "": HorizontalLayout {
-                height: 44px;
-                spacing: 16px;
-                alignment: start;
-                VerticalLayout { alignment: center; Mark { moving: true; } }
-                Text { text: root.doing; color: Look.muted; vertical-alignment: center; }
+            if root.ending.title != "": VerticalLayout {
+                padding-top: 18px;
+                Rectangle {
+                    background: Look.panel;
+                    border-radius: 14px;
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 8px;
+                        Text { text: root.ending.title; color: Look.text; font-size: 18px; font-weight: 700; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 9px;
+                            property <color> ink: root.ending.how == 1 ? Look.green : root.ending.how == 2 ? Look.red : Look.wait;
+                            VerticalLayout { alignment: center; Rectangle { width: 13px; height: 13px; Icon { width: 13px; height: 13px; stroke-width: 2.2px; ink: ink; commands: root.ending.how == 1 ? "M 3 9.5 L 7.5 14 L 15.5 5" : "M 9 2 V 11 M 9 15 V 16"; } } }
+                            Text { text: root.ending.proof; color: ink; font-size: 14px; vertical-alignment: center; }
+                        }
+                        Rectangle { height: 2px; }
+                        FlexboxLayout {
+                            spacing: 8px;
+                            if root.ending.page: Answer { main: true; text: Say.see-page; clicked => { root.see-page(); } }
+                            if root.ending.test: Answer { main: !root.ending.page; text: Say.test-it; clicked => { root.test(); } }
+                            Answer { text: Say.see-code; clicked => { root.see-code(); } }
+                            Answer { text: Say.take-back; clicked => { root.take-back(); } }
+                        }
+                    }
+                }
             }
         }
     }
@@ -141,6 +240,98 @@ export component Chat inherits Rectangle {
         height: max(30px, flick.height * (flick.height / flick.content-height));
         y: (parent.height - self.height) * (-flick.content-y / (flick.content-height - flick.height));
         background: Look.line;
+    }
+}
+
+/// A point of the conversation that the person can go back to.
+export struct Moment { title: string, about: string, now: bool, files: bool }
+
+export component Moments inherits Rectangle {
+    in property <[Moment]> list;
+    in property <bool> busy;
+    callback close;
+    callback back(int, bool, bool);
+    property <int> open: -1;
+    background: Look.side;
+    changed visible => { root.open = -1; }
+    TouchArea { }
+    VerticalLayout {
+        HorizontalLayout {
+            height: 52px;
+            padding-left: 18px;
+            padding-right: 8px;
+            Text { text: Say.moments; color: Look.text; font-size: 17px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Press { width: 40px; height: 40px; label: "×"; clicked => { root.close(); } Icon { width: 14px; height: 14px; commands: "M 2 2 L 16 16 M 16 2 L 2 16"; } } }
+        }
+        flick := Flickable {
+            vertical-stretch: 1;
+            content-height: points.preferred-height;
+            points := VerticalLayout {
+                width: flick.width;
+                alignment: start;
+                padding: 18px;
+                padding-top: 4px;
+                Text { text: Say.moments-about; color: Look.muted; font-size: 14px; wrap: word-wrap; }
+                Rectangle { height: 14px; }
+                for moment[i] in root.list: Rectangle {
+                    property <bool> here: i == root.open && !moment.now;
+                    height: point.preferred-height;
+                    // The orbit from one point to the next.
+                    Rectangle {
+                        x: 12px;
+                        y: i == 0 ? 27px : 0px;
+                        width: 2px;
+                        height: (moment.now ? 27px : parent.height) - self.y;
+                        background: Look.line;
+                    }
+                    Rectangle {
+                        x: 13px - self.width / 2;
+                        y: 27px - self.height / 2;
+                        width: moment.now ? 16px : 11px;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: moment.now ? Look.accent : here ? Look.text : Look.muted;
+                        drop-shadow-blur: 0px;
+                    }
+                    point := VerticalLayout {
+                        x: 40px;
+                        width: parent.width - 40px;
+                        padding-bottom: 8px;
+                        Rectangle {
+                            border-radius: 12px;
+                            background: here ? Look.raised : transparent;
+                            VerticalLayout {
+                                Press {
+                                    on: !moment.now;
+                                    border-radius: 12px;
+                                    label: moment.title;
+                                    clicked => { root.open = here ? -1 : i; }
+                                    VerticalLayout {
+                                        padding: 9px;
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        Text { text: moment.title; color: Look.text; font-weight: 600; overflow: elide; }
+                                        if moment.about != "": Text { text: moment.about; color: Look.muted; font-size: 14px; overflow: elide; }
+                                    }
+                                }
+                                if here: VerticalLayout {
+                                    padding: 14px;
+                                    padding-top: 2px;
+                                    spacing: 12px;
+                                    Text { text: moment.files ? Say.back-about : Say.back-talk-about; color: Look.body; font-size: 14px; wrap: word-wrap; }
+                                    FlexboxLayout {
+                                        spacing: 8px;
+                                        Answer { main: true; text: Say.back-here; clicked => { root.back(i, true, moment.files); } }
+                                        if moment.files: Answer { background: self.has-hover ? Look.line : Look.panel; text: Say.only-files; clicked => { root.back(i, false, true); } }
+                                        if moment.files: Answer { background: self.has-hover ? Look.line : Look.panel; text: Say.only-talk; clicked => { root.back(i, true, false); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -167,14 +358,15 @@ export component Changes inherits Rectangle {
     callback comment(string);
     callback undo;
     callback commit;
-    background: Look.deep;
+    background: Look.side;
     TouchArea { }
     VerticalLayout {
         HorizontalLayout {
-            padding: 12px;
+            height: 52px;
+            padding: 6px;
             padding-left: 18px;
             Text { text: root.title; color: Look.text; font-size: 17px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-            Press { width: 36px; height: 36px; label: "×"; clicked => { root.close(); } Icon { width: 14px; height: 14px; commands: "M 2 2 L 16 16 M 16 2 L 2 16"; } }
+            Press { width: 40px; height: 40px; label: "×"; clicked => { root.close(); } Icon { width: 14px; height: 14px; commands: "M 2 2 L 16 16 M 16 2 L 2 16"; } }
         }
         if root.files.length > 1: Flickable {
             height: min(5.5, root.files.length) * 32px + 10px;
@@ -239,7 +431,7 @@ export component Changes inherits Rectangle {
                         if line.sign != "@": Rectangle {
                             property <bool> new: line.sign == "+";
                             property <bool> old: line.sign == "-";
-                            background: line.refused ? transparent : new ? #10341f : old ? #44200f : transparent;
+                            background: line.refused ? transparent : new ? #0e2c1b : old ? #3a1a0d : transparent;
                             touch := TouchArea { clicked => { root.comment(line.number); } }
                             if touch.has-hover: Rectangle { x: 0; width: 3px; background: Look.accent; }
                             HorizontalLayout {
@@ -247,7 +439,7 @@ export component Changes inherits Rectangle {
                                 opacity: line.refused ? 0.4 : 1;
                                 Text { width: 48px; text: line.number + "  "; color: Look.faint; horizontal-alignment: right; font-family: Look.mono; font-size: 13px; }
                                 Text { width: 18px; text: line.sign; color: line.sign == "+" ? Look.green : Look.red; font-family: Look.mono; font-size: 13px; }
-                                Text { text: line.code; color: line.sign == " " ? Look.body : Look.text; font-family: Look.mono; font-size: 13px; wrap: char-wrap; horizontal-stretch: 1; min-height: 22px; }
+                                StyledText { text: line.rich; default-color: line.sign == " " ? Look.body : Look.text; default-font-family: Look.mono; default-font-size: 13px; horizontal-stretch: 1; min-height: 22px; }
                             }
                         }
                     }
@@ -264,7 +456,7 @@ export component Changes inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 if root.always != "": Button { horizontal-stretch: 2; text: root.always; clicked => { root.answer(1); } }
-                if root.can-change: Button { text: Say.change; clicked => { root.answer(3); } }
+                if root.can-change: Button { text: Say.different; clicked => { root.answer(3); } }
                 Button { text: Say.refuse; clicked => { root.answer(2); } }
             }
         }
@@ -272,8 +464,8 @@ export component Changes inherits Rectangle {
             padding: 18px;
             padding-top: 14px;
             spacing: 8px;
-            Button { text: Say.undo; clicked => { root.undo(); } }
-            Button { text: Say.commit; clicked => { root.commit(); } }
+            Button { text: Say.take-back; clicked => { root.undo(); } }
+            Button { main: true; text: Say.commit; clicked => { root.commit(); } }
         }
     }
 }

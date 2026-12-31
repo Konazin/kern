@@ -41,6 +41,9 @@ export component Side inherits Rectangle {
     in property <string> memory;
     in property <float> used;
     in-out property <bool> wide: true;
+    // Over the rest of a narrow window, instead of beside it.
+    in property <bool> floating;
+    callback hide;
     callback new-chat;
     callback search;
     callback extras;
@@ -51,7 +54,7 @@ export component Side inherits Rectangle {
     callback models;
     callback settings;
     callback replay;
-    width: wide ? 272px : 60px;
+    width: wide || floating ? 272px : 60px;
     animate width { duration: 180ms; easing: ease-out; }
     clip: true;
     background: Look.side;
@@ -61,24 +64,24 @@ export component Side inherits Rectangle {
         HorizontalLayout {
             height: 48px;
             padding-bottom: 8px;
-            if root.wide: Press {
+            if root.wide || root.floating: Press {
                 label: "Kern";
                 clicked => { root.replay(); }
                 width: name.width + 22px;
                 name := Name { x: 11px; }
             }
-            if root.wide: Rectangle { horizontal-stretch: 1; }
+            if root.wide || root.floating: Rectangle { horizontal-stretch: 1; }
             Press {
                 width: 40px;
                 label: "≡";
-                clicked => { root.wide = !root.wide; }
+                clicked => { if (root.floating) { root.hide(); } else { root.wide = !root.wide; } }
                 Icon { commands: "M 4.5 3.5 H 13.5 A 2 2 0 0 1 15.5 5.5 V 12.5 A 2 2 0 0 1 13.5 14.5 H 4.5 A 2 2 0 0 1 2.5 12.5 V 5.5 A 2 2 0 0 1 4.5 3.5 Z M 7 3.5 V 14.5"; }
             }
         }
-        Entry { text: root.wide ? Say.new-chat : ""; icon: "M 9 3.5 V 14.5 M 3.5 9 H 14.5"; back: root.at-home ? Look.raised : transparent; clicked => { root.new-chat(); } }
-        Entry { text: root.wide ? Say.search : ""; note: root.wide ? "Ctrl K" : ""; icon: "M 12.5 8 A 4.5 4.5 0 1 1 3.5 8 A 4.5 4.5 0 1 1 12.5 8 Z M 11.5 11.5 L 15 15"; clicked => { root.search(); } }
-        Entry { text: root.wide ? Say.extras : ""; note: root.wide ? root.extras-on : ""; icon: "M 11 9 A 2 2 0 1 1 7 9 A 2 2 0 1 1 11 9 Z M 1.8 12.4 C 3 14.6 15 7.8 16.2 5.6 C 15 3.4 3 10.2 1.8 12.4 Z"; back: root.at-extras ? Look.raised : transparent; clicked => { root.extras(); } }
-        if root.wide: list := ScrollView {
+        Entry { text: (root.wide || root.floating) ? Say.new-chat : ""; icon: "M 9 3.5 V 14.5 M 3.5 9 H 14.5"; back: root.at-home ? Look.raised : transparent; clicked => { root.new-chat(); } }
+        Entry { text: (root.wide || root.floating) ? Say.search : ""; note: (root.wide || root.floating) ? "Ctrl K" : ""; icon: "M 12.5 8 A 4.5 4.5 0 1 1 3.5 8 A 4.5 4.5 0 1 1 12.5 8 Z M 11.5 11.5 L 15 15"; clicked => { root.search(); } }
+        Entry { text: (root.wide || root.floating) ? Say.extras : ""; note: (root.wide || root.floating) ? root.extras-on : ""; icon: "M 11 9 A 2 2 0 1 1 7 9 A 2 2 0 1 1 11 9 Z M 1.8 12.4 C 3 14.6 15 7.8 16.2 5.6 C 15 3.4 3 10.2 1.8 12.4 Z"; back: root.at-extras ? Look.raised : transparent; clicked => { root.extras(); } }
+        if root.wide || root.floating: list := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
             VerticalLayout {
@@ -101,7 +104,7 @@ export component Side inherits Rectangle {
                             if !parent.chat: VerticalLayout { alignment: center; Image { source: row.star; width: 30px; height: 30px; } }
                             Text { text: row.text; color: row.here || row.kind == RowKind.project ? Look.text : Look.body; font-weight: row.kind == RowKind.project ? 600 : 400; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                             if row.note != "" && !parent.has-hover && !more.has-hover: Text { text: row.note; color: Look.muted; font-size: 13px; vertical-alignment: center; }
-                            if row.dot: VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Look.accent; } }
+                            if row.dot: VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Look.wait; } }
                         }
                         // What else can be done with a conversation, or a new one in the project.
                         more := Press {
@@ -121,8 +124,8 @@ export component Side inherits Rectangle {
                 Entry { text: Say.open-folder; icon: "M 9 3.5 V 14.5 M 3.5 9 H 14.5"; clicked => { root.open-folder(); } }
             }
         }
-        if !root.wide: Rectangle { vertical-stretch: 1; }
-        if root.wide: HorizontalLayout {
+        if !root.wide && !root.floating: Rectangle { vertical-stretch: 1; }
+        if root.wide || root.floating: HorizontalLayout {
             spacing: 6px;
             padding-top: 8px;
             Press {

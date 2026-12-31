@@ -1,0 +1,170 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look, Say, Icon, Press, Button, Name } from "base.slint";
+
+/// A model that can be downloaded.
+export struct Offer {
+    name: string,
+    size: string,
+    tag: string,
+    tag-color: color,
+    about: string,
+    fits: bool,
+    // Of the memory of the computer, from 0 to 1.
+    part: float,
+    uses: string,
+    leaves: string,
+}
+
+component Start inherits Press {
+    in property <string> title;
+    in property <string> about;
+    in property <string> icon;
+    label: title;
+    height: 74px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Look.raised;
+    back: Look.panel;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 16px;
+        VerticalLayout { alignment: center; Icon { width: 22px; height: 22px; ink: Look.soft; commands: root.icon; } }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.title; color: Look.text; font-size: 16px; font-weight: 600; overflow: elide; }
+            Text { text: root.about; color: Look.muted; font-size: 14px; overflow: elide; }
+        }
+    }
+}
+
+export component Setup inherits Rectangle {
+    // 0 to pick a model, 1 to pick a folder.
+    in property <int> step;
+    in property <image> hole;
+    in property <string> computer;
+    in property <[Offer]> offers;
+    in property <int> chosen;
+    in property <string> own;
+    in property <string> problem;
+    in property <string> remark;
+    in property <float> coming: -1;
+    in property <string> coming-text;
+    in property <[string]> starts;
+    callback choose(int);
+    callback download;
+    callback use-own;
+    callback get-server;
+    // The program that runs the models is not in this computer.
+    in property <bool> lacks;
+    callback skip;
+    callback begin(int);
+    property <bool> narrow: root.width < 900px;
+    property <bool> low: root.height < 720px;
+    background: Look.night;
+    clip: true;
+
+    if !root.narrow: Rectangle {
+        x: min(600px, parent.width * 0.5);
+        width: parent.width - self.x;
+        clip: true;
+        Image { source: root.hole; width: 1080px; height: 488px; image-rendering: smooth; }
+        Rectangle { x: 0; width: 38%; background: @linear-gradient(90deg, Look.night 0%, Look.night.with-alpha(0) 100%); }
+    }
+    ScrollView {
+        x: 0;
+        width: root.narrow ? root.width : min(600px, root.width * 0.5);
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, all.preferred-height);
+        all := VerticalLayout {
+            padding-left: max(20px, min(56px, root.width * 0.04));
+            padding-right: self.padding-left;
+            padding-top: root.low ? 20px : 32px;
+            padding-bottom: 20px;
+            HorizontalLayout { alignment: start; Name { height: 24px; } }
+            Rectangle { vertical-stretch: 1; min-height: 16px; }
+            VerticalLayout {
+                spacing: root.low ? 14px : 22px;
+                VerticalLayout {
+                    spacing: 10px;
+                    Text { text: root.step == 0 ? Say.setup-title : Say.where-title; color: Look.text; font-size: root.low ? 30px : 36px; font-weight: 700; wrap: word-wrap; }
+                    Text { text: root.step == 0 ? Say.setup-about : Say.where-about; color: Look.body; font-size: root.low ? 15px : 17px; wrap: word-wrap; }
+                }
+                if root.step == 0: VerticalLayout {
+                    spacing: 8px;
+                    Text { text: root.computer; color: Look.muted; font-size: 14px; overflow: elide; }
+                    for offer[i] in root.offers: Press {
+                        property <bool> here: i == root.chosen;
+                        on: offer.fits;
+                        opacity: offer.fits ? 1 : 0.55;
+                        height: here ? 130px : 54px;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: here ? Look.accent : Look.raised;
+                        back: here ? Look.panel : transparent;
+                        background: self.has-hover && offer.fits && !here ? Look.raised : self.back;
+                        label: offer.name + ", " + offer.size + ", " + offer.tag;
+                        accessible-checkable: true;
+                        accessible-checked: here;
+                        clicked => { root.choose(i); }
+                        VerticalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 9px;
+                            HorizontalLayout {
+                                height: 52px;
+                                spacing: 10px;
+                                Text { text: offer.name; color: Look.text; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                                Text { text: offer.size; color: Look.muted; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+                                Text { text: offer.tag; color: offer.tag-color; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                            }
+                            if here: VerticalLayout {
+                                spacing: 9px;
+                                padding-top: -12px;
+                                Text { text: offer.about; color: Look.body; font-size: 14px; overflow: elide; }
+                                Rectangle { height: 10px; border-radius: 5px; background: Look.night; clip: true; Rectangle { x: 0; width: parent.width * min(1, offer.part); background: Look.accent; } }
+                                HorizontalLayout {
+                                    Text { text: offer.uses; color: Look.soft; font-size: 13px; horizontal-stretch: 1; }
+                                    Text { text: offer.leaves; color: Look.muted; font-size: 13px; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.step == 0 && root.problem != "": Text { text: root.problem; color: Look.red; font-size: 14px; wrap: word-wrap; }
+                if root.step == 0: VerticalLayout {
+                    spacing: 6px;
+                    if root.offers.length > 0: Button { main: true; height: 52px; text: Say.download; clicked => { root.download(); } }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Press { width: own-text.preferred-width + 28px; height: 44px; label: root.own; clicked => { root.use-own(); } own-text := Text { text: root.own; color: Look.muted; font-size: 14px; } }
+                        Press { width: skip-text.preferred-width + 28px; height: 44px; label: Say.skip; clicked => { root.skip(); } skip-text := Text { text: Say.skip; color: Look.muted; font-size: 14px; } }
+                    }
+                }
+                if root.step == 1: VerticalLayout {
+                    spacing: 8px;
+                    Start { title: root.starts[0]; about: root.starts[1]; icon: "M 2 5 A 1.5 1.5 0 0 1 3.5 3.5 H 6.5 L 8 5.5 H 14.5 A 1.5 1.5 0 0 1 16 7 V 13 A 1.5 1.5 0 0 1 14.5 14.5 H 3.5 A 1.5 1.5 0 0 1 2 13 Z"; clicked => { root.begin(0); } }
+                    Start { title: root.starts[2]; about: root.starts[3]; icon: "M 9 3.5 V 14.5 M 3.5 9 H 14.5"; clicked => { root.begin(1); } }
+                    Start { title: root.starts[4]; about: root.starts[5]; icon: "M 6 3.5 L 14.5 9 L 6 14.5 Z"; clicked => { root.begin(2); } }
+                }
+                if root.step == 1 && root.coming >= 0: VerticalLayout {
+                    alignment: start;
+                    vertical-stretch: 0;
+                    spacing: 8px;
+                    Text { text: root.coming-text; color: Look.muted; font-size: 14px; overflow: elide; }
+                    Rectangle { height: 6px; border-radius: 3px; background: Look.raised; Rectangle { x: 0; width: parent.width * root.coming; border-radius: 3px; background: Look.accent; } }
+                }
+            }
+            Rectangle { vertical-stretch: 1; min-height: 16px; }
+            TouchArea {
+                enabled: root.lacks;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => { root.get-server(); }
+                VerticalLayout { Text { text: root.remark; color: root.lacks ? Look.wait : Look.muted; font-size: 13px; wrap: word-wrap; } }
+            }
+        }
+    }
+}
