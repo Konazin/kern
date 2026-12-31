@@ -355,3 +355,78 @@ fn passwords_stay_with_the_person() {
     // A new one is fine, with the person's yes.
     assert_eq!(run.call("write_file", json!({"path": "app/.env", "content": "A=1\n"})).status, Status::Done);
 }
+
+#[test]
+fn a_python_file_that_does_not_load_is_told_right_away() {
+    let mut setup = Setup::new(Access::Full, true, |_| {});
+    let mut write = |content: &str| setup.call("write_file", json!({"path": "app.py", "content": content})).text;
+    // The errors that small models made when they wrote a whole project before running it.
+    let accent = write("import unittest\n\ncheck = b\"inválido\" in b\"\"\n");
+    assert!(
+        accent.contains("cannot load app.py") && accent.contains("line 3: bytes can only contain ASCII"),
+        "{accent}"
+    );
+    let import = write("def login(f):\n    @wraps(f)\n    def inner():\n        return f()\n    return inner\n");
+    assert!(import.ends_with("never defines or imports: wraps (line 2)."), "{import}");
+    let again = write("def login(f):\n    @wraps(f)\n    def other():\n        return f()\n    return other\n");
+    assert!(again.contains("wraps (line 2)"), "it is still wrong: {again}");
+    let good = write(
+        "from functools import wraps\n\ndef login(f):\n    @wraps(f)\n    def inner():\n        return f()\n    return inner\n",
+    );
+    assert_eq!(good, "Updated app.py.");
+    assert!(
+        setup.asked.lock().unwrap().iter().all(|asked| matches!(asked, Approval::Write { .. })),
+        "nothing else asks"
+    );
+}
+
+#[test]
+fn python_that_only_looks_wrong_is_left_alone() {
+    let mut setup = Setup::new(Access::Full, true, |_| {});
+    let fine = [
+        "from flask import *\napp = Flask(__name__)\n",
+        "try:\n    text = unicode\nexcept NameError:\n    text = str\n",
+        "def start():\n    global server\n    server = 1\n\ndef stop():\n    return server\n",
+        "from __future__ import annotations\n\ndef f(a: Later) -> Later:\n    return a\n",
+        "class A:\n    x = 1\n    y = [i for i in range(x)]\n\n    def f(self):\n        return __class__, later()\n\ndef later():\n    return _('oi')\n",
+        "match [1]:\n    case [first, *rest]:\n        print(first, rest)\n",
+        "import os.path\nif (n := len(os.path.sep)) > 1:\n    print(n)\nfor i in []:\n    pass\nprint(i, __file__)\n",
+    ];
+    for (at, content) in fine.iter().enumerate() {
+        let name = format!("m{at}.py");
+        let result = setup.call("write_file", json!({"path": name, "content": content}));
+        assert_eq!(result.text, format!("Created {name}."), "{content}");
+    }
+}
+
+#[test]
+fn names_that_were_already_missing_are_not_blamed_on_the_edit() {
+    let old = "def a():\n    return injected\n\ndef b():\n    return 1\n";
+    let mut setup = Setup::new(Access::Full, true, |root| fs::write(root.join("a.py"), old).unwrap());
+    let mut edit =
+        |old: &str, new: &str| setup.call("edit_file", json!({"path": "a.py", "old_text": old, "new_text": new})).text;
+    assert_eq!(edit("return 1", "return 2"), "Updated a.py.");
+    assert!(edit("return 2", "return json.dumps(2)").ends_with("never defines or imports: json (line 5)."));
+    assert_eq!(edit("def a", "import json\n\ndef a"), "Updated a.py.");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_python_that_belongs_to_the_project_does_not_run_by_itself() {
+    // PATH is shared by every test, so the folder of the project is on it only in a process of its own.
+    if std::env::var_os("KERN_TEST_PATH").is_none() {
+        let name = "a_python_that_belongs_to_the_project_does_not_run_by_itself";
+        let path = format!(".:{}", std::env::var("PATH").unwrap());
+        let mut alone = Command::new(std::env::current_exe().unwrap());
+        alone.args([name, "--exact"]).env("KERN_TEST_PATH", "1").env("PATH", path);
+        assert!(alone.output().unwrap().status.success());
+        return;
+    }
+    let mut setup = Setup::new(Access::Full, true, |root| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(root.join("python"), "#!/bin/sh\ntouch ran\n").unwrap();
+        fs::set_permissions(root.join("python"), fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    assert_eq!(setup.call("write_file", json!({"path": "a.py", "content": "x = (\n"})).text, "Created a.py.");
+    assert!(!setup.folder.path().join("app/ran").exists());
+}
