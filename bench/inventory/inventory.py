@@ -94,7 +94,8 @@ def plan(args) -> None:
         models = chosen + [model for model in models if model is not chosen[0]]
     batch.write(batch.order, {"seed": seed, "first_chosen": args.first, "drawn": datetime.now().astimezone().isoformat(timespec="seconds"), "order": models,
                               "rubric_sha256": digest(place.HERE / "scoring.py"), "suite_sha256": evaluate.suite_hash(),
-                              "project_sha256": place.fingerprint(place.PROJECT), "prompt_sha256": digest(place.HERE / "prompt.txt")})
+                              "project_sha256": place.fingerprint(place.PROJECT), "prompt_sha256": digest(place.HERE / "prompt.txt"),
+                              "kern_config_sha256": digest(place.HERE / "kern.toml")})
     print(f"ordem sorteada e guardada em {batch.order}")
     show_next(args)
 
@@ -117,8 +118,8 @@ def frozen(batch: Batch) -> None:
     """Se pesos, suíte, projeto ou prompt mudaram depois do sorteio, a bateria não pode continuar como se nada fosse."""
     before = json.loads(batch.order.read_text())
     now = {"rubric_sha256": digest(place.HERE / "scoring.py"), "suite_sha256": evaluate.suite_hash(), "project_sha256": place.fingerprint(place.PROJECT),
-           "prompt_sha256": digest(place.HERE / "prompt.txt")}
-    changed = [name for name, value in now.items() if before[name] != value]
+           "prompt_sha256": digest(place.HERE / "prompt.txt"), "kern_config_sha256": digest(place.HERE / "kern.toml")}
+    changed = [name for name, value in now.items() if before.get(name) != value]
     if changed:
         raise SystemExit(f"mudou depois do sorteio: {', '.join(changed)}. Comece outra bateria com --batch, e avalie todos de novo")
 

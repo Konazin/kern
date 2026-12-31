@@ -9,7 +9,7 @@ entre dois modelos não prova nada: a leitura honesta é por grupos de critério
 ## Uma rodada
 
 1. A ordem é sorteada uma vez, por `plan`, antes da primeira. A semente e as impressões digitais da rubrica, da suíte, do projeto e do prompt ficam no
-   plano privado, e `run` para se alguma mudar. Na `bateria-1` o Qwen4 abriu por escolha de quem conduz, feita antes de haver resultado (`plan --first`), e só
+   plano privado, e `run` para se alguma mudar. Na `bateria-2` o Qwen4 abriu por escolha de quem conduz, feita antes de haver resultado (`plan --first`), e só
    os outros três foram sorteados.
 2. O agente recebe uma cópia do projeto inicial com um commit. A impressão digital dessa cópia é gravada em cada rodada.
 3. Ele trabalha numa sandbox só com o projeto e as ferramentas. Os comandos dele rodam sem internet, na sandbox do próprio Kern.
@@ -78,6 +78,15 @@ os nomes de novo no pacote pronto e o apaga se achar algum. O estilo do código 
 Os traces guardam cada pedido e cada resposta, inteiros. `audit` lista os eventos (ferramenta que falhou, comando recusado, repetição, resposta cortada, fim
 forçado, critério perdido) com o arquivo que prova cada um, e deixa a causa em branco. Uma pessoa escolhe entre `modelo`, `harness`, `engine`,
 `ambiente`, `interacao` e `inconclusiva`. Nada é atribuído sozinho.
+
+## O piloto
+
+A `bateria-1` teve uma rodada só, do Qwen4, e ficou guardada como piloto, fora das comparações. O Kern a encerrou aos 11 minutos: por padrão ele para depois de 40
+passos seguidos sem mudar arquivo, e o modelo tinha lido o projeto duas vezes, porque um pensamento que bateu no teto de 8.192 tokens fez o Kern
+descartar as leituras. A entrega era o projeto inicial, com 25 de 70.
+
+Quem conduz decidiu, depois de ver isso, desligar o limite de passos (`step_limit = false` em `kern.toml`) para os quatro, e recomeçar na `bateria-2`. Projeto,
+prompt, suíte e pesos são os mesmos. O Qwen4 é o único com uma segunda chance, e isso precisa acompanhar o resultado dele.
 
 ## Limitações
 
