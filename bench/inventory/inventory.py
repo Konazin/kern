@@ -87,7 +87,12 @@ def plan(args) -> None:
     models = json.loads(args.models.read_text())
     seed = secrets.randbits(64)
     random.Random(seed).shuffle(models)
-    batch.write(batch.order, {"seed": seed, "drawn": datetime.now().astimezone().isoformat(timespec="seconds"), "order": models,
+    if args.first:
+        chosen = [model for model in models if args.first.lower() in model["name"].lower()]
+        if len(chosen) != 1:
+            raise SystemExit(f"--first precisa apontar um modelo só; {args.first!r} aponta {len(chosen)}")
+        models = chosen + [model for model in models if model is not chosen[0]]
+    batch.write(batch.order, {"seed": seed, "first_chosen": args.first, "drawn": datetime.now().astimezone().isoformat(timespec="seconds"), "order": models,
                               "rubric_sha256": digest(place.HERE / "scoring.py"), "suite_sha256": evaluate.suite_hash(),
                               "project_sha256": place.fingerprint(place.PROJECT), "prompt_sha256": digest(place.HERE / "prompt.txt")})
     print(f"ordem sorteada e guardada em {batch.order}")
@@ -340,6 +345,7 @@ def main() -> None:
         commands.add_parser(name)
     draw = commands.add_parser("plan")
     draw.add_argument("--models", type=Path, default=place.HERE / "modelos.json")
+    draw.add_argument("--first", default="", help="modelo que uma pessoa escolheu para abrir a bateria; só os outros são sorteados")
     one = commands.add_parser("run")
     one.add_argument("--url", default="http://127.0.0.1:8140")
     one.add_argument("--config", type=Path, default=place.HERE / "kern.toml", help="config.toml do Kern, igual para todos")

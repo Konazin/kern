@@ -9,7 +9,8 @@ entre dois modelos não prova nada: a leitura honesta é por grupos de critério
 ## Uma rodada
 
 1. A ordem é sorteada uma vez, por `plan`, antes da primeira. A semente e as impressões digitais da rubrica, da suíte, do projeto e do prompt ficam no
-   plano privado, e `run` para se alguma mudar.
+   plano privado, e `run` para se alguma mudar. Na `bateria-1` o Qwen4 abriu por escolha de quem conduz, feita antes de haver resultado (`plan --first`), e só
+   os outros três foram sorteados.
 2. O agente recebe uma cópia do projeto inicial com um commit. A impressão digital dessa cópia é gravada em cada rodada.
 3. Ele trabalha numa sandbox só com o projeto e as ferramentas. Os comandos dele rodam sem internet, na sandbox do próprio Kern.
 4. O banco é independente por rodada, e por execução: os testes do projeto sobem um PostgreSQL próprio numa pasta temporária da rodada.
