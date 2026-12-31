@@ -105,8 +105,8 @@ As duas intervenções são sempre as mesmas: o aviso aos 30 minutos e o encerra
   primeiro, painel e lista dão erro 500. Por isso editar, excluir e sair não puderam ser avaliados.
 - **Nemotron LayerFit 9,7 GB:** as páginas preenchem um bloco que o modelo base não tem (`content` e `body`), então saem em branco.
 - **Dory 4B:** usa `request.session`, que não existe no Flask. O login é aceito e a página seguinte dá erro 500.
-- **GLM-4.7-Flash-Coder:** usa `wraps` sem importar, então o código quebra ao carregar, e não criou o `app.py` pedido. Nunca rodou o que
-  escreveu. Gravou a mesma tela de login 5 vezes sem mudar nada, o que tomou 11 dos 28 minutos, até o Kern encerrar por repetição.
+- **GLM-4.7-Flash-Coder:** deixou um parêntese sobrando e usa `wraps` sem importar, então o código não carrega, e não criou o `app.py`
+  pedido. Nunca rodou o que escreveu. Gravou a mesma tela de login 5 vezes sem mudar nada, o que tomou 11 dos 28 minutos, até o Kern encerrar por repetição.
 
 ## O que dá para concluir
 
