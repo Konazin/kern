@@ -72,3 +72,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 bench/bench.py --check
+      - run: sudo apt-get update -q && sudo apt-get install -qy bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: python3 -m unittest discover -s bench/fullstack
