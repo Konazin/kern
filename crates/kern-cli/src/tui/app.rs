@@ -1767,7 +1767,7 @@ impl App {
     }
 
     /// The messages of the person: place in `entries` and text.
-    fn messages(&self) -> impl Iterator<Item = (usize, &str)> {
+    pub fn messages(&self) -> impl Iterator<Item = (usize, &str)> {
         self.entries.iter().enumerate().filter_map(|(index, entry)| match &entry.block {
             Block::User(text) => Some((index, text.as_str())),
             _ => None,
@@ -1789,19 +1789,25 @@ impl App {
         (time > 0).then_some(Moment { conversation: self.session.as_ref()?.id, time })
     }
 
+    /// When a message was sent, in milliseconds since 1970; zero when it is not known.
+    pub fn asked_at(&self, message: usize) -> u64 {
+        self.asked.get(message).map_or(0, |asked| asked.time)
+    }
+
+    /// The files that change when the project goes back to before a message.
+    pub fn changed_from(&self, message: usize) -> Result<Vec<String>, String> {
+        let journal = Journal::open(&self.info.data, &self.workspace);
+        self.moment(message).map_or(Ok(Vec::new()), |since| journal.changed_since(since))
+    }
+
     fn offer_to_go_back(&mut self, message: usize) {
         if self.messages().nth(message).is_none() {
             return;
         }
-        let journal = Journal::open(&self.info.data, &self.workspace);
-        let files = match self.moment(message).map(|since| journal.changed_since(since)) {
-            Some(Ok(files)) => files,
-            Some(Err(error)) => {
-                self.tell((t().undo_failed)(&error));
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
+        let files = self.changed_from(message).unwrap_or_else(|error| {
+            self.tell((t().undo_failed)(&error));
+            Vec::new()
+        });
         let item = |label: &str, detail: &str, talk: bool, files: bool| Item {
             label: label.into(),
             detail: detail.into(),

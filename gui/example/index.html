@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Doceria da Lua</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Doceria da Lua</h1>
+    <p>Bolos feitos no dia. Escolhe o tamanho e vê o preço.</p>
+    <label>
+      Tamanho
+      <select id="slices">
+        <option value="10">10 fatias</option>
+        <option value="20">20 fatias</option>
+        <option value="30">30 fatias</option>
+      </select>
+    </label>
+    <p>Total: <strong id="total"></strong></p>
+  </main>
+  <script src="price.js"></script>
+</body>
+</html>

@@ -8,12 +8,14 @@ mod disc;
 mod opening;
 mod palette;
 mod pieces;
+mod setup;
 mod side;
 mod sky;
 mod sound;
 mod tell;
 mod window;
 mod words;
+mod work;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

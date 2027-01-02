@@ -1,14 +1,15 @@
 import { ScrollView } from "std-widgets.slint";
-import { Look, Say, Icon, Press, Button, Mark, Name } from "base.slint";
+import { Look, Say, Icon, Press, Button } from "base.slint";
 import { Side, Row, RowKind } from "side.slint";
-import { Chat, Changes, Piece, PieceKind, DiffLine, Changed } from "chat.slint";
+import { Chat, Changes, Moments, Moment, Ask, Ending, Piece, PieceKind, DiffLine, Changed } from "chat.slint";
+import { Setup, Offer } from "setup.slint";
 import { Composer, Mode } from "composer.slint";
 import { Settings, Setting } from "settings.slint";
 import { Console, Line, Run } from "console.slint";
 
-export { Look, Say, Row, RowKind, Piece, PieceKind, DiffLine, Mode, Setting, Line, Run }
+export { Ask, Ending, Moment, Offer, Look, Say, Row, RowKind, Piece, PieceKind, DiffLine, Mode, Setting, Line, Run }
 
-export enum View { home, chat, extras, settings }
+export enum View { setup, home, chat, extras, settings }
 export struct Bit { x: length, y: length, letter: string, color: color, opacity: float }
 export struct Choice { label: string, detail: string }
 export struct Extra { name: string, kind: string, about: string, weight: string, size: length, on: bool }
@@ -153,9 +154,42 @@ export component Main inherits Window {
     out property <bool> holding;
 
     in property <[Piece]> pieces;
-    in property <string> doing;
-    in property <string> ask;
-    in property <string> ask-about;
+    in property <Ask> ask;
+    in property <Ending> ending;
+    in property <image> hole;
+    in property <string> state;
+    in property <string> state-about;
+    in property <color> state-color;
+    in property <float> coming: -1;
+    in property <string> coming-text;
+    callback see-page;
+    callback test;
+    in property <string> changes-added;
+    in property <string> changes-removed;
+    // The panel on the side shows the moments, and not the changes.
+    in-out property <bool> at-moments;
+    in property <[Moment]> moments;
+    callback back(int, bool, bool);
+    // The moments came to the screen.
+    callback look-back;
+    changed at-moments => { root.look-back(); }
+    changed panel => { root.look-back(); }
+
+    in property <int> setup-step;
+    in property <string> setup-computer;
+    in property <[Offer]> offers;
+    in property <int> offer;
+    in property <string> setup-own;
+    in property <string> setup-problem;
+    in property <string> setup-remark;
+    in property <bool> setup-lacks;
+    in property <[string]> starts;
+    callback choose-offer(int);
+    callback get-offer;
+    callback use-own;
+    callback get-server;
+    callback skip-setup;
+    callback begin(int);
 
     in-out property <bool> panel;
     in property <bool> has-panel;
@@ -277,7 +311,7 @@ export component Main inherits Window {
     in property <bool> opening;
     in property <image> opening-picture;
     in property <float> opening-veil: 1;
-    out property <length> sky-x: side.width;
+    out property <length> sky-x: room.width;
     callback skip-opening;
 
     // Something always has the focus, or the shortcuts would not be heard.
@@ -294,8 +328,11 @@ export component Main inherits Window {
 
     changed asking-about => { if (root.asking-about == 0) { root.focus-box(); } }
     changed view => { root.focus-box(); }
-    changed narrow => { side.wide = !root.narrow; }
-    init => { side.wide = !root.narrow; }
+    changed narrow => { root.side-open = false; }
+    property <bool> side-open;
+    property <bool> aside: root.panel && root.view == View.chat && (root.at-moments || root.has-panel);
+    property <length> aside-width: root.tight ? min(460px, stage.width) : min(540px, max(400px, root.width * 0.38));
+    property <length> aside-room: root.aside && !root.tight ? root.aside-width : 0px;
 
     keys := FocusScope {
         capture-key-pressed(event) => {
@@ -314,26 +351,7 @@ export component Main inherits Window {
             y: 0px;
             width: 100%;
             height: 100%;
-            side := Side {
-                rows: root.rows;
-                at-home: root.view == View.home;
-                at-extras: root.view == View.extras;
-                at-settings: root.view == View.settings;
-                extras-on: root.extras-on;
-                model: root.model;
-                memory: root.memory;
-                used: root.memory-used;
-                new-chat => { root.new-chat(); }
-                search => { root.search(); }
-                extras => { root.open-extras(); }
-                pick(i) => { root.pick-row(i); }
-                more(i) => { root.more-row(i); }
-                open-folder => { root.open-folder(); }
-                models => { root.open-models(); }
-                settings => { root.open-settings(); }
-                menu(i, x, y) => { root.menu-row(i); root.menu-x = x; root.menu-y = y; root.menu-open = true; }
-                replay => { root.replay(); }
-            }
+            room := Rectangle { width: root.narrow ? 0px : side.width; }
             VerticalLayout {
             horizontal-stretch: 1;
             stage := Rectangle {
@@ -344,15 +362,38 @@ export component Main inherits Window {
                     y: 0px;
                     width: 100%;
                     height: 100%;
-                    padding-right: root.panel && root.has-panel && root.view == View.chat && !root.tight ? changes.width : 0px;
-                    if root.view != View.home: HorizontalLayout {
-                        height: 48px;
-                        padding-left: 20px;
-                        padding-right: 8px;
+                    padding-right: root.aside-room;
+                    if root.view != View.home || root.narrow: HorizontalLayout {
+                        height: 52px;
+                        padding-left: root.narrow ? 8px : 20px;
+                        padding-right: 12px;
                         spacing: 10px;
-                        Text { text: root.heading; color: Look.text; font-weight: 600; vertical-alignment: center; overflow: elide; }
-                        Text { text: root.place; color: Look.muted; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        if root.has-panel && !root.panel && root.view == View.chat: VerticalLayout { alignment: center; Press { width: see.preferred-width + 24px; height: 34px; back: Look.panel; label: Say.see-change; clicked => { root.panel = true; } see := Text { text: Say.see-change; color: Look.text; font-size: 14px; } } }
+                        if root.narrow: VerticalLayout { alignment: center; Press { width: 44px; height: 44px; label: Say.menu; clicked => { root.side-open = true; } Icon { ink: Look.text; commands: "M 3 5 H 15 M 3 9 H 15 M 3 13 H 15"; } } }
+                        Text { text: root.heading; color: Look.text; font-weight: 600; vertical-alignment: center; overflow: elide; min-width: 40px; }
+                        Text { text: stage.width - root.aside-room > 620px ? root.place : ""; color: Look.muted; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        if root.view == View.chat && root.has-panel: VerticalLayout { alignment: center; Press {
+                            width: see.preferred-width + 24px;
+                            height: 40px;
+                            back: root.aside && !root.at-moments ? Look.raised : transparent;
+                            label: Say.changes-title;
+                            clicked => { if (root.aside && !root.at-moments) { root.panel = false; } else { root.at-moments = false; root.panel = true; } }
+                            see := HorizontalLayout {
+                                spacing: 5px;
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text { text: Say.changes-title; color: Look.text; font-size: 14px; vertical-alignment: center; }
+                                Text { text: root.changes-added; color: Look.green; font-size: 14px; vertical-alignment: center; }
+                                Text { text: root.changes-removed; color: Look.red; font-size: 14px; vertical-alignment: center; }
+                            }
+                        } }
+                        if root.view == View.chat: VerticalLayout { alignment: center; Press {
+                            width: then.preferred-width + 24px;
+                            height: 40px;
+                            back: root.aside && root.at-moments ? Look.raised : transparent;
+                            label: Say.moments;
+                            clicked => { if (root.aside && root.at-moments) { root.panel = false; } else { root.at-moments = true; root.panel = true; } }
+                            then := Text { text: Say.moments; color: Look.text; font-size: 14px; }
+                        } }
                     }
                     if root.view == View.home: sky := Rectangle {
                         vertical-stretch: 1;
@@ -370,28 +411,30 @@ export component Main inherits Window {
                             changed has-hover => { if (!self.has-hover) { root.sky-release(); } }
                         }
                     }
-                    if root.view == View.home: Text { height: 48px; text: root.question; color: Look.text; font-size: 26px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+                    if root.view == View.home: Text { height: 48px; text: root.question; color: Look.text; font-size: 28px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
                     chat := Chat {
                         visible: root.view == View.chat;
                         vertical-stretch: root.view == View.chat ? 1 : 0;
                         max-height: root.view == View.chat ? 100000px : 0px;
                         pieces: root.pieces;
-                        doing: root.doing;
                         ask: root.ask;
-                        ask-about: root.ask-about;
-                        seeing: root.panel;
+                        ending: root.ending;
                         changes(i) => { root.changes(i); }
                         busy: root.busy;
                         copy(text) => { root.copy(text); }
                         copy-whole(i) => { root.copy-whole(i); }
                         go-back(i) => { root.go-back(i); }
-                        see-question => { root.panel = true; }
+                        see-code => { root.at-moments = false; root.panel = true; }
+                        answer(i) => { root.answer(i); }
+                        see-page => { root.see-page(); }
+                        take-back => { root.undo(); }
+                        test => { root.test(); }
                     }
                     VerticalLayout {
                         visible: root.talking;
                         vertical-stretch: 0;
                         max-height: root.talking ? 100000px : 0px;
-                        padding-left: max(24px, (stage.width - (root.panel && root.has-panel && root.view == View.chat && !root.tight ? changes.width : 0px) - 740px) / 2);
+                        padding-left: max(24px, (stage.width - root.aside-room - 740px) / 2);
                         padding-right: self.padding-left;
                         padding-bottom: root.talking ? 18px : 0px;
                         spacing: 14px;
@@ -406,6 +449,14 @@ export component Main inherits Window {
                             context: root.context;
                             context-used: root.context-used;
                             context-about: root.context-about;
+                            telling: root.view == View.chat;
+                            hole: root.hole;
+                            state: root.state;
+                            state-about: root.state-about;
+                            state-color: root.state-color;
+                            waiting: root.view == View.chat && root.ask.title != "";
+                            coming: root.coming;
+                            coming-text: root.coming-text;
                             send => { root.send(); }
                             stop => { root.stop(); }
                             cite => { root.cite(); }
@@ -444,10 +495,10 @@ export component Main inherits Window {
                     set(i, option) => { root.set-setting(i, option); }
                 }
                 changes := Changes {
-                    visible: root.panel && root.has-panel && root.view == View.chat;
+                    visible: root.aside && !root.at-moments;
                     x: self.visible ? parent.width - self.width : parent.width;
                     animate x { duration: 220ms; easing: ease-out; }
-                    width: root.tight ? min(480px, parent.width) : min(492px, max(400px, root.width * 0.37));
+                    width: root.aside-width;
                     height: 100%;
                     title: root.panel-title;
                     path: root.panel-path;
@@ -471,8 +522,19 @@ export component Main inherits Window {
                     undo => { root.undo(); }
                     commit => { root.commit(); }
                 }
+                Moments {
+                    visible: root.aside && root.at-moments;
+                    x: self.visible ? parent.width - self.width : parent.width;
+                    animate x { duration: 220ms; easing: ease-out; }
+                    width: root.aside-width;
+                    height: 100%;
+                    list: root.moments;
+                    busy: root.busy;
+                    close => { root.panel = false; }
+                    back(i, talk, files) => { root.back(i, talk, files); }
+                }
                 if root.notice != "": Rectangle {
-                    x: (parent.width - (changes.visible && !root.tight ? changes.width : 0px) - self.width) / 2;
+                    x: (parent.width - root.aside-room - self.width) / 2;
                     y: 10px;
                     width: min(parent.width - 40px, said.preferred-width + 36px);
                     height: said.height + 20px;
@@ -501,6 +563,54 @@ export component Main inherits Window {
             }
             }
         }
+        if root.narrow && root.side-open: Rectangle { background: Look.night.with-alpha(0.7); TouchArea { clicked => { root.side-open = false; } } }
+        side := Side {
+            visible: root.view != View.setup && (!root.narrow || root.side-open);
+            x: 0px;
+            y: 0px;
+            height: 100%;
+            floating: root.narrow;
+            hide => { root.side-open = false; }
+            rows: root.rows;
+            at-home: root.view == View.home;
+            at-extras: root.view == View.extras;
+            at-settings: root.view == View.settings;
+            extras-on: root.extras-on;
+            model: root.model;
+            memory: root.memory;
+            used: root.memory-used;
+            new-chat => { root.side-open = false; root.new-chat(); }
+            search => { root.side-open = false; root.search(); }
+            extras => { root.side-open = false; root.open-extras(); }
+            pick(i) => { root.side-open = false; root.pick-row(i); }
+            more(i) => { root.side-open = false; root.more-row(i); }
+            open-folder => { root.side-open = false; root.open-folder(); }
+            models => { root.side-open = false; root.open-models(); }
+            settings => { root.side-open = false; root.open-settings(); }
+            menu(i, x, y) => { root.menu-row(i); root.menu-x = x; root.menu-y = y; root.menu-open = true; }
+            replay => { root.replay(); }
+        }
+    }
+
+    if root.view == View.setup: Setup {
+        step: root.setup-step;
+        hole: root.small-disc;
+        computer: root.setup-computer;
+        offers: root.offers;
+        chosen: root.offer;
+        own: root.setup-own;
+        problem: root.setup-problem;
+        remark: root.setup-remark;
+        lacks: root.setup-lacks;
+        coming: root.coming;
+        coming-text: root.coming-text;
+        starts: root.starts;
+        choose(i) => { root.choose-offer(i); }
+        download => { root.get-offer(); }
+        use-own => { root.use-own(); }
+        get-server => { root.get-server(); }
+        skip => { root.skip-setup(); }
+        begin(i) => { root.begin(i); }
     }
 
     if root.menu-open: Rectangle {

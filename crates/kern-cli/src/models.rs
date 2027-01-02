@@ -100,8 +100,13 @@ pub static SUGGESTIONS: [Suggestion; 4] = [
 ];
 
 impl Suggestion {
-    fn place(&self, machine: &Machine) -> Place {
-        machine.place(Machine::needed(self.bytes, self.cache, WORKING_CONTEXT))
+    /// Memory that it needs to work.
+    pub fn needs(&self) -> u64 {
+        Machine::needed(self.bytes, self.cache, WORKING_CONTEXT)
+    }
+
+    pub fn place(&self, machine: &Machine) -> Place {
+        machine.place(self.needs())
     }
 
     fn source(&self) -> Source {

@@ -154,11 +154,15 @@ cargo run --release -- demo      # ready answers, no model, on a made-up project
 cargo run --release -- FOLDER    # a project of yours; without the folder, opens the last one used
 ```
 
+The first time, it measures the computer, recommends a model, downloads it and asks where to start: a project of yours, an empty folder or an example to play with. It is all in the settings too, under First use.
+
+What Kern does fits in one line, such as "Read 2 files", and a click opens the steps. Before changing anything it asks inside the conversation, in plain words, with the code one click away. When the task ends, a card tells what changed and whether it was tested, and offers the page in your browser. Moments, at the top, lists every request, and going back to one undoes the files, the conversation or both. Technical details, in the settings, shows the output of every step, the tokens and the speed.
+
 It has an animated opening of six seconds, with or without sound, which comes turned off: turn it on in the settings. It is drawn on the spot, with the chosen colors, and any key or click skips it. The sound uses the system's `pw-play`, `paplay` or `aplay`; without any of them, it plays silently.
 
 `Ctrl+J` opens a terminal inside the window, one per project, in its folder. It is your shell, with your account and outside the sandbox. It only starts when you open it, and hiding it does not stop what is running. `Ctrl+Shift+C` and `Ctrl+Shift+V` copy and paste; with text selected, a button sends it to the message; and when a local address appears, such as `localhost:5173`, another button opens it in the browser.
 
-The panel next to the conversation lists all the files that the task changed, and a click shows the changes of each one. When a change has several parts, you can refuse only some of them before applying, and the model is told which. Clicking a line starts a comment on it; several go in the same message.
+The Changes panel, at the top, lists all the files that the task changed, and a click shows the changes of each one. When a change has several parts, you can refuse only some of them before applying, and the model is told which. Clicking a line starts a comment on it; several go in the same message.
 
 There are five colors, in the settings: Pink, Eclipse, Neptune, Aurora and Nebula. The color changes the whole window, from the backgrounds to the buttons.
 
