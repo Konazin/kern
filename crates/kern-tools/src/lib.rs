@@ -10,6 +10,7 @@ mod leftovers;
 mod mcp;
 mod policy;
 mod process;
+mod python;
 mod sandbox;
 mod schema;
 mod secrets;

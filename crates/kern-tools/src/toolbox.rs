@@ -1,6 +1,7 @@
 //! Runs the tools the model asks for, after the checks and the person's approval.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +18,7 @@ use crate::secrets;
 use crate::verify::{Check, Verification, checks, checks_for, essential};
 use crate::{
     Approval, Approver, Decision, Journal, Moment, UndoReport, Workspace, command, files, git, leftovers, policy,
-    schema,
+    python, schema,
 };
 
 const USE_GIT_COMMIT: &str = "to commit, call the tool git_commit with message and paths; it also adds the files";
@@ -184,6 +185,8 @@ pub struct Toolbox {
     tests_approved: RefCell<Vec<String>>,
     /// A new file that only has its first part, because the reply with it was cut.
     unfinished: Option<String>,
+    /// For each Python file changed here, the names that it already used without defining.
+    undefined: RefCell<HashMap<String, Vec<String>>>,
 }
 
 impl Toolbox {
@@ -204,6 +207,7 @@ impl Toolbox {
             fresh: RefCell::default(),
             tests_approved: RefCell::default(),
             unfinished: None,
+            undefined: RefCell::default(),
         })
     }
 
@@ -508,8 +512,27 @@ impl Toolbox {
             (format!("Updated {name}."), Summary::Plain)
         };
         let leftovers = leftovers::after_edit(&self.workspace, &file, original.unwrap_or_default(), &updated);
-        let text = [Some(text), refusal, leftovers].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let broken = self.python_problem(&file, &name, original, &updated);
+        let text = [Some(text), refusal, broken, leftovers].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         Ok(ToolResult { changed: Some(name), ..ToolResult::done(text, summary) })
+    }
+
+    /// What would stop Python from loading the file that was just written.
+    fn python_problem(&self, file: &Path, name: &str, original: Option<&str>, updated: &str) -> Option<String> {
+        if !python::is_python(file) {
+            return None;
+        }
+        let first = !self.undefined.borrow().contains_key(name);
+        let argv = python::command(file, original.filter(|_| first));
+        // A Python inside the project is code of the project, and nobody approved running it.
+        if process::find_program(&argv[0], self.workspace.root())?.starts_with(self.workspace.root()) {
+            return None;
+        }
+        let output = self.start(&argv, Reach::Project, &python::LIMITS, &Cancel::default()).ok()?;
+        let found = python::read(&output.text)?;
+        let mut undefined = self.undefined.borrow_mut();
+        let known = undefined.entry(name.to_string()).or_insert_with(|| found.before.clone());
+        python::problem(&found, name, updated, known)
     }
 
     fn command(&self, text: &str, cancel: &Cancel) -> Result<ToolResult, String> {
